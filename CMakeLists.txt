@@ -95,6 +95,8 @@ add_executable(ClassTopLand-Next
         src/Core/Agent/AgentToolRegistry.cpp
         src/Core/Agent/AgentToolRegistry.h
         src/Core/Agent/AgentTools.cpp
+        src/Core/Agent/AgentAppController.cpp
+        src/Core/Agent/AgentAppController.h
         src/Core/Agent/AgentService.cpp
         src/Core/Agent/AgentService.h
         src/SettingsWindow/tabs/ReminderSettingsTab.cpp

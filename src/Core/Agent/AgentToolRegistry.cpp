@@ -8,10 +8,10 @@ QJsonObject field(const char *type, const QString &description = {})
 {
     return {{QStringLiteral("type"), QString::fromLatin1(type)}, {QStringLiteral("description"), description}};
 }
-QJsonObject object(const QJsonObject &properties, const QStringList &required)
+QJsonObject object(const QJsonObject &properties, const QStringList &required, bool allowAdditional = false)
 {
     return {{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("properties"), properties},
-            {QStringLiteral("required"), QJsonArray::fromStringList(required)}, {QStringLiteral("additionalProperties"), false}};
+            {QStringLiteral("required"), QJsonArray::fromStringList(required)}, {QStringLiteral("additionalProperties"), allowAdditional}};
 }
 QJsonObject array(const QJsonObject &items) { return {{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), items}}; }
 QJsonObject tool(const QString &name, const QString &description, const QJsonObject &properties = {}, const QStringList &required = {})
@@ -35,9 +35,15 @@ bool validate(const QJsonValue &value, const QJsonObject &schema, int depth = 0)
     if (type == QStringLiteral("object")) {
         if (!value.isObject()) return false;
         const auto properties = schema.value(QStringLiteral("properties")).toObject(), object = value.toObject();
+        const bool allowAdditional = schema.value(QStringLiteral("additionalProperties")).toBool(false);
         for (const auto &required : schema.value(QStringLiteral("required")).toArray()) if (!object.contains(required.toString())) return false;
-        for (auto it = object.begin(); it != object.end(); ++it)
-            if (!properties.contains(it.key()) || !validate(it.value(), properties.value(it.key()).toObject(), depth+1)) return false;
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            if (properties.contains(it.key())) {
+                if (!validate(it.value(), properties.value(it.key()).toObject(), depth + 1)) return false;
+            } else if (!allowAdditional) {
+                return false;
+            }
+        }
         return true;
     }
     return false;
@@ -50,9 +56,48 @@ const QList<AgentToolDefinition> &agentToolDefinitions()
     static const auto change = object({{QStringLiteral("action"), field("string", QStringLiteral("write/delete/rename"))},
         {QStringLiteral("path"), s}, {QStringLiteral("content"), s}, {QStringLiteral("new_path"), s},
         {QStringLiteral("expected_fingerprint"), s}}, {QStringLiteral("action"), QStringLiteral("path")});
+    static const auto anyObj = object({}, {}, true);
+    static const auto profileOp = object({
+        {QStringLiteral("op"), field("string", QStringLiteral("profile.updateInfo / subject.(add|update|remove) / timeLine.(add|update|remove) / week.(add|update|remove|select) / day.set / class.(add|update|remove) / date.(reschedule|substitute|swap|restore) / reminderRule.(add|update|remove)"))},
+        {QStringLiteral("ref"), s}, {QStringLiteral("weekId"), s}, {QStringLiteral("weekday"), n},
+        {QStringLiteral("date"), s}, {QStringLiteral("firstDate"), s}, {QStringLiteral("firstWeekId"), s}, {QStringLiteral("first"), n},
+        {QStringLiteral("secondDate"), s}, {QStringLiteral("secondWeekId"), s}, {QStringLiteral("second"), n},
+        {QStringLiteral("classIndex"), n}, {QStringLiteral("subject"), s}, {QStringLiteral("id"), s},
+        {QStringLiteral("value"), anyObj}
+    }, {QStringLiteral("op")}, true);
     static const QList<AgentToolDefinition> definitions{
         {A::Always, tool(QStringLiteral("update_plan"), QStringLiteral("更新任务步骤，status 为 pending/in_progress/completed"),
             {{QStringLiteral("steps"), array(object({{QStringLiteral("step"), s}, {QStringLiteral("status"), s}}, {QStringLiteral("step"), QStringLiteral("status")}))}}, {QStringLiteral("steps")})},
+        {A::AppRead, tool(QStringLiteral("get_profile"), QStringLiteral("读取档案：scope=current 返回当前档案完整快照（含 session/revision/ref/weekId）及编辑器状态；scope=list 返回全部档案；scope=detail 返回指定 profile_id 详情"),
+            {{QStringLiteral("scope"), field("string", QStringLiteral("current/list/detail，默认 current"))}, {QStringLiteral("profile_id"), s}})},
+        {A::AppWrite, tool(QStringLiteral("edit_profile"), QStringLiteral("批量事务式编辑当前档案。先调用 get_profile 获取 session 与 revision。支持 profile.updateInfo、subject.*、timeLine.*、week.(add|update|remove|select)、day.set、class.*、date.(reschedule|substitute|swap|restore)、reminderRule.(add|update|remove)"),
+            {{QStringLiteral("session"), s}, {QStringLiteral("expected_revision"), s}, {QStringLiteral("operations"), array(profileOp)}},
+            {QStringLiteral("session"), QStringLiteral("expected_revision"), QStringLiteral("operations")})},
+        {A::AppWrite, tool(QStringLiteral("manage_profiles"), QStringLiteral("多档案管理：create(name, copy_current)、delete(profile_id)、switch(profile_id，会重启应用)、import(path, name可选)、export(path, profile_id可选, format=native_json|tables_json|cses_yaml, week_id可选)"),
+            {{QStringLiteral("operation"), field("string", QStringLiteral("create/delete/switch/import/export"))},
+             {QStringLiteral("profile_id"), s}, {QStringLiteral("name"), s}, {QStringLiteral("copy_current"), b},
+             {QStringLiteral("path"), s}, {QStringLiteral("format"), s}, {QStringLiteral("week_id"), s}},
+            {QStringLiteral("operation")})},
+        {A::AppRead, tool(QStringLiteral("get_settings"), QStringLiteral("读取应用设置（含 revision）或运行时状态。section=all/appearance/course_bar/reminders/desktop_countdown/window_interception/updates/cloud/screens/windows，默认 all"),
+            {{QStringLiteral("section"), s}})},
+        {A::AppWrite, tool(QStringLiteral("update_settings"), QStringLiteral("原子修改应用设置（appearance/courseBar/reminders/desktopCountdown/automaticUpdates）。先用 get_settings 获取 revision；uiAccessEnabled 请使用 set_ui_access"),
+            {{QStringLiteral("expected_revision"), s}, {QStringLiteral("changes"), anyObj}},
+            {QStringLiteral("expected_revision"), QStringLiteral("changes")})},
+        {A::AppWrite, tool(QStringLiteral("manage_window_interception"), QStringLiteral("管理窗口拦截规则与窗口显隐：operation=add_rule/set_rule_enabled/delete_rule/hide_window/hide_and_save_window/restore_window"),
+            {{QStringLiteral("operation"), s}, {QStringLiteral("index"), n}, {QStringLiteral("handle"), s},
+             {QStringLiteral("exe_path"), s}, {QStringLiteral("class_name"), s}, {QStringLiteral("title_contains"), s},
+             {QStringLiteral("enabled"), b}},
+            {QStringLiteral("operation")})},
+        {A::AppWrite, tool(QStringLiteral("set_plugin_enabled"), QStringLiteral("启用或停用已安装插件；启用时会请求确认插件权限"),
+            {{QStringLiteral("plugin_id"), s}, {QStringLiteral("enabled"), b}},
+            {QStringLiteral("plugin_id"), QStringLiteral("enabled")})},
+        {A::AppWrite, tool(QStringLiteral("set_ui_access"), QStringLiteral("开启或关闭课程条增强置顶（UIAccess），将请求管理员授权并重启应用"),
+            {{QStringLiteral("enabled"), b}}, {QStringLiteral("enabled")})},
+        {A::AppWrite, tool(QStringLiteral("manage_cloud_sync"), QStringLiteral("集控同步管理：operation=set_enabled/sync_now/set_origin/pair/unbind/reset_state"),
+            {{QStringLiteral("operation"), s}, {QStringLiteral("enabled"), b}, {QStringLiteral("origin"), s}, {QStringLiteral("code"), s}},
+            {QStringLiteral("operation")})},
+        {A::AppWrite, tool(QStringLiteral("manage_updates"), QStringLiteral("应用内更新控制：operation=check/download_and_install/cancel_download"),
+            {{QStringLiteral("operation"), s}}, {QStringLiteral("operation")})},
         {A::Always, tool(QStringLiteral("list_plugins"), QStringLiteral("列出全部已安装插件、源目录和运行状态"))},
         {A::Always, tool(QStringLiteral("open_plugin"), QStringLiteral("选择插件；access 默认 read，只查看不请求编辑授权；access=edit 或实际修改时申请本轮编辑授权，YOLO 也确认。create=true 创建普通 JS 插件并申请授权"),
             {{QStringLiteral("id"), s}, {QStringLiteral("create"), b}, {QStringLiteral("access"), field("string", QStringLiteral("read/edit，默认 read"))}}, {QStringLiteral("id")})},

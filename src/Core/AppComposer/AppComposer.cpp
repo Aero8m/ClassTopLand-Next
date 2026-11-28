@@ -280,6 +280,10 @@ void AppComposer::dropInstances()
     if (dateCleanupTimer_) dateCleanupTimer_->stop();
     settingsReclaim_.stop();
     profileEditorReclaim_.stop();
+    if (agent_) {
+        agent_->stop();
+        agent_->setHostBindings({});
+    }
     // Stop the cloud service before any manager persists state on exit.
     if (cloud_) {
         cloud_->stop();
@@ -397,7 +401,52 @@ void AppComposer::showAgentWindow()
 
 AgentService* AppComposer::agentService()
 {
-    if (!agent_) agent_ = std::make_unique<AgentService>(dataDirectory_, plugins_.get());
+    if (!agent_) {
+        agent_ = std::make_unique<AgentService>(dataDirectory_, plugins_.get());
+        AgentHostBindings bindings;
+        bindings.windowInterception = windowInterception_.get();
+        bindings.cloud = cloud_.get();
+        bindings.update = update_.get();
+        bindings.availableComponentTypes = [this] {
+            return componentRegistry_ ? componentRegistry_->types() : QMap<QString, QString>{};
+        };
+        bindings.editorDirty = [this] {
+            return profileEditorWindow_ && profileEditorWindow_->session()->isDirty();
+        };
+        bindings.reloadDesktopCountdown = [this] {
+            if (desktopCountdown_) desktopCountdown_->reloadConfig();
+        };
+        bindings.refreshSettingsProfiles = [this] {
+            if (settingsWindow_) settingsWindow_->refreshProfiles();
+        };
+        bindings.refreshSettingsCloudAndCountdown = [this] {
+            if (settingsWindow_) settingsWindow_->refreshCloudConfig();
+        };
+        bindings.notifyProfileCanceledDates = [this](const QString& text) {
+            showScheduleError(text);
+        };
+        bindings.switchProfile = [this](const QString& id) -> QString {
+            const auto reason = managedExitBlockReason();
+            if (!reason.isEmpty()) return reason;
+            if (!prepareRestart_) return tr("当前运行模式不支持重启切换");
+            QTimer::singleShot(0, this, [this, id] { switchProfile(id); });
+            return {};
+        };
+        bindings.setUiAccess = [this](bool enabled) -> QString {
+            const auto reason = managedExitBlockReason();
+            if (!reason.isEmpty()) return reason;
+            if (!UiAccess::supported() || !prepareRestart_) return tr("当前环境不支持切换增强置顶");
+            const auto& cfg = ConfigManager::instance().config().courseBarConfig;
+            if (enabled == cfg.uiAccessEnabled && enabled == UiAccess::enabled())
+                return tr("增强置顶已处于目标状态");
+            QTimer::singleShot(0, this, [this, enabled] { changeUiAccess(enabled); });
+            return {};
+        };
+        agent_->setHostBindings(std::move(bindings));
+        connect(agent_.get(), &AgentService::profilesChanged, this, [this] {
+            if (settingsWindow_) settingsWindow_->refreshProfiles();
+        });
+    }
     return agent_.get();
 }
 

@@ -835,9 +835,11 @@ void AgentService::requestStep()
     instructions += u"\n原工作区："_s + workspaceForTurn_ + u"\n本轮可读目录："_s + readRoots_.join(u"、"_s) +
                     u"\n本轮获准读写目录（审批模式仍逐次确认修改）："_s + writeRoots_.join(u"、"_s);
     if (!AgentPlatform::canExecute())
-        instructions += u"\n当前平台或管理员/UIAccess 模式禁止文件和系统工具；用户授权不能解除此运行模式限制。"_s;
+        instructions += u"\n当前平台或管理员提权模式禁止文件和系统工具；用户授权不能解除此运行模式限制。"_s;
     instructions += u"\n当前权限："_s + permissionName(permission_) +
                     u"。多步任务可使用 update_plan。用工具前确认操作与用户请求相符。"
+                    u"应用档案与设置必须优先使用 get_profile/edit_profile/manage_profiles 与 get_settings/update_settings/manage_window_interception/set_plugin_enabled/set_ui_access/manage_cloud_sync/manage_updates 工具操作，不要直接修改主配置或档案 JSON 文件，以保证校验、版本锁与界面同步。"
+                    u"修改档案前先 get_profile 获取 session 和 expected_revision，修改设置前先 get_settings 获取 expected_revision；切换档案或切换增强置顶（UIAccess）会触发应用重启。"
                     u"文件工具接受绝对路径或相对于当前编辑目录的路径；没有编辑目录时使用绝对路径。宿主会自动申请额外目录授权，无需另行申请工具。"
                     u"只读模式可申请额外读取但不能修改；ask 模式确认额外读取和每次普通文件修改；完全访问可直接访问普通目录。"
                     u"授权仅本轮有效。读取优先 read_file，列目录用 list_directory，查找文件用 find_files，内容搜索用 search_files，支持分页。"
@@ -1063,6 +1065,8 @@ bool AgentService::toolAllowed(const QString &name) const
         if (toolName(definition.schema) != name) continue;
         switch (definition.access) {
         case AgentToolAccess::Always: return true;
+        case AgentToolAccess::AppRead: return true;
+        case AgentToolAccess::AppWrite: return permission_ != Permission::ReadOnly;
         case AgentToolAccess::PluginAction: return permission_ != Permission::ReadOnly && AgentPlatform::canExecute() && plugins_->acceptingWork();
         case AgentToolAccess::PluginWrite: return permission_ != Permission::ReadOnly && canPublish();
         case AgentToolAccess::WorkspaceRead: return AgentPlatform::canExecute();
@@ -1108,7 +1112,7 @@ void AgentService::decide(const QString &tool, bool allow)
     action(allow);
 }
 
-void AgentService::sendResult(const QString &output, const QString &error)
+void AgentService::recordToolResult(const QString &output, const QString &error)
 {
     if (!busy()) return;
     auto state = error.isEmpty() ? u"成功"_s : error == u"用户拒绝"_s ? u"已拒绝"_s : u"失败"_s;
@@ -1149,7 +1153,20 @@ void AgentService::sendResult(const QString &output, const QString &error)
                 (state == u"失败"_s ? u" · "_s + error.left(120) : QString()),
                 last.value(idKey).toString(), {}, last.value(u"detail"_s).toString(), output);
     saveContinuation();
+}
+
+void AgentService::sendResult(const QString &output, const QString &error)
+{
+    if (!busy()) return;
+    recordToolResult(output, error);
     nextTool();
+}
+
+void AgentService::finishTurnForRestart(const QString &output, const QString &status)
+{
+    if (!busy()) return;
+    recordToolResult(output, {});
+    complete(status, true);
 }
 
 void AgentService::complete(const QString &status, bool success)

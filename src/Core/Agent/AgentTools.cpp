@@ -1,14 +1,19 @@
 #include "AgentService.h"
+#include "AgentAppController.h"
 #include "AgentToolRegistry.h"
 #include "../Plugins/PluginWorkspace.h"
 #include "../Plugins/PluginActionRegistry.h"
 #include "../Plugins/PluginContracts.h"
 #include "../ConfigManager/ConfigManager.h"
+#include "../ProfileManager/ProfileManager.h"
+#include "../ProfileManager/ProfileExchange.h"
+#include "../../Utils/UiAccess/UiAccess.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QTimer>
 #include <QUuid>
 
 namespace
@@ -208,6 +213,314 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         item->plan = steps;
         appendEvent(u"plan"_s, text);
         sendResult(u"计划已更新"_s); return;
+    }
+    if (name == u"get_profile"_s) {
+        const auto scope = args.value(u"scope"_s).toString(u"current"_s);
+        auto &manager = ProfileManager::instance();
+        if (scope == u"current"_s) {
+            auto out = profileMutations_.snapshot();
+            out.insert(u"currentId"_s, QFileInfo(manager.filePath()).completeBaseName());
+            out.insert(u"filePath"_s, manager.filePath());
+            out.insert(u"editorDirty"_s, host_.editorDirty ? host_.editorDirty() : false);
+            sendResult(json(out));
+            return;
+        }
+        if (scope == u"list"_s) {
+            QString error;
+            const auto entries = manager.listProfiles(&error);
+            QJsonArray items;
+            for (const auto &entry : entries) {
+                items.append(QJsonObject{
+                    {u"id"_s, entry.id}, {u"name"_s, entry.name},
+                    {u"filePath"_s, entry.filePath}, {u"current"_s, entry.current},
+                    {u"valid"_s, entry.isValid()}, {u"error"_s, entry.error}});
+            }
+            sendResult(error.isEmpty() ? json(QJsonObject{{u"profiles"_s, items}}) : QString(), error);
+            return;
+        }
+        if (scope == u"detail"_s) {
+            const auto profileId = args.value(u"profile_id"_s).toString().trimmed();
+            if (profileId.isEmpty()) { sendResult({}, u"[INVALID_ARGUMENT] scope=detail 需要提供 profile_id"_s); return; }
+            Profile candidate;
+            QString error;
+            if (!manager.readProfile(profileId, candidate, &error)) { sendResult({}, error); return; }
+            sendResult(json(QJsonObject{{u"id"_s, profileId}, {u"profile"_s, AgentAppController::serializeProfileFull(candidate)}}));
+            return;
+        }
+        sendResult({}, u"[INVALID_ARGUMENT] scope 必须是 current/list/detail"_s);
+        return;
+    }
+    if (name == u"edit_profile"_s) {
+        if (host_.editorDirty && host_.editorDirty()) {
+            sendResult({}, u"[EDITOR_DIRTY] 档案编辑器存在未保存更改，请先保存或放弃后再修改"_s);
+            return;
+        }
+        const auto operations = args.value(u"operations"_s).toArray();
+        if (operations.isEmpty() || operations.size() > 64) {
+            sendResult({}, u"[INVALID_ARGUMENT] operations 必须包含 1～64 个操作"_s);
+            return;
+        }
+        const QJsonObject req{
+            {u"session"_s, args.value(u"session"_s).toString()},
+            {u"expectedRevision"_s, args.value(u"expected_revision"_s).toString()},
+            {u"operations"_s, operations}};
+        ask(u"修改当前档案"_s, json(operations), [this, req](bool allow) {
+            if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+            if (host_.editorDirty && host_.editorDirty()) {
+                sendResult({}, u"[EDITOR_DIRTY] 档案编辑器存在未保存更改，请先保存或放弃后再修改"_s);
+                return;
+            }
+            QJsonValue result;
+            const auto err = profileMutations_.apply(req, result);
+            if (!err.isEmpty()) {
+                sendResult({}, QStringLiteral("[%1] %2").arg(err.value(u"code"_s).toString(), err.value(u"message"_s).toString()));
+                return;
+            }
+            const auto canceled = result.toObject().value(u"canceledDates"_s).toArray();
+            if (!canceled.isEmpty() && host_.notifyProfileCanceledDates) {
+                QStringList dates;
+                for (const auto &d : canceled) dates.append(d.toString());
+                host_.notifyProfileCanceledDates(u"来源课程变化，已取消特殊安排："_s + dates.join(u"、"_s));
+            }
+            sendResult(json(result));
+        });
+        return;
+    }
+    if (name == u"manage_profiles"_s) {
+        const auto op = args.value(u"operation"_s).toString();
+        auto &manager = ProfileManager::instance();
+        if (op == u"create"_s) {
+            const auto profileName = args.value(u"name"_s).toString().trimmed();
+            const bool copyCurrent = args.value(u"copy_current"_s).toBool(false);
+            if (profileName.isEmpty()) { sendResult({}, u"[INVALID_ARGUMENT] create 需要非空 name"_s); return; }
+            ask(u"创建新档案"_s, u"名称：%1\n方式：%2"_s.arg(profileName, copyCurrent ? u"复制当前已保存档案"_s : u"空白档案"_s),
+                [this, profileName, copyCurrent](bool allow) {
+                    if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                    QString createdId, error;
+                    if (!ProfileManager::instance().createProfile(profileName, copyCurrent, createdId, &error)) {
+                        sendResult({}, error);
+                        return;
+                    }
+                    emit profilesChanged();
+                    if (host_.refreshSettingsProfiles) host_.refreshSettingsProfiles();
+                    sendResult(json(QJsonObject{{u"id"_s, createdId}, {u"name"_s, profileName}, {u"copiedCurrent"_s, copyCurrent}}));
+                });
+            return;
+        }
+        if (op == u"delete"_s) {
+            const auto profileId = args.value(u"profile_id"_s).toString().trimmed();
+            if (profileId.isEmpty()) { sendResult({}, u"[INVALID_ARGUMENT] delete 需要 profile_id"_s); return; }
+            const auto entries = manager.listProfiles();
+            QString displayName = profileId;
+            for (const auto &entry : entries) {
+                if (entry.id == profileId) {
+                    if (entry.current) { sendResult({}, u"[INVALID_ARGUMENT] 当前档案不能删除，请先切换到其他档案"_s); return; }
+                    displayName = entry.name;
+                    break;
+                }
+            }
+            ask(u"永久删除档案"_s, u"档案名称：%1\n档案 ID：%2\n此操作无法撤销。"_s.arg(displayName, profileId),
+                [this, profileId](bool allow) {
+                    if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                    QString error;
+                    if (!ProfileManager::instance().removeProfile(profileId, &error)) {
+                        sendResult({}, error);
+                        return;
+                    }
+                    emit profilesChanged();
+                    if (host_.refreshSettingsProfiles) host_.refreshSettingsProfiles();
+                    sendResult(json(QJsonObject{{u"deleted"_s, profileId}}));
+                }, true);
+            return;
+        }
+        if (op == u"switch"_s) {
+            const auto profileId = args.value(u"profile_id"_s).toString().trimmed();
+            if (profileId.isEmpty()) { sendResult({}, u"[INVALID_ARGUMENT] switch 需要 profile_id"_s); return; }
+            if (profileId.compare(QFileInfo(manager.filePath()).completeBaseName(), Qt::CaseInsensitive) == 0) {
+                sendResult({}, u"[INVALID_ARGUMENT] 目标档案已是当前档案"_s);
+                return;
+            }
+            Profile target;
+            QString error;
+            if (!manager.readProfile(profileId, target, &error)) { sendResult({}, error); return; }
+            if (!host_.switchProfile) { sendResult({}, u"[UNAVAILABLE] 切换档案服务不可用"_s); return; }
+            ask(u"切换当前档案并重启应用"_s, u"目标档案：%1（%2）\n确认后将立即重启应用。"_s.arg(target.name, profileId),
+                [this, profileId, targetName = target.name](bool allow) {
+                    if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                    const auto failure = host_.switchProfile(profileId);
+                    if (!failure.isEmpty()) { sendResult({}, failure); return; }
+                    finishTurnForRestart(json(QJsonObject{{u"switchingTo"_s, profileId}, {u"name"_s, targetName}, {u"restarting"_s, true}}),
+                                         u"正在重启应用以切换档案…"_s);
+                }, true);
+            return;
+        }
+        if (op == u"import"_s) {
+            QString error;
+            const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(), false, &error);
+            if (target.isEmpty()) { sendResult({}, error); return; }
+            const auto suffix = QFileInfo(target).suffix().toLower();
+            if (suffix != u"json"_s && suffix != u"yaml"_s && suffix != u"yml"_s) {
+                sendResult({}, u"[INVALID_ARGUMENT] 仅支持 .json / .yaml / .yml 档案文件"_s);
+                return;
+            }
+            Profile candidate;
+            ProfileExchange::Format format = ProfileExchange::Format::NativeJson;
+            QStringList warnings;
+            if (!ProfileExchange::readImportFile(target, candidate, format, &warnings, &error)) {
+                sendResult({}, error);
+                return;
+            }
+            const auto customName = args.value(u"name"_s).toString().trimmed();
+            if (!customName.isEmpty()) candidate.name = customName;
+            if (!ProfileExchange::validateTransfer(candidate, &error)) { sendResult({}, error); return; }
+            const auto formatText = format == ProfileExchange::Format::NativeJson ? u"原生 JSON"_s
+                : format == ProfileExchange::Format::ClassTopLandTablesJson ? u"ClassTopLand tables.json"_s : u"CSES YAML"_s;
+            ask(u"导入外部档案"_s, u"文件：%1\n格式：%2\n档案名称：%3"_s.arg(target, formatText, candidate.name),
+                [this, candidate, warnings](bool allow) {
+                    if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                    QString createdId, err;
+                    if (!ProfileManager::instance().createProfile(candidate, createdId, &err)) {
+                        sendResult({}, err);
+                        return;
+                    }
+                    emit profilesChanged();
+                    if (host_.refreshSettingsProfiles) host_.refreshSettingsProfiles();
+                    sendResult(json(QJsonObject{{u"id"_s, createdId}, {u"name"_s, candidate.name},
+                                              {u"warnings"_s, QJsonArray::fromStringList(warnings)}}));
+                }, true);
+            return;
+        }
+        if (op == u"export"_s) {
+            QString error;
+            const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(), true, &error);
+            if (target.isEmpty()) { sendResult({}, error); return; }
+            if (manager.isManagedExportPath(target)) {
+                sendResult({}, u"[PROTECTED_PATH] 不能导出覆盖受管理的档案文件，请选择其他位置"_s);
+                return;
+            }
+            const auto formatText = args.value(u"format"_s).toString(u"native_json"_s);
+            ProfileExchange::Format format = ProfileExchange::Format::NativeJson;
+            if (formatText == u"native_json"_s) format = ProfileExchange::Format::NativeJson;
+            else if (formatText == u"tables_json"_s) format = ProfileExchange::Format::ClassTopLandTablesJson;
+            else if (formatText == u"cses_yaml"_s) format = ProfileExchange::Format::CsesYaml;
+            else { sendResult({}, u"[INVALID_ARGUMENT] format 必须是 native_json/tables_json/cses_yaml"_s); return; }
+
+            const auto profileId = args.value(u"profile_id"_s).toString().trimmed();
+            Profile candidate;
+            if (profileId.isEmpty()) {
+                candidate = manager.profile();
+            } else if (!manager.readProfile(profileId, candidate, &error)) {
+                sendResult({}, error);
+                return;
+            }
+            if (!ProfileExchange::validateTransfer(candidate, &error)) { sendResult({}, error); return; }
+            QByteArray contents;
+            QStringList warnings;
+            if (!ProfileExchange::serialize(candidate, format, contents, &warnings, &error, args.value(u"week_id"_s).toString())) {
+                sendResult({}, error);
+                return;
+            }
+            ask(u"导出档案到外部文件"_s, u"档案：%1\n格式：%2\n目标：%3"_s.arg(candidate.name, formatText, target),
+                [this, target, contents, formatText, warnings](bool allow) {
+                    if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                    if (ProfileManager::instance().isManagedExportPath(target)) {
+                        sendResult({}, u"[PROTECTED_PATH] 不能覆盖受管理的档案文件"_s);
+                        return;
+                    }
+                    QString err;
+                    if (!ProfileExchange::writeFile(target, contents, &err)) { sendResult({}, err); return; }
+                    sendResult(json(QJsonObject{{u"path"_s, target}, {u"format"_s, formatText},
+                                              {u"warnings"_s, QJsonArray::fromStringList(warnings)}}));
+                }, true);
+            return;
+        }
+        sendResult({}, u"[INVALID_ARGUMENT] operation 必须是 create/delete/switch/import/export"_s);
+        return;
+    }
+    if (name == u"get_settings"_s) {
+        QString error;
+        const auto out = AgentAppController::readSettings(args.value(u"section"_s).toString(u"all"_s), host_, &error);
+        sendResult(error.isEmpty() ? json(out) : QString(), error);
+        return;
+    }
+    if (name == u"update_settings"_s) {
+        const auto expectedRevision = args.value(u"expected_revision"_s).toString();
+        const auto changes = args.value(u"changes"_s).toObject();
+        ask(u"修改应用设置"_s, json(changes), [this, expectedRevision, changes](bool allow) {
+            if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+            QJsonObject result;
+            QString error;
+            const bool ok = AgentAppController::applySettings(expectedRevision, changes, host_, result, &error);
+            sendResult(ok ? json(result) : QString(), error);
+        });
+        return;
+    }
+    if (name == u"manage_window_interception"_s) {
+        ask(u"操作窗口拦截"_s, json(args), [this, args](bool allow) {
+            if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+            QJsonObject result;
+            QString error;
+            const bool ok = AgentAppController::executeWindowInterception(args, host_, result, &error);
+            sendResult(ok ? json(result) : QString(), error);
+        });
+        return;
+    }
+    if (name == u"set_plugin_enabled"_s) {
+        const auto pluginId = args.value(u"plugin_id"_s).toString().trimmed();
+        const bool enabled = args.value(u"enabled"_s).toBool();
+        const auto record = plugins_->record(pluginId);
+        if (!record) { sendResult({}, u"[NOT_FOUND] 插件不存在："_s + pluginId); return; }
+        const auto detail = enabled
+            ? u"插件：%1（%2）\n权限声明：%3"_s.arg(record->manifest.name, pluginId, json(record->manifest.permissions))
+            : u"插件：%1（%2）\n将停用该插件。"_s.arg(record->manifest.name, pluginId);
+        ask(enabled ? u"启用插件"_s : u"停用插件"_s, detail, [this, pluginId, enabled](bool allow) {
+            if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+            QString error;
+            const bool ok = plugins_->setEnabled(pluginId, enabled, &error);
+            const auto updated = plugins_->record(pluginId);
+            sendResult(ok ? json(QJsonObject{{u"id"_s, pluginId}, {u"enabled"_s, enabled},
+                                             {u"state"_s, updated ? updated->state : QString()}}) : QString(), error);
+        }, enabled);
+        return;
+    }
+    if (name == u"set_ui_access"_s) {
+        if (!UiAccess::supported()) { sendResult({}, u"[UNSUPPORTED] 增强置顶（UIAccess）仅支持 Windows"_s); return; }
+        if (!host_.setUiAccess) { sendResult({}, u"[UNAVAILABLE] 增强置顶切换服务不可用"_s); return; }
+        const bool enabled = args.value(u"enabled"_s).toBool();
+        ask(enabled ? u"开启增强置顶（UIAccess）"_s : u"关闭增强置顶（UIAccess）"_s,
+            u"将请求 Windows 管理员授权并重启应用。"_s,
+            [this, enabled](bool allow) {
+                if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                const auto failure = host_.setUiAccess(enabled);
+                if (!failure.isEmpty()) { sendResult({}, failure); return; }
+                finishTurnForRestart(json(QJsonObject{{u"uiAccessEnabled"_s, enabled}, {u"restarting"_s, true}}),
+                                     u"正在请求权限并重启应用…"_s);
+            }, true);
+        return;
+    }
+    if (name == u"manage_cloud_sync"_s) {
+        const auto op = args.value(u"operation"_s).toString();
+        const bool highRisk = (op == u"pair"_s || op == u"unbind"_s || op == u"reset_state"_s);
+        ask(u"操作集控同步"_s, json(args), [this, args](bool allow) {
+            if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+            QJsonObject result;
+            QString error;
+            const bool ok = AgentAppController::executeCloudSync(args, host_, result, &error);
+            sendResult(ok ? json(result) : QString(), error);
+        }, highRisk);
+        return;
+    }
+    if (name == u"manage_updates"_s) {
+        const auto op = args.value(u"operation"_s).toString();
+        const bool highRisk = (op == u"download_and_install"_s);
+        ask(u"管理应用更新"_s, json(args), [this, args](bool allow) {
+            if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+            QJsonObject result;
+            QString error;
+            const bool ok = AgentAppController::executeUpdates(args, host_, result, &error);
+            sendResult(ok ? json(result) : QString(), error);
+        }, highRisk);
+        return;
     }
     if (name == u"list_plugins"_s) { sendResult(json(plugins_->workspace()->list())); return; }
     if (name == u"get_plugin_sdk"_s) {

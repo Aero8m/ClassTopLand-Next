@@ -3,8 +3,10 @@
 #include "AgentModel.h"
 #include "AgentPlatform.h"
 #include "AgentFiles.h"
+#include "AgentAppController.h"
 #include "../Plugins/PluginManager.h"
 #include "../Plugins/PluginPreview.h"
+#include "../Plugins/ProfileMutationService.h"
 #include <QHash>
 #include <QElapsedTimer>
 #include <atomic>
@@ -42,6 +44,7 @@ public:
 
     AgentService(const QString &dataDirectory, PluginManager *plugins, QObject *parent = nullptr);
     ~AgentService() override;
+    void setHostBindings(AgentHostBindings bindings) { host_ = std::move(bindings); }
     const QList<Session> &sessions() const { return sessions_; }
     const Session *session(const QString &id) const;
     QString createSession(const QString &provider = {}, const QString &model = {}, const QString &workspace = {},
@@ -102,6 +105,7 @@ signals:
     void storageError(const QString &message);
     void testFinished(const QString &error);
     void draftChanged();
+    void profilesChanged();
     void titleGenerated(const QString &session, const QString &error);
 
 private:
@@ -136,7 +140,9 @@ private:
     bool toolAllowed(const QString &name) const;
     void updateTool(const QString &state, const QString &detail = {}, const QString &output = {});
     void ask(const QString &title, const QString &detail, std::function<void(bool)> action, bool required = false);
+    void recordToolResult(const QString &output, const QString &error = {});
     void sendResult(const QString &output, const QString &error = {});
+    void finishTurnForRestart(const QString &output, const QString &status);
     void complete(const QString &status, bool success);
     QJsonObject draft(const QString &session) const;
     bool writeDraft(const QString &session, const QJsonObject &draft, QString *error) const;
@@ -144,6 +150,8 @@ private:
     QString directory_;
     QString migrationError_;
     PluginManager *plugins_;
+    AgentHostBindings host_;
+    ProfileMutationService profileMutations_;
     AgentModel model_, tester_, titleModel_;
     AgentPlatform::Command command_;
     AgentFiles files_;

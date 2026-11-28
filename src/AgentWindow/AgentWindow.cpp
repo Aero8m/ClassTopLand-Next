@@ -585,6 +585,16 @@ QString toolLabel(const QString &name)
     if (name == "apply_patch"_L1) return u"批量修改文件"_s;
     if (name == "delete_file"_L1) return u"删除文件"_s;
     if (name == "rename_file"_L1) return u"重命名文件"_s;
+    if (name == "get_profile"_L1) return u"读取档案"_s;
+    if (name == "edit_profile"_L1) return u"编辑档案"_s;
+    if (name == "manage_profiles"_L1) return u"管理档案"_s;
+    if (name == "get_settings"_L1) return u"读取设置"_s;
+    if (name == "update_settings"_L1) return u"修改设置"_s;
+    if (name == "manage_window_interception"_L1) return u"管理窗口拦截"_s;
+    if (name == "set_plugin_enabled"_L1) return u"启停插件"_s;
+    if (name == "set_ui_access"_L1) return u"切换增强置顶"_s;
+    if (name == "manage_cloud_sync"_L1) return u"管理集控同步"_s;
+    if (name == "manage_updates"_L1) return u"管理应用更新"_s;
     return name;
 }
 
@@ -1319,7 +1329,7 @@ void AgentWindow::refreshControls()
     auto permissionTip = access == Permission::Yolo ? u"完全访问仍需确认插件编辑授权、首次启用和新增权限"_s
                                                     : u"选择本会话的工具权限"_s;
     if (!AgentPlatform::canExecute())
-        permissionTip += u"\n增强置顶或管理员模式下系统工具不可用"_s;
+        permissionTip += u"\n管理员模式下系统工具不可用"_s;
     permission_->setToolTip(permissionTip);
     model_->setEnabled(!busy);
     permission_->setEnabled(!busy);

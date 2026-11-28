@@ -172,11 +172,10 @@ bool canExecute()
 #ifdef Q_OS_WIN
     Handle token;
     TOKEN_ELEVATION elevation{};
-    DWORD uiAccess = 0, size = 0;
+    DWORD size = 0;
     return OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value) &&
            GetTokenInformation(token.value, TokenElevation, &elevation, sizeof(elevation), &size) &&
-           GetTokenInformation(token.value, TokenUIAccess, &uiAccess, sizeof(uiAccess), &size) &&
-           !elevation.TokenIsElevated && !uiAccess;
+           !elevation.TokenIsElevated;
 #else
     return false;
 #endif
@@ -253,7 +252,7 @@ QString resolvePath(const QString &root, const QString &path, bool allowMissing,
 QString safePath(const QString &root, const QString &relative, bool allowMissing, QString *error)
 {
 #ifdef Q_OS_WIN
-    if (!canExecute()) { fail(error, QStringLiteral("[MODE_DISABLED] 管理员或 UIAccess 模式禁止 Agent 文件操作")); return {}; }
+    if (!canExecute()) { fail(error, QStringLiteral("[MODE_DISABLED] 管理员模式下禁止 Agent 文件操作")); return {}; }
     const auto path = resolveRelative(root, relative);
     if (path.isEmpty()) { fail(error, QStringLiteral("[INVALID_PATH] 无效路径；无工作区时必须使用绝对路径")); return {}; }
     if (!root.isEmpty()) {

@@ -88,6 +88,8 @@ DesktopCountdownSettingsTab::DesktopCountdownSettingsTab(QWidget* parent) : ElaS
     connect(qGuiApp, &QGuiApplication::screenAdded, this, screensChanged);
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, screensChanged);
     connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, screensChanged);
+    connect(&ConfigManager::instance(), &ConfigManager::committed,
+            this, &DesktopCountdownSettingsTab::reloadFromConfig);
 }
 
 void DesktopCountdownSettingsTab::refreshScreens()

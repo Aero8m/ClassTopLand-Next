@@ -138,10 +138,101 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                     QDate::fromString(op.value(QStringLiteral("secondDate")).toString(), Qt::ISODate),
                     op.value(QStringLiteral("secondWeekId")).toString(),
                     op.value(QStringLiteral("second")).toInt(-1), &message);
+            if (name == QStringLiteral("date.substitute"))
+                ok = ProfileOperations::substitute(
+                    candidate,
+                    QDate::fromString(op.value(QStringLiteral("date")).toString(), Qt::ISODate),
+                    op.value(QStringLiteral("weekId")).toString(),
+                    op.value(QStringLiteral("classIndex")).toInt(-1),
+                    op.value(QStringLiteral("subject")).toString(), &message);
             if (!ok)
                 return invalid();
             auto updated = encoded(candidate);
             data.insert(QStringLiteral("dateOverrides"), updated.value(QStringLiteral("dateOverrides")));
+            continue;
+        }
+        if (name == QStringLiteral("week.select"))
+        {
+            const auto weekId = op.value(QStringLiteral("weekId")).toString();
+            if (!weekId.isEmpty())
+            {
+                bool found = false;
+                for (const auto &w : data.value(QStringLiteral("schedules")).toArray())
+                    if (w.toObject().value(QStringLiteral("id")).toString() == weekId)
+                    {
+                        found = true;
+                        break;
+                    }
+                if (!found)
+                {
+                    message = QStringLiteral("选中的周课表不存在");
+                    return invalid();
+                }
+            }
+            data.insert(QStringLiteral("activeWeekScheduleId"), weekId);
+            continue;
+        }
+        if (name.startsWith(QStringLiteral("reminderRule.")))
+        {
+            auto rules = data.value(QStringLiteral("reminderRules")).toArray();
+            const auto targetId = op.value(QStringLiteral("id")).toString();
+            int index = -1;
+            for (int i = 0; i < rules.size(); ++i)
+                if (!targetId.isEmpty() && rules[i].toObject().value(QStringLiteral("id")).toString() == targetId)
+                {
+                    index = i;
+                    break;
+                }
+            if (name == QStringLiteral("reminderRule.add"))
+            {
+                if (!op.value(QStringLiteral("value")).isObject())
+                    return invalid();
+                auto current = Reminders::toJson(QList<ReminderRule>{ReminderRule{}}).first().toObject();
+                const auto ruleId = item.value(QStringLiteral("id")).toString();
+                if (!ruleId.trimmed().isEmpty())
+                {
+                    for (const auto &existing : rules)
+                        if (existing.toObject().value(QStringLiteral("id")).toString() == ruleId)
+                        {
+                            message = QStringLiteral("提醒规则 ID 重复");
+                            return invalid();
+                        }
+                }
+                else
+                {
+                    item.insert(QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+                }
+                for (auto it = item.begin(); it != item.end(); ++it)
+                    current.insert(it.key(), it.value());
+                rules.append(current);
+            }
+            else if (index < 0)
+            {
+                message = QStringLiteral("提醒规则不存在");
+                return invalid();
+            }
+            else if (name == QStringLiteral("reminderRule.remove"))
+            {
+                rules.removeAt(index);
+            }
+            else if (name == QStringLiteral("reminderRule.update"))
+            {
+                if (!op.value(QStringLiteral("value")).isObject())
+                    return invalid();
+                auto current = rules[index].toObject();
+                for (auto it = item.begin(); it != item.end(); ++it)
+                {
+                    if (it.key() == QStringLiteral("id") || it.key() == QStringLiteral("ref"))
+                        return invalid();
+                    current.insert(it.key(), it.value());
+                }
+                rules[index] = current;
+            }
+            else
+            {
+                return invalid();
+            }
+            data.insert(QStringLiteral("reminderRules"), rules);
             continue;
         }
         if (name == QStringLiteral("profile.updateInfo"))
