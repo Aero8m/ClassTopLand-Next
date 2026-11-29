@@ -10,7 +10,7 @@
 #define PRODUCT_VERSION_STR    "Build |BUILD_VERSION|"
 #define COMPANY_NAME           "Aero8m"
 #define INTERNAL_NAME          "ClassTopLand Next"
-#define FILE_DESCRIPTION       "ClassTopLand Next - ÷˜≥Ã–Ú"
+#define FILE_DESCRIPTION       "ClassTopLand Next - ‰∏ªÁ®ãÂ∫è"
 #define LEGAL_COPYRIGHT        "Powered By Aero8m 2026"
 #define ORIGINAL_FILE_NAME     "ClassTopLand-Next.exe"
 #define PRODUCT_NAME           "ClassTopLand Next"
