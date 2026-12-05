@@ -20,6 +20,14 @@ QJsonObject error(const QString &code, const QString &message)
 {
     return {{QStringLiteral("code"), code}, {QStringLiteral("message"), message}};
 }
+QString permissionDescription(const QJsonObject &permissions)
+{
+    if (permissions.isEmpty()) return QStringLiteral("无额外权限");
+    auto text = QString::fromUtf8(QJsonDocument(permissions).toJson(QJsonDocument::Indented)).trimmed();
+    if (permissions.value(QStringLiteral("restrictedSettings")) == QStringLiteral("write"))
+        text += QStringLiteral("\n受限写入权限允许插件无需再次确认即可修改宿主管理设置，并为其他插件授权或撤权。");
+    return text;
+}
 bool validId(const QString &id)
 {
     static const QRegularExpression pattern(QStringLiteral("\\A[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)+\\z"));
@@ -116,8 +124,12 @@ Manifest Manifest::read(const QString &directory)
         if (key == QStringLiteral("profiles") && (it.value() == QJsonValue(QStringLiteral("read-current")) ||
                                                   it.value() == QJsonValue(QStringLiteral("write-current"))))
             continue;
-        if (key == QStringLiteral("settings") && (it.value() == QJsonValue(QStringLiteral("read")) ||
-                                                  it.value() == QJsonValue(QStringLiteral("write"))))
+        if (key == QStringLiteral("settings") && it.value().isString() &&
+            QStringList{QStringLiteral("read"), QStringLiteral("write"), QStringLiteral("read-config"),
+                        QStringLiteral("write-config")}.contains(it.value().toString()))
+            continue;
+        if (key == QStringLiteral("restrictedSettings") && (it.value() == QJsonValue(QStringLiteral("read")) ||
+                                                           it.value() == QJsonValue(QStringLiteral("write"))))
             continue;
         if (key == QStringLiteral("notifications") && it.value().isBool())
             continue;

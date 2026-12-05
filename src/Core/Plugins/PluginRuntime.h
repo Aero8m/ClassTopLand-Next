@@ -16,9 +16,10 @@ class PluginRuntime final : public QObject
     void start();
     void stop();
     void beginStop();
-    void deliver(const QString &requestId, const QJsonObject &error, const QJsonValue &result);
+    void deliver(const QString &requestId, const QJsonObject &error, const QJsonValue &result, bool acknowledge = false);
     void event(const QString &name, const QJsonValue &value);
   signals:
+    void responseDelivered();
     void started();
     void stopped();
     void failed(const QString &message);

@@ -12,10 +12,14 @@ class PluginSettingsTab final : public ElaScrollPage
   public:
     PluginSettingsTab(PluginManager *manager, PluginUiHost *ui, QWidget *parent = nullptr);
 
+  signals:
+    void installPackageRequested(const QString &path);
+
   private:
     void refresh();
     void showDetails(const QString &id);
     void toggle(const QString &id, bool enabled);
+    void exportPackage(const QString &id);
     PluginManager *manager_;
     PluginUiHost *ui_;
     ElaLineEdit *search_;

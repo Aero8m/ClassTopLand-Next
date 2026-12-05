@@ -309,6 +309,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record)
     const auto permissions = staged ? record->manifest.permissions : preference.grantedPermissions;
     QMetaObject::invokeMethod(io_, [=] { io_->attach(id, generation, permissions); }, Qt::QueuedConnection);
     record->runtime = std::make_unique<PluginRuntime>(record->manifest, generation);
+    connect(record->runtime.get(), &PluginRuntime::responseDelivered, this, &PluginManager::restartResponseDelivered);
     connect(
         record->runtime.get(), &PluginRuntime::request, this,
         [this, record, generation](const QString &requestId, const QString &method, const QJsonObject &args)
@@ -571,12 +572,16 @@ void PluginManager::storage(const QString &plugin, const QString &method, const 
 void PluginManager::request(const std::shared_ptr<Record> &record, const QString &id, const QString &method,
                             const QJsonObject &args)
 {
-    auto reply = [&](const QJsonObject &error = {}, const QJsonValue &result = QJsonValue())
+    const auto generation = record->generation;
+    const auto before = args.value(QStringLiteral("expectedRevision")).toString();
+    auto reply = [record, id, method, generation, before](const QJsonObject &error = {},
+                                                          const QJsonValue &result = QJsonValue())
     {
-        if (method == QStringLiteral("profiles.applyChanges") || method == QStringLiteral("settings.update"))
+        if (method == QStringLiteral("profiles.applyChanges") || method == QStringLiteral("settings.update") ||
+            method == QStringLiteral("settings.updateConfig") || method == QStringLiteral("settings.manage"))
         {
-            const auto before = args.value(QStringLiteral("expectedRevision")).toString();
-            const auto after = QString::number(method == QStringLiteral("profiles.applyChanges")
+            const auto revision = result.toObject().value(QStringLiteral("revision")).toString();
+            const auto after = !revision.isEmpty() ? revision : QString::number(method == QStringLiteral("profiles.applyChanges")
                                                    ? ProfileManager::instance().revision()
                                                    : ConfigManager::instance().revision());
             const auto audit =
@@ -591,8 +596,11 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
                 record->logs.removeFirst();
             Logger::instance().log(Logger::Level::Info, audit);
         }
-        if (record->runtime)
-            record->runtime->deliver(id, error, result);
+        if (record->generation == generation && record->runtime && record->state != QStringLiteral("停止中")) {
+            const bool acknowledge = method == QStringLiteral("settings.manage") && error.isEmpty() &&
+                result.toObject().value(QStringLiteral("restartAccepted")).toBool();
+            record->runtime->deliver(id, error, result, acknowledge);
+        }
     };
     const auto permissions = publication_ && publication_->candidate == record ? record->manifest.permissions
         : ConfigManager::instance().config().pluginConfig.plugins.value(record->manifest.id).grantedPermissions;
@@ -605,6 +613,11 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
         return;
     }
     const bool guardSave = guardRequest && guardRequest(record->manifest.id,args);
+    const bool newSettingsWrite = method == QStringLiteral("settings.updateConfig") || method == QStringLiteral("settings.manage");
+    if (newSettingsWrite && (starting || !acceptingWork())) {
+        reply(Plugins::error(QStringLiteral("CANCELED"), QStringLiteral("当前不可写入应用设置")));
+        return;
+    }
     if (quiescing_ && !guardSave && (method == QStringLiteral("profiles.applyChanges") || method == QStringLiteral("settings.update") ||
         method == QStringLiteral("storage.set") || method == QStringLiteral("storage.remove") || method == QStringLiteral("storage.commit") ||
         method == QStringLiteral("http.request") || method == QStringLiteral("notifications.show") || method == QStringLiteral("actions.invoke"))) {
@@ -715,7 +728,8 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
     }
     if (method == QStringLiteral("settings.update"))
     {
-        if (permissions.value(QStringLiteral("settings")).toString() != QStringLiteral("write"))
+        const auto access = permissions.value(QStringLiteral("settings")).toString();
+        if (access != QStringLiteral("write") && access != QStringLiteral("write-config"))
         {
             denied();
             return;
@@ -778,6 +792,16 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
         ThemeManager::instance().applyConfiguredTheme();
         reply({}, QJsonObject{
                       {QStringLiteral("revision"), QString::number(ConfigManager::instance().revision())}});
+        return;
+    }
+    if (method == QStringLiteral("settings.getConfig") || newSettingsWrite)
+    {
+        auto settingsPermissions = permissions;
+        if (publication_ && publication_->candidate == record &&
+            settingsPermissions.value(QStringLiteral("restrictedSettings")) != ConfigManager::instance().config()
+                .pluginConfig.plugins.value(record->manifest.id).grantedPermissions.value(QStringLiteral("restrictedSettings")))
+            settingsPermissions.remove(QStringLiteral("restrictedSettings"));
+        requestSettings(record->manifest.id, settingsPermissions, method, args, reply);
         return;
     }
     if (method.startsWith(QStringLiteral("storage.")) || method == QStringLiteral("http.request"))

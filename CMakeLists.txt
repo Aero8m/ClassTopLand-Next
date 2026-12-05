@@ -27,6 +27,13 @@ find_package(Qt6 COMPONENTS
         Network
         UiTools
         REQUIRED)
+find_package(Qt6ZlibPrivate QUIET)
+if (TARGET Qt6::ZlibPrivate)
+    set(CTX_PLUGIN_ZLIB Qt6::ZlibPrivate)
+else ()
+    find_package(ZLIB REQUIRED)
+    set(CTX_PLUGIN_ZLIB ZLIB::ZLIB)
+endif ()
 
 if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yaml-cpp/CMakeLists.txt")
     message(FATAL_ERROR "yaml-cpp submodule is missing. Run: git submodule update --init --recursive")
@@ -105,7 +112,10 @@ add_executable(ClassTopLand-Next
         src/Core/Plugins/PluginIo.h
         src/Core/Plugins/PluginManager.cpp
         src/Core/Plugins/PluginManager.h
+        src/Core/Plugins/PluginSettings.cpp
         src/Core/Plugins/PluginPublication.cpp
+        src/Core/Plugins/PluginPackageArchive.cpp
+        src/Core/Plugins/PluginPackageArchive.h
         src/Core/Plugins/PluginWorkspace.cpp
         src/Core/Plugins/PluginWorkspace.h
         src/Core/Plugins/PluginContracts.cpp
@@ -125,6 +135,8 @@ add_executable(ClassTopLand-Next
         src/Ui/Plugins/PluginNativeView.h
         src/Ui/Plugins/PluginCenterWindow.cpp
         src/Ui/Plugins/PluginCenterWindow.h
+        src/Ui/Plugins/PluginMarketPage.cpp
+        src/Ui/Plugins/PluginMarketPage.h
         src/Ui/Plugins/PluginMainPage.cpp
         src/Ui/Plugins/PluginMainPage.h
         src/Core/Plugins/PluginPreview.cpp
@@ -169,6 +181,7 @@ add_executable(ClassTopLand-Next
 
         src/Core/AppComposer/AppComposer.cpp
         src/Core/AppComposer/AppComposer.h
+        src/Core/AppComposer/PluginSettingsHost.cpp
         src/Core/CloudSync/CloudApi.cpp
         src/Core/CloudSync/CloudApi.h
         src/Core/CloudSync/CloudDisplayConfig.cpp
@@ -258,6 +271,8 @@ add_executable(ClassTopLand-Next
         src/Utils/UiAccess/UiAccess.cpp
         src/Utils/UiAccess/UiAccess.h
         src/Utils/SingleInstance/SingleInstance.h
+        src/Utils/SingleInstance/PluginPackageChannel.cpp
+        src/Utils/SingleInstance/PluginPackageChannel.h
         src/VERSION.h)
 
 if (MSVC)
@@ -312,6 +327,7 @@ target_compile_definitions(ClassTopLand-Next PRIVATE CTX_BUILD_TYPE="$<CONFIG>")
 target_link_libraries(ClassTopLand-Next
         classtopland_core
         classtopland_windows
+        ${CTX_PLUGIN_ZLIB}
         Qt::Core
         Qt::Gui
         Qt::Widgets

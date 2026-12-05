@@ -489,6 +489,20 @@ bool ConfigManager::validateCandidate(const Config& candidate, QString* error)
     return validate(candidate, error);
 }
 
+QJsonObject ConfigManager::encode(const Config& config)
+{
+    return toJson(config);
+}
+
+bool ConfigManager::decode(const QJsonObject& document, Config& config, QString* error)
+{
+    if (error) error->clear();
+    Config decoded;
+    if (!fromJson(document, decoded, error)) return false;
+    config = std::move(decoded);
+    return true;
+}
+
 bool ConfigManager::commit(const Config& candidate, QString* error)
 {
     Config committed = candidate;

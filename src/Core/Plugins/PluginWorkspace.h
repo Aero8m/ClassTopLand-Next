@@ -17,6 +17,19 @@ public:
     bool changed(const QString &plugin, const QString &version, QString *error) const;
     bool finish(const QString &plugin, const QString &version, const QString &status, QString *error);
     PluginManager::Package validate(const QString &plugin, QString *error);
+    struct ArchiveInstall
+    {
+        PluginManager::Package package;
+        QString currentVersion, previousRevision;
+        QByteArray previousFingerprint;
+        QJsonObject currentPermissions;
+        bool replacing = false;
+    };
+    ArchiveInstall prepareInstall(const QString &archive, bool fromAgent, QString *error);
+    bool install(const ArchiveInstall &reviewed, bool fromAgent, PluginManager::PublishCompletion completion,
+                 QString *error);
+    bool exportArchive(const QString &plugin, const QString &target, bool replace, QString *version,
+                       QString *error);
     bool apply(const QString &plugin, PluginManager::PublishCompletion completion, QString *error);
     bool rollback(const QString &plugin, const QString &version, PluginManager::PublishCompletion completion,
                   QString *error, bool fromAgent = false);
@@ -32,6 +45,7 @@ private:
     QString versionDirectory(const QString &plugin, const QString &version) const;
     QString sourcePath(const QString &plugin) const;
     bool restore(const QString &plugin, const QString &snapshot, QString *error);
+    bool recoverPackageInstall(QString *error);
     bool prune(const QString &plugin, QString *error);
     QString directory_;
     PluginManager *manager_;

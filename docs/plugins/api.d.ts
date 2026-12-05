@@ -99,12 +99,113 @@ export interface CourseSnapshot {
     classes: { subject: string; startTime: string; endTime: string }[];
     phase: number; currentClassIndex: number; nextClassIndex: number; remainingSeconds: number; countdownTarget: string;
 }
-export interface ProfileSnapshot { session: string; revision: string; profile: Values; canceledDates?: string[]; }
+export interface Subject { name: string; simplifiedName: string; teacher: string; }
+export interface TimeRange { startTime: string; endTime: string; }
+export interface TimeLine { name: string; timePoints: TimeRange[]; }
+export interface ScheduledClass extends TimeRange { subject: string; }
+export interface DaySchedule<T = ScheduledClass> { name: string; enableDay: number; classes: T[]; }
+export interface WeekSchedule<T = ScheduledClass> { id: string; name: string; mode: "all" | "odd" | "even"; daySchedules: DaySchedule<T>[]; }
+export interface ReminderRule {
+    id: string; name: string; enabled: boolean; text: string; weekdays: number[];
+    course: 0 | 1 | 2; subject: string; period: number; timing: 0 | 1 | 2; time: string; offsetMinutes: number;
+}
+type Referenced<T> = T & { ref: string };
+export interface ProfileData {
+    name: string;
+    semesterStartDate?: string;
+    activeWeekScheduleId: string;
+    subjects: Referenced<Subject>[];
+    timeLines: Referenced<TimeLine>[];
+    schedules: WeekSchedule<Referenced<ScheduledClass>>[];
+    reminderRules: ReminderRule[];
+    dateOverrides: { date: string; sourceWeekScheduleId: string; sourceWeekday: number; sourceClasses: ScheduledClass[]; classes: ScheduledClass[] }[];
+}
+export interface ProfileSnapshot { session: string; revision: string; profile: ProfileData; canceledDates?: string[]; }
 export interface ProfileCommit { session: string; revision: string; canceledDates: string[]; }
-export interface ProfileOperation {
-    op: "profile.updateInfo" | "subject.add" | "subject.update" | "subject.remove" | "timeLine.add" | "timeLine.update" | "timeLine.remove" | "week.add" | "week.update" | "week.remove" | "day.set" | "class.add" | "class.update" | "class.remove" | "date.reschedule" | "date.restore" | "date.swap";
-    ref?: string; value?: Values; weekId?: string; weekday?: number; date?: string;
-    firstDate?: string; firstWeekId?: string; first?: number; secondDate?: string; secondWeekId?: string; second?: number;
+export type ProfileOperation =
+    | { op: "profile.updateInfo"; value: { name?: string; semesterStartDate?: string | null } }
+    | { op: "subject.add"; value: Subject }
+    | { op: "subject.update"; ref: string; value: Partial<Subject> }
+    | { op: "subject.remove" | "timeLine.remove"; ref: string }
+    | { op: "timeLine.add"; value: TimeLine }
+    | { op: "timeLine.update"; ref: string; value: Partial<TimeLine> }
+    | { op: "week.add"; value: Omit<WeekSchedule, "id"> }
+    | { op: "week.update"; weekId: string; value: Partial<Omit<WeekSchedule, "id">> }
+    | { op: "week.remove" | "week.select"; weekId: string }
+    | { op: "day.set"; weekId: string; weekday: number; value: Omit<DaySchedule, "enableDay"> }
+    | { op: "class.add"; weekId: string; weekday: number; value: ScheduledClass }
+    | { op: "class.update"; weekId: string; weekday: number; ref: string; value: Partial<ScheduledClass> }
+    | { op: "class.remove"; weekId: string; weekday: number; ref: string }
+    | { op: "date.reschedule"; date: string; weekId: string; weekday: number }
+    | { op: "date.restore"; date: string }
+    | { op: "date.substitute"; date: string; weekId: string; classIndex: number; subject: string }
+    | { op: "date.swap"; firstDate: string; firstWeekId: string; first: number; secondDate: string; secondWeekId: string; second: number }
+    | { op: "reminderRule.add"; value: Partial<ReminderRule> }
+    | { op: "reminderRule.update"; id: string; value: Partial<Omit<ReminderRule, "id">> }
+    | { op: "reminderRule.remove"; id: string };
+
+export interface CourseBarComponentConfig {
+    typeId: string; instanceId: string; enabled?: boolean; text?: string; courseSpacing?: number; settings?: Values;
+}
+export interface OrdinarySettings {
+    appearanceConfig: { themeColor: string; themeMode: "system" | "light" | "dark";
+        windowEffect: "normal" | "elaMica" | "mica" | "micaAlt" | "acrylic" | "dwmBlur" };
+    courseBarConfig: { enable: boolean; height: number; componentSpacing: number; components: CourseBarComponentConfig[] };
+    desktopCountdownConfig: { enable: boolean; targetDateTime: string; labelTag: string; englishTag: string;
+        showMilliseconds: boolean; screenName: string; useLegacyPlacement: boolean; rightMargin: number; bottomMargin: number; scalePercent: number };
+    reminderConfig: { enable: boolean; classStarted: boolean; classEnded: boolean; startingSoon: boolean;
+        advanceMinutes: number; startedText: string; endedText: string; soonText: string };
+    windowInterceptionConfig: { rules: { exePath: string; className: string; titleContains?: string; enabled?: boolean }[] };
+    automaticUpdates: boolean;
+}
+export type OrdinarySettingsChanges = { [K in keyof OrdinarySettings]?: Partial<OrdinarySettings[K]> };
+export interface SettingsSnapshot<T> { revision: string; config: T; }
+export interface PluginPermissions {
+    courses?: "read"; profiles?: "read-current" | "write-current";
+    settings?: "read" | "write" | "read-config" | "write-config";
+    restrictedSettings?: "read" | "write"; notifications?: boolean; network?: { origins: string[] };
+}
+export interface AgentProvider {
+    id?: string; name: string; preset: string; baseUrl: string;
+    models: { id: string; name: string; contextWindow: number }[];
+}
+export interface CloudSettings {
+    revision: string; origin: string; enabled: boolean; busy: boolean; bound: boolean; hasCredential: boolean; profileId: string;
+}
+export interface RestrictedSettings {
+    profileId: string; profiles: { id: string; name: string; valid: boolean; current: boolean }[];
+    uiAccessEnabled: boolean; uiAccessActive: boolean; recoveryNextStart: boolean;
+    plugins: { id: string; version: string; fingerprint: string; enabled: boolean; state: string; updatePending: boolean;
+        permissions: PluginPermissions; grantedPermissions: PluginPermissions; approved: boolean }[];
+    agent: { providers: (AgentProvider & { id: string; hasApiKey: boolean })[]; defaultProvider: string;
+        defaultModel: string; workspaces: string[]; defaultWorkspace: string; saveHistory: boolean };
+    cloud: CloudSettings;
+}
+export type CloudSettingsOperation = { expectedRevision: string } & (
+    | { op: "cloud.setOrigin"; origin: string }
+    | { op: "cloud.setEnabled"; enabled: boolean }
+    | { op: "cloud.pair"; code: string }
+    | { op: "cloud.unbind" });
+export type HostSettingsOperation = { expectedRevision: string } & (
+    | { op: "profile.select"; profileId: string }
+    | { op: "uiAccess.set"; enabled: boolean }
+    | { op: "plugin.recover" }
+    | { op: "plugin.authorize"; pluginId: string; fingerprint: string; granted: boolean }
+    | { op: "plugin.setEnabled"; pluginId: string; fingerprint: string; enabled: boolean }
+    | { op: "agent.saveProvider"; provider: AgentProvider; apiKey?: string }
+    | { op: "agent.removeProvider"; providerId: string }
+    | { op: "agent.setProviderKey"; providerId: string; apiKey: string }
+    | { op: "agent.setDefaultModel"; providerId: string; modelId: string }
+    | { op: "agent.setSaveHistory"; enabled: boolean }
+    | { op: "agent.setWorkspaces"; paths: string[]; defaultPath: string });
+export interface SettingsService {
+    get(callback: Callback<{ revision: string; themeColor: string; themeMode: number; courseBarEnabled: boolean; courseBarHeight: number; componentSpacing: number }>): Handle;
+    update(request: { expectedRevision: string; changes: { themeColor?: string; themeMode?: number; courseBarEnabled?: boolean; courseBarHeight?: number; componentSpacing?: number } }, callback: Callback<{ revision: string }>): Handle;
+    getConfig(scope: "ordinary", callback: Callback<SettingsSnapshot<OrdinarySettings>>): Handle;
+    getConfig(scope: "restricted", callback: Callback<SettingsSnapshot<RestrictedSettings>>): Handle;
+    updateConfig(request: { expectedRevision: string; changes: OrdinarySettingsChanges }, callback: Callback<{ revision: string }>): Handle;
+    manage(request: CloudSettingsOperation, callback: Callback<CloudSettings>): Handle;
+    manage(request: HostSettingsOperation, callback: Callback<{ revision: string; providerId?: string; restartAccepted?: boolean }>): Handle;
 }
 export interface Context {
     readonly apiVersion: 2;
@@ -115,7 +216,7 @@ export interface Context {
     config: { read(key: string, callback: Callback<ConfigSnapshot>): Handle; commit(key: string, expectedRevision: string, value: Json, callback: Callback<{ revision: string }>): Handle };
     http: { request(options: { url: string; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"; headers?: Record<string, string>; body?: string | Values | Json[]; timeoutMs?: number }, callback: Callback<{ status: number; headers: Record<string, string>; body: string }>): Handle };
     profiles: { getCurrent(callback: Callback<ProfileSnapshot>): Handle; applyChanges(request: { session: string; expectedRevision: string; operations: ProfileOperation[] }, callback: Callback<ProfileCommit>): Handle };
-    settings: { get(callback: Callback<{ revision: string; themeColor: string; themeMode: number; courseBarEnabled: boolean; courseBarHeight: number; componentSpacing: number }>): Handle; update(request: { expectedRevision: string; changes: { themeColor?: string; themeMode?: number; courseBarEnabled?: boolean; courseBarHeight?: number; componentSpacing?: number } }, callback: Callback<{ revision: string }>): Handle };
+    settings: SettingsService;
     ui: { registerPage(id: string, factory: PageFactory): Handle; registerComponent(id: string, factories: { create: PageFactory; createSettings?: PageFactory }): Handle; openPage(id: string, callback?: Callback<void>): Handle; catalog(callback: Callback<Record<string, WidgetDefinition>>): Handle };
     actions: { register(id: string, handler: ActionHandler): Handle; invoke(id: string, args: Json, callback: Callback<Json>): Handle };
     notifications: { show(options: { title: string; message: string }, callback?: Callback<void>): Handle };

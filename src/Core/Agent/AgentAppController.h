@@ -23,6 +23,8 @@ struct AgentHostBindings
     std::function<void()> refreshSettingsCloudAndCountdown;
     std::function<QString(const QString &profileId)> switchProfile;
     std::function<QString(bool enabled)> setUiAccess;
+    std::function<QString(const QString &, std::function<QString(const QString &)>,
+                          std::function<void(const QJsonObject &, const QString &)>)> installPluginPackage;
     std::function<void(const QString &text)> notifyProfileCanceledDates;
 };
 

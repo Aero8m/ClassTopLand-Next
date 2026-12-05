@@ -50,11 +50,13 @@ public:
     Cloud::Snapshot snapshot() const;
     bool busy() const { return inFlight_ || pairing_; }
 
-    void pair(const QString& code);
+    using PairCompletion = std::function<void(bool, const QString&)>;
+    void pair(const QString& code, PairCompletion completion = {});
     void syncNow();
-    void setEnabled(bool enabled);
+    bool setEnabled(bool enabled, QString* error = nullptr);
     bool setOrigin(const QString& origin, QString* error = nullptr);
-    void unbind();
+    bool unbind(QString* error = nullptr);
+    quint64 settingsRevision() const { return settingsRevision_; }
     // Explicit recovery for a damaged state file; the old file is preserved.
     bool resetState(QString* error = nullptr);
 
@@ -107,6 +109,7 @@ private:
                          const QString& result, const QString& reason, bool applied, Step done);
 
     bool persist(const Cloud::State& state, QString* error);
+    void finishPairing(bool ok, const QString& message);
     void handleUnauthorized();
     QJsonObject appliedBody() const;
     QJsonObject syncBody() const;
@@ -126,6 +129,8 @@ private:
     Cloud::State state_;
     Cloud::Status status_ = Cloud::Status::Unbound;
     QString statusError_;
+    PairCompletion pairingCompletion_;
+    quint64 settingsRevision_ = 0;
     std::function<bool()> profileEditorDirty_;
     std::function<bool(QString*)> windowRulesReload_;
     std::function<QJsonArray()> pluginTelemetry_;

@@ -2,6 +2,7 @@
 #include "AgentAppController.h"
 #include "AgentToolRegistry.h"
 #include "../Plugins/PluginWorkspace.h"
+#include "../Plugins/PluginPackageArchive.h"
 #include "../Plugins/PluginActionRegistry.h"
 #include "../Plugins/PluginContracts.h"
 #include "../ConfigManager/ConfigManager.h"
@@ -662,6 +663,53 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         sendResult(package.manifest.valid() ? json(QJsonObject{{u"id"_s, package.manifest.id}, {u"permissions"_s, package.manifest.permissions},
             {u"sourceFingerprint"_s, QString::fromLatin1(package.manifest.fingerprint)}, {u"state"_s, u"静态校验通过，尚未热重载"_s}}) : QString(), error); return;
     }
+    if (name == u"package_plugin"_s || name == u"install_plugin_package"_s) {
+        const bool exporting = name == u"package_plugin"_s;
+        if (exporting && !Plugins::validId(plugin)) { sendResult({}, u"请先选择插件或提供有效插件 ID"_s); return; }
+        const auto path = args.value(u"path"_s).toString();
+        if (!Plugins::PackageArchive::hasSuffix(path)) { sendResult({}, u"请提供 .ctxpkg 文件路径"_s); return; }
+        QString error;
+        const auto target = AgentPlatform::resolvePath(workspaceForTurn_, path, exporting, &error);
+        if (target.isEmpty() || (exporting && !writableTarget(target, &error))) { sendResult({}, error); return; }
+        if (exporting && (!pluginForPath(target).isEmpty() || QFileInfo::exists(target))) {
+            sendResult({}, u"请选择插件目录之外且尚不存在的输出路径"_s);
+            return;
+        }
+        const auto generation = generation_;
+        const QPointer<AgentService> self(this);
+        const auto detail = exporting ? u"将插件 %1 的当前源文件打包到：%2"_s.arg(plugin, target) : target;
+        authorizeFileAccess({target}, exporting, detail, {}, [this, self, generation, exporting, plugin, target](bool allow) {
+            if (!allow) { sendResult({}, u"[DENIED] 用户拒绝文件访问"_s); return; }
+            QString failure;
+            const auto checked = AgentPlatform::resolvePath({}, target, exporting, &failure);
+            if (checked != target) { sendResult({}, failure.isEmpty() ? u"文件路径已变化，请重试"_s : failure); return; }
+            if (exporting) {
+                QString version;
+                if (!plugins_->workspace()->exportArchive(plugin, target, false, &version, &failure)) {
+                    sendResult({}, failure);
+                    return;
+                }
+                sendResult(json(QJsonObject{{u"id"_s, plugin}, {u"version"_s, version},
+                    {u"path"_s, target}, {u"bytes"_s, QFileInfo(target).size()}}));
+                return;
+            }
+            if (!host_.installPluginPackage) { sendResult({}, u"插件安装窗口不可用"_s); return; }
+            updateTool(u"正在执行"_s, u"请在插件中心确认安装\n"_s + target);
+            const auto guard = [self, generation](const QString &id) -> QString {
+                if (!self || !self->busy() || self->generation_ != generation) return u"Agent 任务已取消"_s;
+                if (!id.isEmpty() && self->checkpoints_.contains(id)) return u"此插件在当前 Agent 会话中有未发布的编辑，请先处理编辑"_s;
+                return {};
+            };
+            const auto done = [self, generation](const QJsonObject &result, const QString &error) {
+                if (!self || !self->busy() || self->generation_ != generation) return;
+                const auto failure = result.value(u"status"_s) == u"cancelled"_s ? u"[CANCELLED] 用户取消安装"_s : error;
+                self->sendResult(result.isEmpty() ? QString() : json(result), failure);
+            };
+            failure = host_.installPluginPackage(target, guard, done);
+            if (!failure.isEmpty()) sendResult({}, failure);
+        });
+        return;
+    }
     if (name == u"rollback_plugin"_s) {
         const auto version = args.value(u"version"_s).toString();
         ask(u"回滚插件"_s, plugin + u'\n' + version + u"\n将恢复代码与资源，保留私有数据。"_s, [this, plugin, version](bool allow) {
@@ -875,7 +923,8 @@ void AgentService::finalizeNextPlugin()
         // Capability grants always require a user decision, including fully-accessible sessions.
         approval_ = [this, generation, apply](bool allow) { if (generation_ == generation && busy()) apply(allow); };
         updateTool(u"待审批"_s, (!authorizedPlugins_.contains(plugin) ? u"授权本轮应用插件修改："_s : newPlugin ? u"首次启用插件："_s : u"插件申请新增权限："_s) + plugin +
-            u"\n已授予："_s + json(preference.grantedPermissions) + u"\n候选："_s + json(package.manifest.permissions));
+            u"\n已授予\n"_s + Plugins::permissionDescription(preference.grantedPermissions) +
+            u"\n候选权限\n"_s + Plugins::permissionDescription(package.manifest.permissions));
     } else apply(true);
 }
 

@@ -43,6 +43,8 @@ public:
     explicit AppComposer(const QString& dataDirectory, QObject* parent = nullptr);
     ~AppComposer();
     bool startApp();
+    QString openPluginPackage(const QString &path, std::function<QString(const QString &)> guard = {},
+                              std::function<void(const QJsonObject &, const QString &)> completion = {});
     void setPluginsDisabled(bool disabled) { pluginsDisabled_ = disabled; }
     // Keep the runtime fallback even if its disk commit was denied. The normal
     // startup reload must not restore a UIAccess request that already failed.
@@ -86,12 +88,18 @@ private:
     // Hides the panel and brings an already created window to the front.
     void presentWindow(QWidget* window);
     bool prepareToExit(int exitCode);
-    QString managedRestart(const QString& profileId);
+    QString managedRestart(const QString& profileId, std::optional<bool> uiAccess = {}, bool recovery = false,
+                           bool waitForPluginReply = false);
     QString managedExitBlockReason() const;
+    QJsonObject pluginRestrictedSettings() const;
+    QString applyPluginHostSettings(const QJsonObject& changed);
+    void managePluginHostSettings(const QJsonObject& args,
+                                  std::function<void(const QJsonObject&, const QJsonValue&)> reply);
     void syncDateAdjustments();
     QString dataDirectory_;
     QString pendingProfileId_;
     std::optional<bool> pendingUiAccess_;
+    bool pendingPluginRecovery_ = false;
     std::optional<bool> startupUiAccessOverride_;
     std::function<bool(const Config&, const QString&, QString*)> prepareRestart_;
     std::function<void()> cancelRestart_;
@@ -99,6 +107,7 @@ private:
     bool restartPreparing_ = false;
     bool restartAccepted_ = false;
     bool silentManagedRestart_ = false;
+    bool deferExitForPluginReply_ = false;
     bool switchingProfile_ = false;
     bool initialized_ = false;
     bool shutdown_ = false;
@@ -139,6 +148,7 @@ private:
     WindowState profileEditorWindowState_;
     QTimer settingsReclaim_;
     QTimer profileEditorReclaim_;
+    QTimer pluginRestartReply_;
     bool settingsReclaimWaiting_ = false;
 };
 

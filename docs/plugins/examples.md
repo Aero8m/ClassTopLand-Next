@@ -8,9 +8,11 @@
 - org.classtopland.example-tools：课程详情表格、动态创建控件、两页共享设置、课程条与实例设置、课程摘要动作。general.ui、display.ui 和 component-settings.ui 演示标准分组、设置行及操作栏；settings.mjs 演示配置冲突合并和 dirty 守卫，使用 ActionBar.message 展示状态。
 - org.classtopland.background-demo：无页面后台订阅与查询动作；关闭插件中心不影响后台。
 - org.classtopland.http-demo：页面与 Agent 共用网络动作，支持取消；隔离预览中明确拒绝外部网络。
-- org.classtopland.profile-demo：页面与 Agent 共用档案写入；请在隔离或测试档案中体验。
+- `org.classtopland.profile-demo` 演示档案写入和版本化设置提交。可在 Agent 中调用 `addSubject` 或 `setComponentSpacing`。请在隔离环境中体验。
 
 Agent 先 list_plugins/open_plugin；只查看用 access=read。首次修改或 preview_plugin 请求本轮、本插件编辑授权，Yolo 也需确认。源文件修改前 read_file，首次写入前建立包检查点，运行版本在编辑期间不变。
+
+`package_plugin({"id":"org.example.tools","path":"org.example.tools-2.0.0.ctxpkg"})` 将当前源文件静态校验后导出到会话工作区，可省略 `id` 使用当前插件。输出文件必须位于插件目录之外且尚不存在。`install_plugin_package({"path":"org.example.tools-2.0.0.ctxpkg"})` 打开安装窗口，等待用户审阅并确认权限后返回结果。两个工具也支持绝对路径。
 
 get_plugin_sdk 按 overview/ui/services/actions/examples/widgets/types/manifest 获取文档；widgets 默认返回类名列表，指定 widget 获取该类属性、信号和操作。上下文压缩按主题保留最新 SDK；空间不足时暂停，避免反复获取或丢失最新工具结果。
 

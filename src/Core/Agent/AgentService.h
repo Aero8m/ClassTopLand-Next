@@ -60,16 +60,17 @@ public:
     void clearHistory();
     bool saveHistory() const { return saveHistory_; }
     bool setSaveHistory(bool enabled, QString *error);
-    QList<AgentProvider> providers() const;
-    AgentConnection resolveModel(const QString &provider, const QString &model) const;
-    AgentConnection defaultModel() const;
+    static QList<AgentProvider> providers();
+    static AgentConnection resolveModel(const QString &provider, const QString &model);
+    static AgentConnection defaultModel();
     bool setDefaultModel(const QString &provider, const QString &model, QString *error);
     bool saveProvider(AgentProvider &provider, const QString &key, QString *error);
     bool removeProvider(const QString &id, QString *error);
-    QStringList workspaces() const;
-    QString defaultWorkspace() const;
+    static QStringList workspaces();
+    static QString defaultWorkspace();
     bool setWorkspaces(const QStringList &paths, const QString &defaultPath, QString *error);
-    QString storedKey(const AgentConnection &connection) const;
+    static QString storedKey(const AgentConnection &connection);
+    bool setProviderKey(const QString &id, const QString &key, QString *error);
     bool testConnection(const AgentConnection &connection, const QString &key, bool tool, QString *error);
     void cancelTest();
 

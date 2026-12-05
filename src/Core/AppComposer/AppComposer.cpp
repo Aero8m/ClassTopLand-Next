@@ -175,6 +175,27 @@ bool AppComposer::initInstances()
     });
     desktopCountdown_ = std::make_unique<DesktopCountdown>();
     cloud_ = std::make_unique<CloudSyncService>(dataDirectory_);
+    plugins_->applyHostSettings = [this](const QJsonObject& changed) { return applyPluginHostSettings(changed); };
+    pluginRestartReply_.setSingleShot(true);
+    connect(&pluginRestartReply_, &QTimer::timeout, this, [] { QCoreApplication::exit(TaskbarTrayMenu::RestartExitCode); });
+    connect(plugins_.get(), &PluginManager::restartResponseDelivered, this, [this] {
+        if (!pluginRestartReply_.isActive()) return;
+        pluginRestartReply_.stop();
+        QCoreApplication::exit(TaskbarTrayMenu::RestartExitCode);
+    });
+    plugins_->restrictedSettingsSnapshot = [this] { return pluginRestrictedSettings(); };
+    plugins_->manageHostSettings = [this](const QJsonObject& args, PluginManager::Completion reply) {
+        managePluginHostSettings(args, std::move(reply));
+    };
+    plugins_->pluginSettingsDirty = [this](const QString& id) {
+        if (!pluginUi_) return false;
+        if (pluginUi_->guarding()) return true;
+        for (const auto& value : pluginUi_->snapshots()) {
+            const auto view = value.toObject();
+            if (view.value(QStringLiteral("plugin")) == id && view.value(QStringLiteral("dirty")).toBool()) return true;
+        }
+        return false;
+    };
     cloud_->setWindowRulesReload([this](QString* error) {
         return windowInterception_ && windowInterception_->reloadFromConfig(error);
     });
@@ -376,14 +397,30 @@ void AppComposer::requestExit(int exitCode)
     if (trayMenu_) trayMenu_->setEnabled(false);
     Logger::instance().log(Logger::Level::Info, QStringLiteral("Exit requested: code=%1").arg(exitCode));
     Logger::instance().flush();
-    QTimer::singleShot(0, this, [exitCode] { QCoreApplication::exit(exitCode); });
+    if (deferExitForPluginReply_)
+        pluginRestartReply_.start(1500);
+    else
+        QTimer::singleShot(0, this, [exitCode] { QCoreApplication::exit(exitCode); });
 }
 
 void AppComposer::showPluginCenter()
 {
     if(!initialized_) return;
-    if(!pluginCenter_) {pluginCenter_=std::make_unique<PluginCenterWindow>(plugins_.get(),pluginUi_.get());centerOnPanelScreen(pluginCenter_.get());}
+    if (!pluginCenter_) {
+        pluginCenter_ = std::make_unique<PluginCenterWindow>(plugins_.get(), pluginUi_.get(), nullptr, cloud_.get());
+        centerOnPanelScreen(pluginCenter_.get());
+    }
     presentWindow(pluginCenter_.get());
+}
+
+QString AppComposer::openPluginPackage(const QString &path, std::function<QString(const QString &)> guard,
+                                       std::function<void(const QJsonObject &, const QString &)> completion)
+{
+    if (!initialized_ || exitAccepted_ || checkingExit_ || restartPreparing_ || restartAccepted_ ||
+        pluginExitGuardPending_ || pluginExitGuardReady_)
+        return tr("应用正在启动、退出或重启，请稍后重试");
+    showPluginCenter();
+    return pluginCenter_->queuePackage(path, std::move(guard), std::move(completion));
 }
 
 void AppComposer::showAgentWindow()
@@ -441,6 +478,9 @@ AgentService* AppComposer::agentService()
                 return tr("增强置顶已处于目标状态");
             QTimer::singleShot(0, this, [this, enabled] { changeUiAccess(enabled); });
             return {};
+        };
+        bindings.installPluginPackage = [this](const QString &path, auto guard, auto completion) {
+            return openPluginPackage(path, std::move(guard), std::move(completion));
         };
         agent_->setHostBindings(std::move(bindings));
         connect(agent_.get(), &AgentService::profilesChanged, this, [this] {
@@ -726,13 +766,13 @@ bool AppComposer::prepareToExit(int exitCode)
                 trayIcon_->showMessage(tr("更新暂缓"), message, QSystemTrayIcon::Warning);
         }
     };
-    if (plugins_ && plugins_->publishing()) {
+    if ((plugins_ && plugins_->publishing()) || (pluginCenter_ && pluginCenter_->installingPackage())) {
         if (updating) {
-            deferUpdate(tr("插件正在发布，请在发布完成后重试。"));
+            deferUpdate(tr("插件正在安装或发布，请在操作完成后重试。"));
             return false;
         }
         if (!silentManagedRestart_)
-            QMessageBox::information(agentWindow_.get(), tr("正在发布插件"), tr("请等待插件发布完成后再退出或重启。"));
+            QMessageBox::information(agentWindow_.get(), tr("正在处理插件"), tr("请完成插件安装或发布后再退出或重启。"));
         return false;
     }
     if (pluginUi_ && !pluginExitGuardReady_ && !silentManagedRestart_) {
@@ -816,10 +856,11 @@ bool AppComposer::prepareToExit(int exitCode)
         candidate.profileName = pendingProfileId_;
     }
     if (pendingUiAccess_) {
-        if (settingsWindow_ && settingsWindow_->courseBarDefaultsResetPending())
+        if (!silentManagedRestart_ && settingsWindow_ && settingsWindow_->courseBarDefaultsResetPending())
             candidate.courseBarConfig = CourseBarConfig{};
         candidate.courseBarConfig.uiAccessEnabled = *pendingUiAccess_;
     }
+    if (pendingPluginRecovery_) candidate.pluginConfig.recoveryNextStart = true;
     if (restarting && prepareRestart_) {
         if (!ProfileManager::instance().save(&error)) {
             report(QStringLiteral("Could not save the profile before restart"),
@@ -847,6 +888,7 @@ QString AppComposer::managedExitBlockReason() const
 {
     if (!initialized_ || exitAccepted_ || checkingExit_ || restartPreparing_ || pluginExitGuardPending_ || pluginExitGuardReady_)
         return tr("客户端正在处理另一项操作");
+    if (pluginCenter_ && pluginCenter_->installingPackage()) return tr("正在安装插件");
     if ((profileEditorWindow_ && profileEditorWindow_->session()->isDirty()) ||
         (plugins_ && plugins_->publishing()))
         return tr("有未保存的档案编辑或正在发布插件");
@@ -859,12 +901,16 @@ QString AppComposer::managedExitBlockReason() const
     return {};
 }
 
-QString AppComposer::managedRestart(const QString& profileId)
+QString AppComposer::managedRestart(const QString& profileId, std::optional<bool> uiAccess, bool recovery,
+                                    bool waitForPluginReply)
 {
     const auto reason = managedExitBlockReason();
     if (!reason.isEmpty()) return reason;
     const QScopedValueRollback<bool> silent(silentManagedRestart_, true);
     const QScopedValueRollback<QString> target(pendingProfileId_, profileId);
+    const QScopedValueRollback<std::optional<bool>> uiAccessRequest(pendingUiAccess_, uiAccess);
+    const QScopedValueRollback<bool> recoveryRequest(pendingPluginRecovery_, recovery);
+    const QScopedValueRollback<bool> replyRequest(deferExitForPluginReply_, waitForPluginReply);
     requestExit(TaskbarTrayMenu::RestartExitCode);
     return exitAccepted_ ? QString() : tr("客户端未能准备重启，详见设备日志");
 }
