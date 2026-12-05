@@ -57,7 +57,7 @@ class PluginWorker final : public QObject
     bool call(const QJSValue &fn, const QJSValueList &args = {});
     Plugins::Manifest manifest_;
     std::unique_ptr<QJSEngine> engine_;
-    QJSValue module_, invoke_, complete_, dispatch_, context_;
+    QJSValue module_, invoke_, complete_, dispatch_, context_, parseJson_;
     QHash<QString, QTimer *> timers_;
     QSet<QString> pending_;
     quint64 serial_ = 0;
@@ -136,7 +136,10 @@ static const char bootstrap[] = R"JS(
         apiVersion:2,
         courses:{getSnapshot:function(cb){return request('courses.getSnapshot',{},cb);}},
         profiles:{getCurrent:function(cb){return request('profiles.getCurrent',{},cb);},applyChanges:function(args,cb){return request('profiles.applyChanges',args,cb);}},
-        settings:{get:function(cb){return request('settings.get',{},cb);},update:function(args,cb){return request('settings.update',args,cb);}},
+        settings:{get:function(cb){return request('settings.get',{},cb);},update:function(args,cb){return request('settings.update',args,cb);},
+            getConfig:function(scope,cb){return request('settings.getConfig',{scope:scope},cb);},
+            updateConfig:function(args,cb){return request('settings.updateConfig',args,cb);},
+            manage:function(args,cb){return request('settings.manage',args,cb);}},
         storage:{get:function(key,cb){return request('storage.get',{key:key},cb);},set:function(key,value,cb){return request('storage.set',{key:key,value:value},cb);},remove:function(key,cb){return request('storage.remove',{key:key},cb);}},
         config:{read:function(key,cb){return request('storage.read',{key:key},cb);},commit:function(key,revision,value,cb){return request('storage.commit',{key:key,expectedRevision:revision,value:value},cb);}},
         timers:{after:function(ms,fn){return request('timer.after',{ms:ms},function(e){if(!e)fn();});},every:function(ms,fn){return request('timer.every',{ms:ms},function(e){if(!e)fn();},true);}},
@@ -188,6 +191,7 @@ void PluginWorker::load()
         engine_ = std::make_unique<QJSEngine>();
         heartbeatDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     }
+    parseJson_ = engine_->globalObject().property(QStringLiteral("JSON")).property(QStringLiteral("parse"));
     heartbeat_ = new QTimer(this);
     heartbeat_->setInterval(100);
     connect(heartbeat_, &QTimer::timeout, this,
@@ -370,10 +374,18 @@ void PluginWorker::deliver(const QString &id, const QJsonObject &error, const QJ
     auto scopedError = error;
     if (!scopedError.isEmpty())
         scopedError.insert(QStringLiteral("requestId"), id);
+    QJSValue response;
+    if (result.isArray() || result.isObject()) {
+        // QVariant lists become Qt sequence objects. Parse structured replies as native JavaScript JSON values.
+        const auto document = result.isArray() ? QJsonDocument(result.toArray()) : QJsonDocument(result.toObject());
+        response = parseJson_.call({QJSValue(QString::fromUtf8(document.toJson(QJsonDocument::Compact)))});
+    } else {
+        response = engine_->toScriptValue(result.toVariant());
+    }
     call(complete_, {QJSValue(id),
                      scopedError.isEmpty() ? QJSValue(QJSValue::NullValue)
                                            : engine_->toScriptValue(scopedError.toVariantMap()),
-                     engine_->toScriptValue(result.toVariant())});
+                     response});
 }
 void PluginWorker::event(const QString &name, const QJsonValue &value)
 {
@@ -405,7 +417,7 @@ void PluginWorker::shutdown()
     }
     if (watchdog_.joinable())
         watchdog_.join();
-    module_ = invoke_ = complete_ = dispatch_ = context_ = QJSValue();
+    module_ = invoke_ = complete_ = dispatch_ = context_ = parseJson_ = QJSValue();
     std::lock_guard<std::mutex> lock(mutex_);
     engine_.reset();
 }
@@ -458,16 +470,19 @@ void PluginRuntime::stop()
     if (thread_.isRunning())
         thread_.wait();
 }
-void PluginRuntime::deliver(const QString &id, const QJsonObject &error, const QJsonValue &result)
+void PluginRuntime::deliver(const QString &id, const QJsonObject &error, const QJsonValue &result, bool acknowledge)
 {
     if (QJsonDocument(QJsonArray{result}).toJson(QJsonDocument::Compact).size() > Plugins::MaxMessageBytes)
     {
-        deliver(id, Plugins::error(QStringLiteral("RATE_LIMITED"), QStringLiteral("宿主结果超过 256 KiB")), QJsonValue());
+        deliver(id, Plugins::error(QStringLiteral("RATE_LIMITED"), QStringLiteral("宿主结果超过 256 KiB")), QJsonValue(), acknowledge);
         return;
     }
     if (!stopping_)
         QMetaObject::invokeMethod(
-            worker_, [=] { worker_->deliver(id, error, result); }, Qt::QueuedConnection);
+            worker_, [=] {
+                worker_->deliver(id, error, result);
+                if (acknowledge) emit responseDelivered();
+            }, Qt::QueuedConnection);
 }
 void PluginRuntime::event(const QString &name, const QJsonValue &value)
 {

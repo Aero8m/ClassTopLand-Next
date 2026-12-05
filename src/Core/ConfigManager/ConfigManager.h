@@ -26,6 +26,8 @@ public:
     // Validate a candidate without writing it, so callers that apply external
     // content can distinguish validation failures from save failures.
     static bool validateCandidate(const Config& candidate, QString* error = nullptr);
+    static QJsonObject encode(const Config& config);
+    static bool decode(const QJsonObject& document, Config& config, QString* error = nullptr);
     quint64 revision() const { return revision_; }
 signals:
     void committed(quint64 revision);

@@ -1,4 +1,5 @@
 #include "PluginWorkspace.h"
+#include "PluginPackageArchive.h"
 
 #include "../ConfigManager/ConfigManager.h"
 #include <QCryptographicHash>
@@ -6,8 +7,10 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QUuid>
 #include <algorithm>
 
@@ -93,6 +96,18 @@ bool validVersion(const QString &version)
 {
     const QUuid value(version);
     return !value.isNull() && value.toString(QUuid::WithoutBraces) == version;
+}
+
+bool pathInDirectory(const QString &path, const QString &directory)
+{
+    const auto cleanPath = QDir::cleanPath(path), cleanDirectory = QDir::cleanPath(directory);
+#ifdef Q_OS_WIN
+    constexpr auto sensitive = Qt::CaseInsensitive;
+#else
+    constexpr auto sensitive = Qt::CaseSensitive;
+#endif
+    return cleanPath.compare(cleanDirectory, sensitive) == 0 ||
+        cleanPath.startsWith(cleanDirectory + QLatin1Char('/'), sensitive);
 }
 }
 
@@ -337,9 +352,224 @@ PluginManager::Package PluginWorkspace::validate(const QString &plugin, QString 
     const auto path = source(plugin, error);
     if (path.isEmpty()) return {};
     auto package = manager_->stagePackage(path, error);
-    if (package.manifest.id != plugin) { fail(error, QStringLiteral("不能更改现有插件 ID")); return {}; }
+    if (package.directory && package.manifest.id != plugin) { fail(error, QStringLiteral("不能更改现有插件 ID")); return {}; }
     return package;
 }
+
+bool PluginWorkspace::exportArchive(const QString &plugin, const QString &target, bool replace, QString *version,
+                                   QString *error)
+{
+    const QFileInfo destination(target);
+    const QFileInfo parent(destination.absolutePath());
+    if (!Plugins::PackageArchive::hasSuffix(target) || !Plugins::PackageArchive::validFileName(destination.fileName()) ||
+        !parent.isDir() || parent.isSymLink() || parent.isJunction() ||
+        destination.isSymLink() || destination.isJunction() || (destination.exists() && !destination.isFile()))
+        return fail(error, QStringLiteral("请选择有效的 .ctxpkg 文件路径"));
+    const auto canonicalTarget = QDir(parent.canonicalFilePath()).filePath(destination.fileName());
+    for (const auto &folder : {QStringLiteral("plugins"), QStringLiteral("plugin-versions"),
+                               QStringLiteral("plugin-history"), QStringLiteral("plugin-recovery"),
+                               QStringLiteral("plugin-data")}) {
+        const QFileInfo protectedRoot(QDir(directory_).filePath(folder));
+        if (pathInDirectory(canonicalTarget, protectedRoot.absoluteFilePath()) ||
+            (!protectedRoot.canonicalFilePath().isEmpty() && pathInDirectory(canonicalTarget, protectedRoot.canonicalFilePath())))
+            return fail(error, QStringLiteral("请将插件包保存到插件数据目录之外"));
+    }
+
+    const auto sourceDirectory = source(plugin, error);
+    if (sourceDirectory.isEmpty()) return false;
+    const auto expected = fingerprint(sourceDirectory, error);
+    if (expected.isEmpty()) return false;
+    const auto package = validate(plugin, error);
+    if (!package.directory) return false;
+    if (fingerprint(package.directory->path(), error) != expected || fingerprint(sourceDirectory, error) != expected)
+        return fail(error, QStringLiteral("打包期间源文件发生变化，请重试"));
+
+    if (replace) {
+        QSaveFile output(canonicalTarget);
+        if (!output.open(QIODevice::WriteOnly)) return fail(error, output.errorString());
+        if (!Plugins::PackageArchive::write(package.directory->path(), output, error)) return false;
+        if (!output.commit()) return fail(error, output.errorString());
+    } else {
+        if (QFileInfo::exists(canonicalTarget)) return fail(error, QStringLiteral("目标插件包已存在，请选择其他路径"));
+        QTemporaryFile output(QDir(parent.canonicalFilePath()).filePath(QStringLiteral(".ctxpkg-XXXXXX")));
+        if (!output.open()) return fail(error, output.errorString());
+        if (!Plugins::PackageArchive::write(package.directory->path(), output, error)) return false;
+        if (!output.flush() || !output.rename(canonicalTarget)) return fail(error, output.errorString());
+        output.setAutoRemove(false);
+    }
+    if (version) *version = package.manifest.version;
+    return true;
+}
+
+PluginWorkspace::ArchiveInstall PluginWorkspace::prepareInstall(const QString &archive, bool fromAgent, QString *error)
+{
+    if (manager_->recovery() || !manager_->canPublish() || restoring_ || (agentBusy_ && !fromAgent)) {
+        fail(error, manager_->recovery() ? QStringLiteral("请退出插件恢复模式后再安装") : QStringLiteral("插件操作正在进行，请稍后重试"));
+        return {};
+    }
+    QTemporaryDir extracted;
+    if (!extracted.isValid()) { fail(error, extracted.errorString()); return {}; }
+    if (!Plugins::PackageArchive::extract(archive, extracted.path(), error)) return {};
+    ArchiveInstall reviewed;
+    reviewed.package = manager_->stagePackage(extracted.path(), error);
+    if (!reviewed.package.directory) return {};
+
+    manager_->scan();
+    const auto id = reviewed.package.manifest.id;
+    const QFileInfo pluginsRoot(manager_->pluginsDirectory());
+    const auto root = pluginsRoot.canonicalFilePath();
+    const auto record = manager_->record(id);
+    const auto preference = ConfigManager::instance().config().pluginConfig.plugins.value(id);
+    for (const auto &other : manager_->records()) {
+        if (other->key.startsWith(id + QLatin1Char('@'))) {
+            fail(error, QStringLiteral("存在重复插件 ID，请先处理冲突"));
+            return {};
+        }
+    }
+    const auto target = QFileInfo(sourcePath(id));
+    if (root.isEmpty() || pluginsRoot.isSymLink() || pluginsRoot.isJunction() ||
+        !Plugins::within(directory_, root) || target.absolutePath() != root ||
+        !Plugins::PackageArchive::validFileName(target.fileName()) || target.isSymLink() || target.isJunction() ||
+        (target.exists() && (!record || !target.isDir() || record->manifest.id != id))) {
+        fail(error, QStringLiteral("插件源路径不可用，或已被其他文件占用"));
+        return {};
+    }
+    if (target.exists()) {
+        reviewed.previousFingerprint = fingerprint(target.absoluteFilePath(), error);
+        if (reviewed.previousFingerprint.isEmpty()) return {};
+    }
+    reviewed.package.source = target.absoluteFilePath();
+    reviewed.currentVersion = record && !record->manifest.version.isEmpty() ? record->manifest.version : preference.approvedVersion;
+    reviewed.previousRevision = preference.activeRevision;
+    reviewed.currentPermissions = preference.grantedPermissions;
+    reviewed.replacing = record || !preference.activeRevision.isEmpty() || !preference.approvedVersion.isEmpty();
+    return reviewed;
+}
+
+bool PluginWorkspace::install(const ArchiveInstall &reviewed, bool fromAgent,
+                              PluginManager::PublishCompletion completion, QString *error)
+{
+    if (!reviewed.package.directory || manager_->recovery() || !manager_->canPublish() || restoring_ ||
+        (agentBusy_ && !fromAgent)) return fail(error, QStringLiteral("当前无法安装插件，请稍后重试"));
+
+    const auto started = std::make_shared<bool>(false);
+    const auto commitSource = [this, reviewed, started](QString *failure) {
+        const auto &package = reviewed.package;
+        const auto id = package.manifest.id;
+        const QFileInfo pluginsRoot(manager_->pluginsDirectory());
+        const auto root = pluginsRoot.canonicalFilePath();
+        const QFileInfo source(package.source);
+        const auto preference = ConfigManager::instance().config().pluginConfig.plugins.value(id);
+        if (root.isEmpty() || pluginsRoot.isSymLink() || pluginsRoot.isJunction() ||
+            !Plugins::within(directory_, root) || root != source.absolutePath() ||
+            preference.activeRevision != reviewed.previousRevision || source.isSymLink() || source.isJunction() ||
+            (source.exists() != !reviewed.previousFingerprint.isEmpty()) ||
+            (source.exists() && fingerprint(package.source, failure) != reviewed.previousFingerprint))
+            return fail(failure, QStringLiteral("原有插件已发生变化，请重新审阅并安装"));
+        // Detect source directories introduced by an external editor since the review.
+        for (const auto &entry : QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (entry.absoluteFilePath() == source.absoluteFilePath()) continue;
+            if (Plugins::Manifest::read(entry.absoluteFilePath()).id == id)
+                return fail(failure, QStringLiteral("存在重复插件 ID，请先处理冲突"));
+        }
+        const auto recovery = QDir(directory_).filePath(QStringLiteral("plugin-recovery"));
+        const auto pending = QDir(recovery).filePath(QStringLiteral("ctxpkg-install"));
+        if (!QDir().mkpath(recovery) || !Plugins::within(directory_, recovery) ||
+            QFileInfo(recovery).isSymLink() || QFileInfo(recovery).isJunction() || !QDir().mkdir(pending))
+            return fail(failure, QStringLiteral("无法创建安装恢复目录，请检查是否有待恢复的安装"));
+        *started = true;
+        const QDir transaction(pending);
+        const auto next = transaction.filePath(QStringLiteral("new"));
+        const auto nextFingerprint = fingerprint(package.directory->path(), failure);
+        if (nextFingerprint.isEmpty() || !copyTree(package.directory->path(), next, failure) ||
+            fingerprint(next, failure) != nextFingerprint) {
+            if (failure && failure->isEmpty()) *failure = QStringLiteral("无法准备插件源目录");
+            return false;
+        }
+        const auto candidateRevision = QFileInfo(package.directory->path()).fileName();
+        if (!writeJson(transaction.filePath(QStringLiteral("transaction.json")), {
+                {QStringLiteral("plugin"), id}, {QStringLiteral("source"), source.fileName()},
+                {QStringLiteral("previousRevision"), reviewed.previousRevision}, {QStringLiteral("candidateRevision"), candidateRevision},
+                {QStringLiteral("previousFingerprint"), QString::fromLatin1(reviewed.previousFingerprint)},
+                {QStringLiteral("candidateFingerprint"), QString::fromLatin1(nextFingerprint)}}, failure)) return false;
+        if ((source.exists() && !QDir().rename(package.source, transaction.filePath(QStringLiteral("old")))) ||
+            !QDir().rename(next, package.source))
+            return fail(failure, QStringLiteral("无法替换插件源目录，文件可能被占用"));
+        return true;
+    };
+
+    const auto done = [this, started, completion = std::move(completion)](const QString &failure) {
+        QString recoveryError, result = failure;
+        if (*started && !recoverPackageInstall(&recoveryError)) {
+            if (failure.isEmpty())
+                emit manager_->notification(QStringLiteral("插件已安装，恢复记录待清理"), recoveryError);
+            else
+                result += QStringLiteral("；恢复插件源目录失败：") + recoveryError;
+        }
+        if (completion) completion(result);
+    };
+    const auto mode = reviewed.replacing ? PluginManager::PublishMode::PreserveEnabled : PluginManager::PublishMode::EnableOnFirstInstall;
+    return manager_->beginPublication(reviewed.package, mode, done, commitSource, error);
+}
+
+bool PluginWorkspace::recoverPackageInstall(QString *error)
+{
+    const auto root = QDir(directory_).filePath(QStringLiteral("plugin-recovery/ctxpkg-install"));
+    const QFileInfo info(root);
+    if (!info.exists() && !info.isSymLink() && !info.isJunction()) return true;
+    if (!info.isDir() || info.isSymLink() || info.isJunction() || !Plugins::within(directory_, root))
+        return fail(error, QStringLiteral("安装恢复目录越界"));
+    const QDir transaction(root);
+    const auto journal = transaction.filePath(QStringLiteral("transaction.json"));
+    const auto backup = transaction.filePath(QStringLiteral("old"));
+    const auto discarded = transaction.filePath(QStringLiteral("discarded"));
+    if (QFileInfo::exists(journal)) {
+        if (QFileInfo(journal).isSymLink() || QFileInfo(journal).isJunction()) return fail(error, QStringLiteral("安装恢复记录越界"));
+        const auto value = readJson(journal, error);
+        const auto id = value.value(QStringLiteral("plugin")).toString();
+        const auto name = value.value(QStringLiteral("source")).toString();
+        const auto previous = value.value(QStringLiteral("previousRevision")).toString();
+        const auto candidate = value.value(QStringLiteral("candidateRevision")).toString();
+        const auto previousHash = value.value(QStringLiteral("previousFingerprint")).toString().toLatin1();
+        const auto candidateHash = value.value(QStringLiteral("candidateFingerprint")).toString().toLatin1();
+        const auto active = ConfigManager::instance().config().pluginConfig.plugins.value(id).activeRevision;
+        static const QRegularExpression revision(QStringLiteral("\\Arevision-[A-Za-z0-9]{6}\\z"));
+        static const QRegularExpression digest(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+        if (!Plugins::validId(id) || !Plugins::PackageArchive::validFileName(name) || !revision.match(candidate).hasMatch() ||
+            !digest.match(QString::fromLatin1(candidateHash)).hasMatch() ||
+            (!previousHash.isEmpty() && !digest.match(QString::fromLatin1(previousHash)).hasMatch()) ||
+            (active != candidate && active != previous))
+            return fail(error, QStringLiteral("安装恢复记录损坏，原文件已保留"));
+        const auto pluginRoot = manager_->pluginsDirectory();
+        const auto target = QDir(pluginRoot).filePath(name);
+        const QFileInfo source(target);
+        if (!Plugins::within(directory_, pluginRoot) || QFileInfo(pluginRoot).isSymLink() || QFileInfo(pluginRoot).isJunction() ||
+            source.isSymLink() || source.isJunction()) return fail(error, QStringLiteral("插件源目录越界"));
+        const auto currentHash = source.exists() ? fingerprint(target, error) : QByteArray();
+        if ((source.exists() && currentHash.isEmpty()) || (active == candidate && currentHash != candidateHash))
+            return fail(error, QStringLiteral("恢复时发现插件源目录已变化，原文件已保留"));
+        if (active == previous && currentHash != previousHash) {
+            if ((!currentHash.isEmpty() && currentHash != candidateHash) ||
+                (!previousHash.isEmpty() && fingerprint(backup, error) != previousHash))
+                return fail(error, QStringLiteral("恢复时发现插件源目录或备份已变化，原文件已保留"));
+            if ((!currentHash.isEmpty() && !QDir().rename(target, discarded)) ||
+                (!previousHash.isEmpty() && !QDir().rename(backup, target)))
+                return fail(error, QStringLiteral("无法恢复原插件目录，备份位于 %1").arg(root));
+        }
+    } else if (QFileInfo::exists(backup) || QFileInfo::exists(discarded)) {
+        return fail(error, QStringLiteral("安装恢复记录缺失，原文件已保留"));
+    }
+
+    for (const auto &path : {transaction.filePath(QStringLiteral("new")), backup, discarded}) {
+        const QFileInfo entry(path);
+        if (entry.isSymLink() || entry.isJunction() || (entry.exists() && (!entry.isDir() || !QDir(path).removeRecursively())))
+            return fail(error, QStringLiteral("无法清理安装恢复目录：%1").arg(path));
+    }
+    if ((QFileInfo::exists(journal) && !QFile::remove(journal)) || !QDir().rmdir(root))
+        return fail(error, QStringLiteral("无法清理安装恢复记录：%1").arg(root));
+    return true;
+}
+
 bool PluginWorkspace::apply(const QString &plugin, PluginManager::PublishCompletion completion, QString *error)
 {
     auto package = validate(plugin, error);
@@ -406,6 +636,7 @@ bool PluginWorkspace::rollback(const QString &plugin, const QString &version, Pl
 
 bool PluginWorkspace::recover(QString *error)
 {
+    if (!recoverPackageInstall(error)) return false;
     const auto root = QDir(directory_).filePath(QStringLiteral("plugin-recovery"));
     if (!QFileInfo::exists(root)) return true;
     if (!Plugins::within(directory_, root)) return fail(error, QStringLiteral("恢复日志目录越界"));

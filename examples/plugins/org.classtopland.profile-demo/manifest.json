@@ -2,12 +2,13 @@
   "manifestVersion": 3,
   "apiVersion": 2,
   "id": "org.classtopland.profile-demo",
-  "name": "插件示例：档案写入",
-  "version": "2.0.0",
+  "name": "插件示例：档案与设置",
+  "version": "2.1.0",
   "entry": "main.mjs",
-  "description": "原生功能页与 Agent 共享档案写入动作；建议在测试档案体验。",
+  "description": "演示向当前档案添加科目，以及按版本提交课程条设置。",
   "permissions": {
-    "profiles": "write-current"
+    "profiles": "write-current",
+    "settings": "write-config"
   },
   "contributions": {
     "pages": [
@@ -50,6 +51,23 @@
           "required": [
             "revision"
           ]
+        }
+      },
+      {
+        "id": "setComponentSpacing",
+        "name": "设置课程条组件间距",
+        "description": "读取普通设置并提交新的组件间距。",
+        "requiredPermissions": ["settings"],
+        "inputSchema": {
+          "type": "object",
+          "properties": {"spacing": {"type": "integer", "minimum": 0, "maximum": 100}},
+          "required": ["spacing"],
+          "additionalProperties": false
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {"revision": {"type": "string"}},
+          "required": ["revision"]
         }
       }
     ],

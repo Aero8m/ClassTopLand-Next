@@ -75,6 +75,10 @@ class PluginManager final : public QObject
     using GuardCompletion = std::function<void(bool)>;
     std::function<void(const QString &, GuardCompletion)> preparePluginStop;
     using Completion = std::function<void(const QJsonObject &, const QJsonValue &)>;
+    std::function<QString(const QJsonObject &changedSections)> applyHostSettings;
+    std::function<QJsonObject()> restrictedSettingsSnapshot;
+    std::function<void(const QJsonObject &, Completion)> manageHostSettings;
+    std::function<bool(const QString &)> pluginSettingsDirty;
     std::function<void(const QString &, const QString &, const QJsonObject &, Completion)> uiRequest;
     std::function<bool(const QString &, const QJsonObject &)> guardRequest;
     std::function<QJsonObject(const QString &, const QString &)> pageNavigation;
@@ -102,12 +106,17 @@ class PluginManager final : public QObject
     void guardFinished(const QString &token, const QJsonObject &error);
     void profileWritten(const QJsonArray &canceledDates);
     void restartRequested();
+    void restartResponseDelivered();
 
   private:
+    friend class PluginWorkspace;
+    using PrepareSource = std::function<bool(QString *)>;
+    bool beginPublication(const Package &package, PublishMode mode, PublishCompletion completion,
+                          PrepareSource prepareSource, QString *error);
     void startRecord(const std::shared_ptr<Record> &record);
     void stopRecord(const std::shared_ptr<Record> &record, bool fault);
     void finishStop(const std::shared_ptr<Record> &record);
-    bool pin(const std::shared_ptr<Record> &record, bool enable, QString *error);
+    bool pin(const std::shared_ptr<Record> &record, bool enable, QString *error, bool approve = false);
     void activatePublication();
     void finishPublication(const QString &error);
     Plugins::Manifest installedRevision(const QString &revision) const;
@@ -116,6 +125,7 @@ class PluginManager final : public QObject
         Package package;
         std::shared_ptr<Record> previous, candidate;
         PublishCompletion completion;
+        PrepareSource prepareSource;
         QString failure;
         PublishMode mode = PublishMode::PreserveEnabled;
         bool wasRunning = false, prepared = false;
@@ -125,6 +135,9 @@ class PluginManager final : public QObject
     bool contributionRequest(const std::shared_ptr<Record> &record, const QString &id, const QString &method, const QJsonObject &args);
     void request(const std::shared_ptr<Record> &record, const QString &id, const QString &method,
                  const QJsonObject &args);
+    void requestSettings(const QString &plugin, const QJsonObject &permissions, const QString &method,
+                         const QJsonObject &args, Completion reply);
+    void managePluginSettings(const QString &plugin, const QJsonObject &args, Completion reply);
     void broadcast(const QString &name, const QJsonValue &value);
     QJsonObject courseSnapshot() const;
     QString directory_;

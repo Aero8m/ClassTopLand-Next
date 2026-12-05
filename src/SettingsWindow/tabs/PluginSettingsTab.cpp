@@ -1,5 +1,7 @@
 #include "PluginSettingsTab.h"
 #include "../../Core/Plugins/PluginManager.h"
+#include "../../Core/Plugins/PluginPackageArchive.h"
+#include "../../Core/Plugins/PluginWorkspace.h"
 #include "../../Core/ConfigManager/ConfigManager.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
 #include "../../Ui/Plugins/PluginHistoryDialog.h"
@@ -11,6 +13,10 @@
 #include <ElaText.h>
 #include <ElaMenu.h>
 #include <ElaScrollArea.h>
+#include <ElaMessageBar.h>
+#include <QFileDialog>
+#include <QStandardPaths>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QVBoxLayout>
@@ -40,6 +46,14 @@ PluginSettingsTab::PluginSettingsTab(PluginManager *manager, PluginUiHost *ui, Q
     search_ = new ElaLineEdit(toolsBody->parentWidget());
     search_->setPlaceholderText(QStringLiteral("搜索插件名称或 ID"));
     tools->addWidget(search_, 1);
+    auto *install = AppUi::button(QStringLiteral("安装插件包"), toolsBody->parentWidget());
+    install->setToolTip(QStringLiteral("选择 .ctxpkg 文件，也可拖入插件中心"));
+    tools->addWidget(install);
+    connect(install, &ElaPushButton::clicked, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(window(), QStringLiteral("安装插件包"), {},
+                                                       QStringLiteral("ClassTopLand 插件包 (*.ctxpkg)"));
+        if (!path.isEmpty()) emit installPackageRequested(path);
+    });
     auto *more = AppUi::button(QStringLiteral("更多"), toolsBody->parentWidget());
     tools->addWidget(more);
     toolsBody->addLayout(tools);
@@ -156,7 +170,7 @@ void PluginSettingsTab::refresh()
         auto *empty = AppUi::text(
             query.isEmpty()
                 ? QStringLiteral(
-                      "尚未发现插件。将插件目录放入 plugins 后，在“更多”中重新扫描；扫描不会执行插件代码。")
+                      "尚未发现插件。可拖入 .ctxpkg 文件，或点击“安装插件包”。")
                 : QStringLiteral("没有匹配的插件"),
             emptyBody->parentWidget());
         empty->setWordWrap(true);
@@ -171,8 +185,7 @@ void PluginSettingsTab::toggle(const QString &id, bool enabled)
         return;
     if (enabled)
     {
-        QString permissions =
-            QString::fromUtf8(QJsonDocument(record->manifest.permissions).toJson(QJsonDocument::Indented));
+        QString permissions = Plugins::permissionDescription(record->manifest.permissions);
         if (UiAccess::enabled())
             permissions += QStringLiteral("\n当前 UIAccess 模式保留管理员权限，插件共享宿主进程权限。");
         permissions += QStringLiteral("\n仅启用可信来源的插件；工作线程不提供进程级沙箱。");
@@ -188,6 +201,37 @@ void PluginSettingsTab::toggle(const QString &id, bool enabled)
         AppUi::error(this, error);
     refresh();
 }
+
+void PluginSettingsTab::exportPackage(const QString &id)
+{
+    QString error;
+    const auto source = manager_->workspace()->source(id, &error);
+    if (source.isEmpty()) { AppUi::error(window(), error); return; }
+    const auto manifest = Plugins::Manifest::read(source);
+    if (!manifest.valid()) { AppUi::error(window(), manifest.failure); return; }
+    auto version = manifest.version;
+    version.replace(QRegularExpression(QStringLiteral("[^a-zA-Z0-9._+-]")), QStringLiteral("_"));
+    QFileDialog picker(window(), QStringLiteral("打包插件"));
+    picker.setAcceptMode(QFileDialog::AcceptSave);
+    picker.setFileMode(QFileDialog::AnyFile);
+    picker.setOption(QFileDialog::DontConfirmOverwrite);
+    picker.setNameFilter(QStringLiteral("ClassTopLand 插件包 (*.ctxpkg)"));
+    picker.setDefaultSuffix(QStringLiteral("ctxpkg"));
+    picker.setDirectory(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    picker.selectFile(QStringLiteral("%1-%2.ctxpkg").arg(id, version.left(96)));
+    if (picker.exec() != QDialog::Accepted) return;
+    auto path = picker.selectedFiles().value(0);
+    if (path.isEmpty()) return;
+    if (!Plugins::PackageArchive::hasSuffix(path)) path += QStringLiteral(".ctxpkg");
+    const bool replace = QFileInfo::exists(path);
+    if (replace && !AppUi::confirm(window(), QStringLiteral("覆盖插件包"), path)) return;
+    if (!manager_->workspace()->exportArchive(id, path, replace, nullptr, &error)) {
+        AppUi::error(window(), error);
+        return;
+    }
+    ElaMessageBar::success(ElaMessageBarType::TopRight, QStringLiteral("插件已打包"), path, 5000, window());
+}
+
 void PluginSettingsTab::showDetails(const QString &id)
 {
     auto record = manager_->record(id);
@@ -245,6 +289,9 @@ void PluginSettingsTab::showDetails(const QString &id)
     actionsBody->addWidget(history, 0, Qt::AlignLeft);
     connect(history, &ElaPushButton::clicked, this, [this, id] { AppUi::showPluginHistory(manager_->workspace(), id, window()); });
     if (!record->source.isEmpty() && record->key == record->manifest.id) {
+        auto *exportButton = AppUi::button(QStringLiteral("打包插件"), actionsBody->parentWidget());
+        actionsBody->addWidget(exportButton, 0, Qt::AlignLeft);
+        connect(exportButton, &ElaPushButton::clicked, this, [this, id] { exportPackage(id); });
         auto *reload = AppUi::button(QStringLiteral("热重载"), actionsBody->parentWidget());
         reload->setEnabled(!manager_->publishing() && record->state != QStringLiteral("启动中") &&
                            record->state != QStringLiteral("停止中"));
@@ -261,8 +308,7 @@ void PluginSettingsTab::showDetails(const QString &id)
             const auto permissions = ConfigManager::instance().config().pluginConfig.plugins.value(id).grantedPermissions;
             const auto summary = QStringLiteral("%1\n%2 → %3\n\n已授予权限\n%4\n候选包权限\n%5\n\n插件与应用在同一进程运行。")
                 .arg(package.manifest.name, current->manifest.version, package.manifest.version,
-                     QString::fromUtf8(QJsonDocument(permissions).toJson()),
-                     QString::fromUtf8(QJsonDocument(package.manifest.permissions).toJson()));
+                     Plugins::permissionDescription(permissions), Plugins::permissionDescription(package.manifest.permissions));
             if (!AppUi::confirm(window(), QStringLiteral("确认热重载与授权"), summary)) return;
             const QPointer<PluginSettingsTab> tab(this);
             if (!manager_->publish(package, PluginManager::PublishMode::PreserveEnabled, [tab](const QString &failure) {
@@ -322,7 +368,7 @@ void PluginSettingsTab::showDetails(const QString &id)
     auto *helpBody = AppUi::card(layout);
     auto *uninstall = AppUi::text(
         QStringLiteral(
-            "安装与更新：手动复制本地插件目录，新插件默认停用；替换源文件后，在详情中审阅权限并热重载。卸载"
+            "安装与更新：打开 .ctxpkg 并确认安装，或手动复制插件目录后扫描和授权。卸载"
             "：停用后移出插件目录；plugin-data 中的数据默认保留，删除数据需另行确认。"),
         helpBody->parentWidget(), 12);
     uninstall->setWordWrap(true);

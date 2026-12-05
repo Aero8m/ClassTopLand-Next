@@ -113,6 +113,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
             return invalid();
         const auto op = value.toObject();
         const auto name = op.value(QStringLiteral("op")).toString();
+        if (name.count(QLatin1Char('.')) != 1)
+            return invalid();
         auto item = withoutRefs(op.value(QStringLiteral("value"))).toObject();
         if (name.startsWith(QStringLiteral("date.")))
         {
@@ -153,6 +155,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
         }
         if (name == QStringLiteral("week.select"))
         {
+            if (!op.value(QStringLiteral("weekId")).isString())
+                return invalid();
             const auto weekId = op.value(QStringLiteral("weekId")).toString();
             if (!weekId.isEmpty())
             {
@@ -237,11 +241,16 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
         }
         if (name == QStringLiteral("profile.updateInfo"))
         {
+            if (!op.value(QStringLiteral("value")).isObject())
+                return invalid();
             for (auto it = item.begin(); it != item.end(); ++it)
             {
                 if (it.key() != QStringLiteral("name") && it.key() != QStringLiteral("semesterStartDate"))
                     return invalid();
-                data.insert(it.key(), it.value());
+                if (it.key() == QStringLiteral("semesterStartDate") && it.value().isNull())
+                    data.remove(it.key());
+                else
+                    data.insert(it.key(), it.value());
             }
             continue;
         }
@@ -303,6 +312,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
             }
             else if (name.endsWith(QStringLiteral(".update")))
             {
+                if (!op.value(QStringLiteral("value")).isObject())
+                    return invalid();
                 auto current = list[index].toObject();
                 const auto old = current.value(QStringLiteral("name")).toString();
                 for (auto it = item.begin(); it != item.end(); ++it)
@@ -386,6 +397,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                         di = d;
                 if (name == QStringLiteral("day.set"))
                 {
+                    if (!op.value(QStringLiteral("value")).isObject())
+                        return invalid();
                     item.insert(QStringLiteral("enableDay"), weekday);
                     if (di < 0)
                         days.append(item);
@@ -405,6 +418,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                             ci = c;
                     if (name == QStringLiteral("class.add"))
                     {
+                        if (!op.value(QStringLiteral("value")).isObject())
+                            return invalid();
                         item.remove(QStringLiteral("ref"));
                         classes.append(item);
                         found = true;
@@ -416,6 +431,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                     }
                     else if (ci >= 0 && name == QStringLiteral("class.update"))
                     {
+                        if (!op.value(QStringLiteral("value")).isObject())
+                            return invalid();
                         auto course = classes[ci].toObject();
                         for (auto it = item.begin(); it != item.end(); ++it)
                         {

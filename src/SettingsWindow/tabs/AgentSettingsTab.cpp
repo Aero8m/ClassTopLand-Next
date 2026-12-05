@@ -141,6 +141,10 @@ AgentSettingsTab::AgentSettingsTab(AgentService *service, QWidget *parent)
         reloadSessions();
         if (pages_->currentIndex() == draftsPageIndex && !service_->busy()) reloadDrafts();
     });
+    connect(service_, &AgentService::configurationChanged, this, [this] {
+        if (!hasUnsavedInput()) reloadProviders(selectedProvider_.id);
+        reloadWorkspaces();
+    }, Qt::QueuedConnection);
     connect(service_, &AgentService::titleGenerated, this, [this](const QString &, const QString &error) {
         showStatus(sessionsStatus_, error.isEmpty() ? u"会话标题已更新"_s : error);
     });
@@ -529,6 +533,10 @@ QWidget *AgentSettingsTab::makeWorkspaces()
             history->setIsToggled(service_->saveHistory());
         }
         showStatus(workspaceStatus_, error);
+    });
+    connect(service_, &AgentService::configurationChanged, history, [this, history] {
+        const QSignalBlocker block(history);
+        history->setIsToggled(service_->saveHistory());
     });
     connect(clear, &ElaPushButton::clicked, this, [this] {
         if (service_->busy()) {

@@ -139,6 +139,7 @@ bool CloudSyncService::start(QString* error)
         emit stateChanged();
         return false;
     }
+    ++settingsRevision_;
     refreshCloudProfileInfo();
     QString lockError;
     if (!store_.acquireLock(&lockError)) {
@@ -181,6 +182,7 @@ void CloudSyncService::stop()
         lockHeld_ = false;
     }
     started_ = false;
+    if (pairingCompletion_) finishPairing(false, tr("集控服务已停止"));
 }
 
 Cloud::Snapshot CloudSyncService::snapshot() const
@@ -234,6 +236,10 @@ void CloudSyncService::report(const QString& message, const QString& detail)
 bool CloudSyncService::persist(const Cloud::State& state, QString* error)
 {
     if (!store_.save(state, error)) return false;
+    if (state_.enabled != state.enabled || state_.origin != state.origin || state_.deviceId != state.deviceId ||
+        state_.deviceSecret != state.deviceSecret || state_.pendingPairSecret != state.pendingPairSecret ||
+        state_.cloudProfileId != state.cloudProfileId)
+        ++settingsRevision_;
     state_ = state;
     return true;
 }
@@ -487,30 +493,40 @@ void CloudSyncService::handleUnauthorized()
     emit syncFinished(false, message);
 }
 
-void CloudSyncService::pair(const QString& code)
+void CloudSyncService::finishPairing(bool ok, const QString& message)
 {
+    if (auto completion = std::exchange(pairingCompletion_, {})) completion(ok, message);
+    else emit pairingFinished(ok, message);
+}
+
+void CloudSyncService::pair(const QString& code, PairCompletion completion)
+{
+    const auto rejected = [&](const QString& message) {
+        if (completion) completion(false, message);
+        else emit pairingFinished(false, message);
+    };
     if (!started_) {
-        emit pairingFinished(false, tr("集控服务未启动"));
+        rejected(tr("集控服务未启动"));
         return;
     }
     if (status_ == Cloud::Status::Corrupt) {
-        emit pairingFinished(false, statusError_.isEmpty() ? tr("集控状态文件已损坏") : statusError_);
+        rejected(statusError_.isEmpty() ? tr("集控状态文件已损坏") : statusError_);
         return;
     }
-    if (inFlight_ || pairing_) {
-        emit pairingFinished(false, tr("正在同步，请稍后重试"));
+    if (!lockHeld_ || inFlight_ || pairing_) {
+        rejected(tr("集控暂不可用或正在同步"));
         return;
     }
     QString normalized = code.trimmed();
     normalized.remove(QLatin1Char(' '));
     normalized = normalized.toUpper();
     if (normalized.size() != 12) {
-        emit pairingFinished(false, tr("配对码应为 12 位字符"));
+        rejected(tr("配对码应为 12 位字符"));
         return;
     }
     QString originError;
     if (Cloud::normalizeOrigin(state_.origin, &originError).isEmpty()) {
-        emit pairingFinished(false, originError);
+        rejected(originError);
         return;
     }
     if (timer_) timer_->stop();
@@ -520,6 +536,8 @@ void CloudSyncService::pair(const QString& code)
     if (updater_ && updater_->managedUpdate())
         finishUpdate(QStringLiteral("failed"), tr("设备开始重新配对，远程更新已停止。"));
     pairing_ = true;
+    const bool switchProfile = !completion;
+    pairingCompletion_ = std::move(completion);
     setStatus(Cloud::Status::Pairing);
     const QString hash = sha256Hex(normalized.toUtf8());
     Cloud::State next = state_;
@@ -536,7 +554,7 @@ void CloudSyncService::pair(const QString& code)
         pairing_ = false;
         setStatus(wasRevoked ? Cloud::Status::Revoked : Cloud::Status::Error);
         report(QStringLiteral("Could not save the pending pairing"), saveError);
-        emit pairingFinished(false, saveError);
+        finishPairing(false, saveError);
         scheduleNext(kMinBackoffMs);
         return;
     }
@@ -546,7 +564,7 @@ void CloudSyncService::pair(const QString& code)
         {QStringLiteral("device_secret"), state_.pendingPairSecret},
         {QStringLiteral("client_version"), clientVersion()}};
     api_->postJson(Cloud::apiUrl(state_.origin, QStringLiteral("/device/pair")), {}, body,
-                   [this, wasRevoked](const CloudApi::Reply& reply) {
+                   [this, wasRevoked, switchProfile](const CloudApi::Reply& reply) {
                        pairing_ = false;
                        if (!started_) return;
                        if (reply.status == 201) {
@@ -557,7 +575,7 @@ void CloudSyncService::pair(const QString& code)
                                const QString message = tr("服务器响应缺少设备 ID");
                                state_.lastError = message;
                                setStatus(Cloud::Status::Error);
-                               emit pairingFinished(false, message);
+                               finishPairing(false, message);
                                return;
                            }
                            Cloud::State next = state_;
@@ -583,7 +601,7 @@ void CloudSyncService::pair(const QString& code)
                            QString error;
                            if (!persist(next, &error)) {
                                setStatus(Cloud::Status::Error);
-                               emit pairingFinished(false, error);
+                               finishPairing(false, error);
                                return;
                            }
                            screen_->stop();
@@ -599,14 +617,14 @@ void CloudSyncService::pair(const QString& code)
                            refreshCloudProfileInfo();
                            setStatus(state_.enabled ? Cloud::Status::Connected
                                                     : Cloud::Status::Paused);
-                           emit pairingFinished(
+                           finishPairing(
                                true, tr("配对成功：%1").arg(name.isEmpty() ? deviceId : name));
                            if (!profileReady) {
                                report(QStringLiteral("Could not create the cloud profile"), profileError);
                            } else {
                                emit cloudProfileUpdated();
                            }
-                           if (!sameDevice && profileReady && !isCurrentCloudProfile())
+                           if (switchProfile && !sameDevice && profileReady && !isCurrentCloudProfile())
                                emit cloudProfileSwitchRequested(state_.cloudProfileId);
                            scheduleNext(600);
                            emit stateChanged();
@@ -625,12 +643,13 @@ void CloudSyncService::pair(const QString& code)
                            message = reply.message;
                        else
                            message = tr("配对失败：HTTP %1").arg(reply.status);
+                       if (pairingCompletion_) message = tr("服务器拒绝配对或暂时不可用（HTTP %1）").arg(reply.status);
                        state_.lastError = message;
                        statusError_ = message;
                        setStatus(wasRevoked ? Cloud::Status::Revoked :
                                  state_.bound() ? Cloud::Status::Error : Cloud::Status::Unbound);
-                       report(QStringLiteral("Pairing failed"), replyDiagnostic(reply));
-                       emit pairingFinished(false, message);
+                       report(QStringLiteral("Pairing failed"), pairingCompletion_ ? message : replyDiagnostic(reply));
+                       finishPairing(false, message);
                        emit stateChanged();
                        if (state_.bound()) scheduleNext(kMinBackoffMs);
                    });
@@ -639,6 +658,7 @@ void CloudSyncService::pair(const QString& code)
 bool CloudSyncService::setOrigin(const QString& origin, QString* error)
 {
     if (error) error->clear();
+    if (!lockHeld_ || status_ == Cloud::Status::Corrupt) return fail(error, tr("集控状态不可写入"));
     if (inFlight_ || pairing_) return fail(error, tr("正在同步，请稍后重试"));
     if (state_.bound()) return fail(error, tr("已绑定设备，请先解除绑定再修改服务器地址"));
     const QString normalized = Cloud::normalizeOrigin(origin, error);
@@ -656,16 +676,14 @@ bool CloudSyncService::setOrigin(const QString& origin, QString* error)
     return true;
 }
 
-void CloudSyncService::setEnabled(bool enabled)
+bool CloudSyncService::setEnabled(bool enabled, QString* error)
 {
-    if (!started_ || state_.enabled == enabled) return;
+    if (error) error->clear();
+    if (!started_ || !lockHeld_ || status_ == Cloud::Status::Corrupt) return fail(error, tr("集控状态不可写入"));
+    if (state_.enabled == enabled) return true;
     Cloud::State next = state_;
     next.enabled = enabled;
-    QString error;
-    if (!persist(next, &error)) {
-        report(QStringLiteral("Could not save the sync preference"), error);
-        return;
-    }
+    if (!persist(next, error)) return false;
     if (!enabled) {
         if (updater_ && updater_->managedUpdate())
             finishUpdate(QStringLiteral("failed"), tr("集控同步已暂停，远程更新已停止。"));
@@ -677,18 +695,13 @@ void CloudSyncService::setEnabled(bool enabled)
         scheduleNext(0);
     }
     emit stateChanged();
+    return true;
 }
 
-void CloudSyncService::unbind()
+bool CloudSyncService::unbind(QString* error)
 {
-    screen_->stop();
-    if (!started_) return;
-    if (updater_) updater_->finishManaged();
-    if (timer_) timer_->stop();
-    if (api_) api_->abortAll();
-    ++cycleToken_;
-    inFlight_ = false;
-    pairing_ = false;
+    if (error) error->clear();
+    if (!started_ || !lockHeld_ || status_ == Cloud::Status::Corrupt) return fail(error, tr("集控状态不可写入"));
     Cloud::State next = state_;
     next.deviceSecret.clear();
     next.pendingPairSecret.clear();
@@ -704,17 +717,23 @@ void CloudSyncService::unbind()
     next.operationJournal = {};
     next.updateJournal = {};
     next.lastError.clear();
+    if (!persist(next, error)) return false;
+    screen_->stop();
+    if (updater_) updater_->finishManaged();
+    if (timer_) timer_->stop();
+    if (api_) api_->abortAll();
+    ++cycleToken_;
+    inFlight_ = false;
+    pairing_ = false;
+    if (pairingCompletion_) finishPairing(false, tr("配对已取消"));
     store_.removePending(Cloud::profileKey());
     store_.removePending(Cloud::displayKey());
-    QString error;
-    if (!persist(next, &error)) {
-        report(QStringLiteral("Could not save the unbound state"), error);
-    }
     statusError_.clear();
     blockSignature_.clear();
     retryAfter_.clear();
     setStatus(Cloud::Status::Unbound);
     emit stateChanged();
+    return true;
 }
 
 bool CloudSyncService::resetState(QString* error)
@@ -727,6 +746,7 @@ bool CloudSyncService::resetState(QString* error)
     ++cycleToken_;
     inFlight_ = false;
     pairing_ = false;
+    if (pairingCompletion_) finishPairing(false, tr("配对已取消"));
     if (lockHeld_) {
         store_.releaseLock();
         lockHeld_ = false;

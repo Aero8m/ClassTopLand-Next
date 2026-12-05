@@ -16,6 +16,7 @@
 #define MyAppPublisher "Aero8m"
 #define MyAppURL "https://github.com/Aero8m/ClassTopLand-Next"
 #define MyAppExeName "ClassTopLand-Next.exe"
+#define PluginPackageProgID "ClassTopLandNext.PluginPackage"
 
 [Setup]
 AppId={{DDB10F20-69A5-4AA0-81B5-901684311554}
@@ -30,6 +31,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+ChangesAssociations=yes
 OutputDir={#AppOutputDir}
 OutputBaseFilename=ClassTopLand-Next-setup_build_{#BuildNumber}-amd64
 SetupIconFile={#RepositoryDir}\icon.ico
@@ -70,6 +72,13 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Excludes: "vc_redist.x64.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.ctxpkg"; ValueType: string; ValueData: "{#PluginPackageProgID}"; Flags: createvalueifdoesntexist
+Root: HKA; Subkey: "Software\Classes\.ctxpkg\OpenWithProgids"; ValueType: string; ValueName: "{#PluginPackageProgID}"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\{#PluginPackageProgID}"; ValueType: string; ValueData: "ClassTopLand Next Plugin Package"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#PluginPackageProgID}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"",0"
+Root: HKA; Subkey: "Software\Classes\{#PluginPackageProgID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --install-plugin ""%1"""
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

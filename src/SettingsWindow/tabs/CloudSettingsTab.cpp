@@ -118,7 +118,12 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     connect(unbind_, &ElaPushButton::clicked, this, &CloudSettingsTab::unbind);
     connect(reset_, &ElaPushButton::clicked, this, &CloudSettingsTab::resetState);
     connect(enable_, &ElaToggleSwitch::toggled, this, [this](bool checked) {
-        if (!refreshing_ && cloud_) cloud_->setEnabled(checked);
+        if (refreshing_ || !cloud_) return;
+        QString error;
+        if (!cloud_->setEnabled(checked, &error)) {
+            refresh();
+            AppUi::error(this, error);
+        }
     });
     connect(syncNow_, &ElaPushButton::clicked, this, [this] {
         if (cloud_) cloud_->syncNow();
@@ -284,7 +289,8 @@ void CloudSettingsTab::unbind()
                         tr("解除绑定会删除本机的设备凭证和同步状态，服务器上的设备仍需管理员撤销。"
                            "云端档案和已应用的内容会保留。确定继续？")))
         return;
-    cloud_->unbind();
+    QString error;
+    if (!cloud_->unbind(&error)) AppUi::error(this, error);
     refresh();
 }
 

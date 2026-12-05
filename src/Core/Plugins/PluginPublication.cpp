@@ -83,7 +83,7 @@ bool PluginManager::canPublish() const
     return !writesBlocked_ && !quiescing_ && !stopped_ && !publication_;
 }
 
-bool PluginManager::pin(const std::shared_ptr<Record> &record, bool enable, QString *error)
+bool PluginManager::pin(const std::shared_ptr<Record> &record, bool enable, QString *error, bool approve)
 {
     auto candidate = ConfigManager::instance().config();
     auto &preference = candidate.pluginConfig.plugins[record->manifest.id];
@@ -97,13 +97,13 @@ bool PluginManager::pin(const std::shared_ptr<Record> &record, bool enable, QStr
         preference.activeRevision = QFileInfo(package.directory->path()).fileName();
         preference.sourceName = QFileInfo(record->source).fileName();
     }
-    if (enable) {
-        preference.enabled = true;
+    if (enable || approve) {
+        if (enable) preference.enabled = true;
         preference.grantedPermissions = record->manifest.permissions;
         preference.approvedVersion = record->manifest.version;
         preference.fault.clear();
     }
-    if (!package.directory && !enable) return true;
+    if (!package.directory && !enable && !approve) return true;
     if (!ConfigManager::instance().commit(candidate, error)) return false;
     if (package.directory) {
         package.directory->setAutoRemove(false);
@@ -114,15 +114,21 @@ bool PluginManager::pin(const std::shared_ptr<Record> &record, bool enable, QStr
 
 bool PluginManager::publish(const Package &package, PublishMode mode, PublishCompletion completion, QString *error)
 {
+    return beginPublication(package, mode, std::move(completion), {}, error);
+}
+
+bool PluginManager::beginPublication(const Package &package, PublishMode mode, PublishCompletion completion,
+                                     PrepareSource prepareSource, QString *error)
+{
     if (!canPublish())
         return fail(error, QStringLiteral("当前无法发布插件，或已有发布任务"));
     if (!package.directory || !package.manifest.valid())
         return fail(error, QStringLiteral("插件包尚未通过校验"));
     const auto id = package.manifest.id;
     const auto source = QFileInfo(package.source);
-    if (!source.isDir() || source.isSymLink() || source.isJunction() ||
+    if (source.isSymLink() || source.isJunction() ||
         source.absolutePath() != QFileInfo(pluginsDirectory()).canonicalFilePath() ||
-        !Plugins::within(pluginsDirectory(), package.source))
+        (source.exists() ? !source.isDir() || !Plugins::within(pluginsDirectory(), package.source) : !prepareSource))
         return fail(error, QStringLiteral("插件源包必须位于 plugins 的直接子目录"));
     for (const auto &record : records_)
         if (record->key != id && record->manifest.id == id)
@@ -136,6 +142,7 @@ bool PluginManager::publish(const Package &package, PublishMode mode, PublishCom
     transaction->package = package;
     transaction->previous = previous;
     transaction->completion = std::move(completion);
+    transaction->prepareSource = std::move(prepareSource);
     transaction->mode = mode;
     transaction->candidate = std::make_shared<Record>();
     transaction->candidate->manifest = package.manifest;
@@ -187,6 +194,11 @@ void PluginManager::finishPublication(const QString &error)
     if (error.isEmpty()) {
         const auto registrationError=Plugins::contributionRegistrationError(record->manifest.contributions,record->pages,record->components,record->actions);
         if(!registrationError.isEmpty()) { finishPublication(registrationError); return; }
+        QString saveError;
+        if (publication_->prepareSource && !publication_->prepareSource(&saveError)) {
+            finishPublication(saveError.isEmpty() ? QStringLiteral("无法准备插件源文件") : saveError);
+            return;
+        }
         auto candidate = ConfigManager::instance().config();
         auto &preference = candidate.pluginConfig.plugins[record->key];
         const bool firstPublication = preference.activeRevision.isEmpty() && preference.approvedVersion.isEmpty();
@@ -197,7 +209,6 @@ void PluginManager::finishPublication(const QString &error)
         preference.grantedPermissions = record->manifest.permissions;
         preference.approvedVersion = record->manifest.version;
         preference.fault.clear();
-        QString saveError;
         if (!ConfigManager::instance().commit(candidate, &saveError)) {
             finishPublication(saveError);
             return;

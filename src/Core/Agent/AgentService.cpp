@@ -533,7 +533,7 @@ bool AgentService::setSaveHistory(bool enabled, QString *error)
     return true;
 }
 
-QList<AgentProvider> AgentService::providers() const
+QList<AgentProvider> AgentService::providers()
 {
     const auto config = ConfigManager::instance().config().agentConfig;
     const auto key = config.contains(providersKey) ? providersKey : connectionsKey;
@@ -545,7 +545,7 @@ QList<AgentProvider> AgentService::providers() const
     return result;
 }
 
-AgentConnection AgentService::resolveModel(const QString &provider, const QString &model) const
+AgentConnection AgentService::resolveModel(const QString &provider, const QString &model)
 {
     for (const auto &item : providers()) {
         if (item.id != provider) continue;
@@ -556,7 +556,7 @@ AgentConnection AgentService::resolveModel(const QString &provider, const QStrin
     return {};
 }
 
-AgentConnection AgentService::defaultModel() const
+AgentConnection AgentService::defaultModel()
 {
     const auto config = ConfigManager::instance().config().agentConfig;
     const auto selection = resolveModel(config.value(u"defaultProvider"_s).toString(),
@@ -578,7 +578,7 @@ bool AgentService::setDefaultModel(const QString &provider, const QString &model
     return true;
 }
 
-QStringList AgentService::workspaces() const
+QStringList AgentService::workspaces()
 {
     QStringList paths;
     for (const auto &entry : ConfigManager::instance().config().agentConfig.value(u"workspaces"_s).toArray())
@@ -586,7 +586,7 @@ QStringList AgentService::workspaces() const
     return paths;
 }
 
-QString AgentService::defaultWorkspace() const
+QString AgentService::defaultWorkspace()
 {
     const auto paths = workspaces();
     const auto path = ConfigManager::instance().config().agentConfig.value(u"defaultWorkspace"_s).toString();
@@ -605,10 +605,35 @@ bool AgentService::setWorkspaces(const QStringList &paths, const QString &defaul
     return true;
 }
 
-QString AgentService::storedKey(const AgentConnection &connection) const
+QString AgentService::storedKey(const AgentConnection &connection)
 {
     if (!validId(connection.id) || connection.endpoint().isEmpty()) return {};
     return AgentPlatform::readKey(connection.id, endpoint(connection));
+}
+
+bool AgentService::setProviderKey(const QString &id, const QString &key, QString *error)
+{
+    if (busy()) return fail(error, u"请先结束当前任务"_s);
+    const auto items = providers();
+    const auto it = std::find_if(items.begin(), items.end(), [&](const AgentProvider &item) { return item.id == id; });
+    if (it == items.end()) return fail(error, u"供应商不存在"_s);
+    const auto connection = it->connection();
+    const auto address = endpoint(connection);
+    if (address.isEmpty()) return fail(error, u"供应商地址无效"_s);
+    if (!key.isEmpty() && !validateAddress(connection, key, error)) return false;
+    const auto previous = storedKey(connection);
+    if (key == previous) return true;
+    const auto store = [&](const QString &value) {
+        return value.isEmpty() ? AgentPlatform::removeKey(id, address) : AgentPlatform::saveKey(id, address, value);
+    };
+    if (!store(key)) return fail(error, u"无法更新 Windows 凭据"_s);
+    auto &manager = ConfigManager::instance();
+    if (!manager.commit(manager.config(), error)) {
+        if (!store(previous)) emit storageError(u"配置保存失败，无法恢复原凭据"_s);
+        return false;
+    }
+    emit configurationChanged();
+    return true;
 }
 
 bool AgentService::saveProvider(AgentProvider &provider, const QString &key, QString *error)
@@ -862,6 +887,7 @@ void AgentService::requestStep()
                     u"动态创建前查控件目录及当前视图适用范围；控件先隐藏，插入布局或原生页面容器后展示。页面布局可设置目录开放的 margin/spacing，课程条布局仅表达顺序，insert 只传 index。"
                     u"交付前用 preview_plugin 和 inspect_plugin_preview 检查 mode、diagnostics、布局归属和实际尺寸，修复布局错误及本次新增的兼容警告，并验证交互；截图仅供用户查看，不代表模型已完成视觉检查。\n"
                     u"保留插件 ID、贡献 ID 和资源。修改前 read_file；使用 apply_patch 可批量修改。不要使用已废弃的草稿。"
+                    u"用 package_plugin 打包分发 .ctxpkg，用 install_plugin_package 打开本地包的安装确认。等用户确认并收到安装结果后再汇报。"
                     u"宿主会在本轮结束时自动校验和热重载，新增权限会请求用户确认；未收到生效结果前不得声称加载成功。"
                     u"shell 具有普通用户权限，工作目录不是沙箱。停止或失败后先检查实际文件，不重复执行已经完成的操作。"_s;
     if (!authorizedPlugins_.isEmpty()) {
@@ -1126,6 +1152,7 @@ void AgentService::recordToolResult(const QString &output, const QString &error)
     liveTools_.last().insert(u"error"_s, error);
     liveTools_.last().insert(u"code"_s, code);
     if (code == u"DENIED"_s) state = u"已拒绝"_s;
+    if (code == u"CANCELLED"_s) state = u"已取消"_s;
     updateTool(state, {}, output);
     if (const auto *item = session(active_); item && !item->plugin.isEmpty() && toolName_ == u"shell"_s) {
         QString failure;

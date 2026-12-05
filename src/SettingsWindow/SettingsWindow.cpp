@@ -172,7 +172,12 @@ bool SettingsWindow::hasUnsavedInput() const
            (desktopCountdownTab_ && desktopCountdownTab_->hasUnsavedInput()) ||
            (cloudTab_ && cloudTab_->hasUnsavedInput()) ||
            (interceptionTab_ && interceptionTab_->hasUnsavedInput()) ||
-           (agentTab_ && agentTab_->hasUnsavedInput());
+           hasUnsavedAgentInput();
+}
+
+bool SettingsWindow::hasUnsavedAgentInput() const
+{
+    return agentTab_ && agentTab_->hasUnsavedInput();
 }
 
 bool SettingsWindow::hasPendingOperations() const
