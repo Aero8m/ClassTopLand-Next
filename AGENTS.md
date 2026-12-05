@@ -16,6 +16,8 @@ ClassTopLand Next 是桌面课程显示应用，主要面向 Windows。
 开始工作前阅读 README.md、CMakeLists.txt 及相关模块源码。
 文档与实现不一致时，核对实际行为，并在任务涉及范围内修正文档。
 
+开发、调试、打包或导入 ClassTopLand Next JavaScript 插件时，先读取并使用 [插件开发技能](skills/classtopland-plugin-dev/SKILL.md)。
+
 ## 沟通与工作方式
 
 - 默认使用简体中文沟通，保留代码标识符和工具原名。
