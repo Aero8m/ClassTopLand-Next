@@ -140,17 +140,6 @@ bool isIdentifierToken(const QString &text)
     return pattern.match(text).hasMatch();
 }
 
-std::optional<ElaIconType::IconName> parseElaIconName(const QString &text)
-{
-    if (!isIdentifierToken(text))
-        return std::nullopt;
-    bool known = false;
-    const int code = QMetaEnum::fromType<ElaIconType::IconName>().keyToValue(text.toUtf8().constData(), &known);
-    if (!known)
-        return std::nullopt;
-    return static_cast<ElaIconType::IconName>(code);
-}
-
 QString resolvePackageIconImage(const QString &directory, const QString &relativePath, QString *error)
 {
     if (relativePath.isEmpty() || relativePath.size() > 256 || QDir::isAbsolutePath(relativePath) ||
@@ -222,6 +211,16 @@ QString resolvePackageIconImage(const QString &directory, const QString &relativ
     return canonical;
 }
 } // namespace
+std::optional<ElaIconType::IconName> parseElaIconName(const QString &text)
+{
+    if (!isIdentifierToken(text))
+        return std::nullopt;
+    bool known = false;
+    const int code = QMetaEnum::fromType<ElaIconType::IconName>().keyToValue(text.toUtf8().constData(), &known);
+    if (!known)
+        return std::nullopt;
+    return static_cast<ElaIconType::IconName>(code);
+}
 Manifest Manifest::read(const QString &directory)
 {
     Manifest m;

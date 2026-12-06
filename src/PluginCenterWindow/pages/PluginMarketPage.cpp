@@ -1,7 +1,9 @@
 #include "PluginMarketPage.h"
 #include "../../Core/CloudSync/CloudEndpoint.h"
 #include "../../Core/Plugins/PluginManifest.h"
+#include "../../Core/ThemeManager/ThemeManager.h"
 #include "../../Core/Update/CurlTransfer.h"
+#include "../../Ui/Plugins/PluginIconCard.h"
 #include "../../Ui/SettingsLayout.h"
 #include "../../Ui/UiWidgets.h"
 #include <ElaComboBox.h>
@@ -14,12 +16,14 @@
 #include <ElaScrollPageArea.h>
 #include <ElaText.h>
 #include <ElaTheme.h>
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
@@ -43,8 +47,12 @@ constexpr int pageMargin = 24;
 class MarketCard final : public ElaInteractiveCard
 {
   public:
-    MarketCard(const QString &name, const QString &id, const QString &subtitle, QWidget *parent)
-        : ElaInteractiveCard(parent), name_(name.isEmpty() ? id : name), subtitle_(subtitle)
+    MarketCard(const QString &name, const QString &id, const QString &subtitle,
+               ElaIconType::IconName iconName, QWidget *parent)
+        : ElaInteractiveCard(parent),
+          name_(name.isEmpty() ? id : name),
+          subtitle_(subtitle),
+          iconName_(iconName == ElaIconType::None ? ElaIconType::PuzzlePiece : iconName)
     {
         setMinimumWidth(cardWidth);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -58,18 +66,42 @@ class MarketCard final : public ElaInteractiveCard
         setAccessibleDescription(subtitle_);
         setToolTip(QStringLiteral("<qt>%1<br>%2<br>%3</qt>")
             .arg(name_.toHtmlEscaped(), subtitle_.toHtmlEscaped(), id.toHtmlEscaped()));
-        const auto updateIcon = [this] {
-            const auto color = ElaThemeColor(eTheme->getThemeMode(), PrimaryNormal);
-            setCardPixmap(ElaIcon::getInstance()->getElaIcon(ElaIconType::PuzzlePiece, 26, color)
-                              .pixmap(getCardPixmapSize(), devicePixelRatioF()));
-            update();
-        };
-        connect(eTheme, &ElaTheme::themeModeChanged, this, updateIcon);
+        connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { updateIcon(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { updateIcon(); });
         updateIcon();
         updateText();
     }
 
+    void setIconName(ElaIconType::IconName iconName)
+    {
+        const auto normalized = iconName == ElaIconType::None ? ElaIconType::PuzzlePiece : iconName;
+        if (iconName_ == normalized)
+            return;
+        iconName_ = normalized;
+        if (iconImage_.isNull())
+            updateIcon();
+    }
+
+    void setIconImage(const QImage &image)
+    {
+        if (iconImage_.cacheKey() == image.cacheKey())
+            return;
+        iconImage_ = image;
+        updateIcon();
+    }
+
+    ElaIconType::IconName iconName() const { return iconName_; }
+    QImage iconImage() const { return iconImage_; }
+
   protected:
+    bool event(QEvent *event) override
+    {
+        const bool handled = ElaInteractiveCard::event(event);
+        if (event->type() == QEvent::DevicePixelRatioChange)
+            updateIcon();
+        return handled;
+    }
+
     void resizeEvent(QResizeEvent *event) override
     {
         ElaInteractiveCard::resizeEvent(event);
@@ -97,6 +129,19 @@ class MarketCard final : public ElaInteractiveCard
     }
 
   private:
+    void updateIcon()
+    {
+        const qreal dpr = qMax<qreal>(1.0, devicePixelRatioF());
+        QImage image = PluginIconCard::renderCustomImage(iconImage_, 36, dpr);
+        if (image.isNull())
+        {
+            const auto color = ElaThemeColor(eTheme->getThemeMode(), PrimaryNormal);
+            image = PluginIconCard::renderGlyphImage(iconName_, 36, 26, dpr, color);
+        }
+        setCardPixmap(QPixmap::fromImage(image));
+        update();
+    }
+
     void updateText()
     {
         const int textWidth = qMax(0, width() - getCardPixmapSize().width() - 38);
@@ -111,7 +156,49 @@ class MarketCard final : public ElaInteractiveCard
 
     QString name_;
     QString subtitle_;
+    ElaIconType::IconName iconName_ = ElaIconType::PuzzlePiece;
+    QImage iconImage_;
 };
+
+ElaIconType::IconName parseMarketIconName(const QJsonObject &object)
+{
+    const auto iconText = object.value(QStringLiteral("icon")).toString();
+    if (iconText.isEmpty())
+        return ElaIconType::PuzzlePiece;
+    const auto parsed = Plugins::parseElaIconName(iconText);
+    if (!parsed || *parsed == ElaIconType::None)
+        return ElaIconType::PuzzlePiece;
+    return *parsed;
+}
+
+QImage decodeMarketIconImage(const QByteArray &bytes)
+{
+    if (bytes.isEmpty() || bytes.size() > 1024 * 1024)
+        return {};
+    QByteArray copy(bytes);
+    QBuffer buffer(&copy);
+    if (!buffer.open(QIODevice::ReadOnly))
+        return {};
+    QImageReader reader(&buffer);
+    reader.setDecideFormatFromContent(true);
+    reader.setAutoTransform(true);
+    static const QSet<QByteArray> allowedFormats = {
+        QByteArrayLiteral("png"), QByteArrayLiteral("jpg"), QByteArrayLiteral("jpeg"),
+        QByteArrayLiteral("ico"), QByteArrayLiteral("bmp"), QByteArrayLiteral("webp")};
+    if (!allowedFormats.contains(reader.format().toLower()) || !reader.canRead())
+        return {};
+    constexpr int maxDimension = 2048;
+    const QSize declaredSize = reader.size();
+    if (declaredSize.isValid() &&
+        (declaredSize.width() <= 0 || declaredSize.height() <= 0 ||
+         declaredSize.width() > maxDimension || declaredSize.height() > maxDimension))
+        return {};
+    const QImage image = reader.read();
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0 ||
+        image.width() > maxDimension || image.height() > maxDimension)
+        return {};
+    return image;
+}
 
 QString errorMessage(const CloudApi::Reply &reply)
 {
@@ -200,8 +287,14 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
     AppUi::configureCard(detailPanel_);
     auto *details = new QVBoxLayout(detailPanel_);
     AppUi::configureCardLayout(details);
+    auto *detailHeader = new QHBoxLayout;
+    detailHeader->setContentsMargins(0, 0, 0, 0);
+    detailHeader->setSpacing(12);
+    detailIcon_ = new PluginIconCard(48, 30, detailPanel_);
+    detailHeader->addWidget(detailIcon_, 0, Qt::AlignVCenter);
     detailTitle_ = AppUi::text({}, detailPanel_, 20);
-    details->addWidget(detailTitle_);
+    detailHeader->addWidget(detailTitle_, 1, Qt::AlignVCenter);
+    details->addLayout(detailHeader);
     detailBody_ = AppUi::text({}, detailPanel_, 14);
     detailBody_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     details->addWidget(detailBody_);
@@ -254,6 +347,7 @@ void PluginMarketPage::cancelRequests()
     catalogApi_.abortAll();
     catalogLoading_ = false;
     detailApi_.abortAll();
+    iconApi_.abortAll();
     if (downloadActive_)
     {
         ++downloadGeneration_;
@@ -286,6 +380,7 @@ void PluginMarketPage::searchCatalog()
     catalogApi_.abortAll();
     catalogLoading_ = false;
     detailApi_.abortAll();
+    iconApi_.abortAll();
     selected_ = nullptr;
     detailPanel_->hide();
     versions_->clear();
@@ -293,6 +388,7 @@ void PluginMarketPage::searchCatalog()
     qDeleteAll(cards_);
     cards_.clear();
     catalogIds_.clear();
+    iconCache_.clear();
     page_ = 0;
     query_ = search_->text().trimmed();
     more_->hide();
@@ -342,7 +438,8 @@ void PluginMarketPage::loadCatalog()
             const auto release = item.value(QStringLiteral("release_version")).toString();
             const auto subtitle = author.isEmpty() || release.isEmpty()
                 ? id : QStringLiteral("%1 · %2").arg(author, release);
-            addCatalogCard(id, item.value(QStringLiteral("name")).toString(), subtitle);
+            addCatalogCard(id, item.value(QStringLiteral("name")).toString(), subtitle,
+                           parseMarketIconName(item), item.value(QStringLiteral("icon_path")).toString());
         }
         page_ = page;
         const bool hasMore = qint64(page_) * pageSize < data.value(QStringLiteral("total")).toInteger();
@@ -357,12 +454,50 @@ void PluginMarketPage::loadCatalog()
     });
 }
 
-void PluginMarketPage::addCatalogCard(const QString &id, const QString &name, const QString &subtitle)
+void PluginMarketPage::addCatalogCard(const QString &id, const QString &name, const QString &subtitle,
+                                      ElaIconType::IconName iconName, const QString &iconPath)
 {
-    auto *card = new MarketCard(name, id, subtitle, grid_->parentWidget());
+    auto *card = new MarketCard(name, id, subtitle, iconName, grid_->parentWidget());
     cards_.append(card);
     catalogIds_.insert(id);
     connect(card, &ElaInteractiveCard::clicked, this, [this, card, id] { selectCard(card, id); });
+    if (!iconPath.isEmpty())
+        fetchIcon(iconPath, card, id);
+}
+
+void PluginMarketPage::fetchIcon(const QString &iconPath, ElaInteractiveCard *card, const QString &pluginId)
+{
+    QUrl iconUrl;
+    if (iconPath.isEmpty() || !Cloud::resolveApiPath(origin_, iconPath, iconUrl))
+        return;
+    const auto applyImage = [this, cardPtr = QPointer<ElaInteractiveCard>(card), pluginId](const QImage &image) {
+        if (image.isNull())
+            return;
+        auto iconName = ElaIconType::PuzzlePiece;
+        if (cardPtr)
+        {
+            auto *marketCard = static_cast<MarketCard *>(cardPtr.data());
+            marketCard->setIconImage(image);
+            iconName = marketCard->iconName();
+        }
+        if ((cardPtr && selected_ == cardPtr) || (!cardPtr && pluginId_ == pluginId))
+            detailIcon_->setPluginIcon(image, iconName);
+    };
+    const auto cached = iconCache_.constFind(iconPath);
+    if (cached != iconCache_.cend())
+    {
+        applyImage(cached.value());
+        return;
+    }
+    iconApi_.get(iconUrl, {}, [this, iconPath, applyImage](const CloudApi::Reply &reply) {
+        if (!reply.ok())
+            return;
+        const QImage image = decodeMarketIconImage(reply.body);
+        if (image.isNull())
+            return;
+        iconCache_.insert(iconPath, image);
+        applyImage(image);
+    });
 }
 
 void PluginMarketPage::arrangeCards()
@@ -411,6 +546,8 @@ void PluginMarketPage::selectCard(ElaInteractiveCard *card, const QString &id)
     selected_ = card;
     pluginId_ = id;
     card->setChecked(true);
+    auto *marketCard = static_cast<MarketCard *>(card);
+    detailIcon_->setPluginIcon(marketCard->iconImage(), marketCard->iconName());
     detailTitle_->setText(card->accessibleName());
     detailPanel_->show();
     arrangeCards();
@@ -457,6 +594,27 @@ void PluginMarketPage::loadDetail()
             }
             const auto name = data.value(QStringLiteral("name")).toString();
             if (!name.isEmpty()) detailTitle_->setText(name);
+            const auto iconName = parseMarketIconName(data);
+            const auto iconPath = data.value(QStringLiteral("icon_path")).toString();
+            if (selected_)
+                static_cast<MarketCard *>(selected_)->setIconName(iconName);
+            if (!iconPath.isEmpty())
+            {
+                const auto cached = iconCache_.constFind(iconPath);
+                if (cached != iconCache_.cend())
+                    detailIcon_->setPluginIcon(cached.value(), iconName);
+                else
+                {
+                    detailIcon_->setPluginIcon(QImage(), iconName);
+                    fetchIcon(iconPath, selected_, pluginId);
+                }
+            }
+            else
+            {
+                if (selected_)
+                    static_cast<MarketCard *>(selected_)->setIconImage(QImage());
+                detailIcon_->setPluginIcon(QImage(), iconName);
+            }
             const auto permissions = data.value(QStringLiteral("permissions")).toObject();
             const auto author = data.value(QStringLiteral("author")).toString();
             const auto release = data.value(QStringLiteral("release_version"))

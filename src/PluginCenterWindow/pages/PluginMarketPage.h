@@ -2,6 +2,9 @@
 
 #include "../../Core/CloudSync/CloudApi.h"
 #include <ElaScrollPage.h>
+#include <ElaWidgetToolsDef.h>
+#include <QHash>
+#include <QImage>
 #include <QList>
 #include <QSet>
 #include <functional>
@@ -16,6 +19,7 @@ class ElaPushButton;
 class ElaScrollArea;
 class ElaScrollPageArea;
 class ElaText;
+class PluginIconCard;
 class QGridLayout;
 class QJsonObject;
 class QTemporaryFile;
@@ -39,7 +43,9 @@ class PluginMarketPage final : public ElaScrollPage
   private:
     void searchCatalog();
     void loadCatalog();
-    void addCatalogCard(const QString &id, const QString &name, const QString &subtitle);
+    void addCatalogCard(const QString &id, const QString &name, const QString &subtitle,
+                        ElaIconType::IconName iconName, const QString &iconPath);
+    void fetchIcon(const QString &iconPath, ElaInteractiveCard *card, const QString &pluginId);
     void arrangeCards();
     void selectCard(ElaInteractiveCard *card, const QString &id);
     void loadDetail();
@@ -50,6 +56,7 @@ class PluginMarketPage final : public ElaScrollPage
     Install install_;
     CloudApi catalogApi_;
     CloudApi detailApi_;
+    CloudApi iconApi_;
     std::unique_ptr<CurlTransfer> downloadTransfer_;
     QTimer *downloadDeadline_ = nullptr;
     ElaScrollArea *scroll_ = nullptr;
@@ -62,6 +69,7 @@ class PluginMarketPage final : public ElaScrollPage
     ElaText *catalogStatus_;
     ElaPushButton *more_;
     ElaScrollPageArea *detailPanel_;
+    PluginIconCard *detailIcon_;
     ElaText *detailTitle_;
     ElaText *detailBody_;
     ElaText *detailStatus_;
@@ -70,6 +78,7 @@ class PluginMarketPage final : public ElaScrollPage
     ElaPushButton *download_;
     QList<ElaInteractiveCard *> cards_;
     QSet<QString> catalogIds_;
+    QHash<QString, QImage> iconCache_;
     ElaInteractiveCard *selected_ = nullptr;
     QString origin_;
     QString query_;

@@ -2,6 +2,7 @@
 
 #include <ElaImageCard.h>
 #include <ElaWidgetToolsDef.h>
+#include <QImage>
 #include <QString>
 
 namespace Plugins
@@ -21,6 +22,11 @@ class PluginIconCard final : public ElaImageCard
 
     void setPluginIcon(const Plugins::Manifest &manifest);
     void setPluginIcon(const QString &iconPath, ElaIconType::IconName iconName);
+    void setPluginIcon(const QImage &image, ElaIconType::IconName iconName = ElaIconType::PuzzlePiece);
+
+    static QImage renderGlyphImage(ElaIconType::IconName iconName, int boxSize, int glyphSize, qreal dpr,
+                                   const QColor &color);
+    static QImage renderCustomImage(const QImage &source, int boxSize, qreal dpr);
 
   protected:
     void paintEvent(QPaintEvent *event) override;
@@ -32,5 +38,6 @@ class PluginIconCard final : public ElaImageCard
     int boxSize_ = 44;
     int glyphSize_ = 28;
     QString iconPath_;
+    QImage iconImage_;
     ElaIconType::IconName iconName_ = ElaIconType::PuzzlePiece;
 };
