@@ -74,7 +74,7 @@ bool parseTarget(const QString& text, QDateTime& value, QString* error, const QS
     return true;
 }
 
-bool parseComponents(const QJsonArray& components, QList<CourseBarComponentConfig>& result,
+bool parseComponents(const QJsonArray& components, bool allowPlugins, QList<CourseBarComponentConfig>& result,
                      QString* error)
 {
     if (components.size() > 32) return fail(error, QStringLiteral("课程条组件最多 32 项"));
@@ -92,7 +92,14 @@ bool parseComponents(const QJsonArray& components, QList<CourseBarComponentConfi
         else if (typeText == QStringLiteral("builtin/courseView")) type = CourseBarComponentType::CourseView;
         else if (typeText == QStringLiteral("builtin/countdown")) type = CourseBarComponentType::Countdown;
         else if (typeText == QStringLiteral("builtin/textTip")) type = CourseBarComponentType::TextTip;
-        else return fail(error, path + QStringLiteral(".typeId 不受支持：%1").arg(typeText));
+        else {
+            const auto parts = typeText.split(QLatin1Char('/'));
+            static const QRegularExpression componentId(QStringLiteral("\\A[a-zA-Z][a-zA-Z0-9_-]{0,63}\\z"));
+            if (!allowPlugins || parts.size() != 2 || !Plugins::validId(parts[0]) ||
+                !componentId.match(parts[1]).hasMatch())
+                return fail(error, path + QStringLiteral(".typeId 不受支持：%1").arg(typeText));
+            type = CourseBarComponentType::Plugin;
+        }
 
         const QJsonValue instanceId = item.value(QStringLiteral("instanceId"));
         if (!instanceId.isString() || instanceId.toString().isEmpty() ||
@@ -110,9 +117,13 @@ bool parseComponents(const QJsonArray& components, QList<CourseBarComponentConfi
         if (!settings.isUndefined()) {
             if (!settings.isObject()) return fail(error, path + QStringLiteral(".settings 必须为对象"));
             component.settings = settings.toObject();
+            if (type != CourseBarComponentType::Plugin && !component.settings.isEmpty())
+                return fail(error, path + QStringLiteral(".settings 内置组件必须为空对象"));
         }
         const QJsonValue text = item.value(QStringLiteral("text"));
         if (!text.isUndefined() && !text.isNull()) {
+            if (type != CourseBarComponentType::TextTip)
+                return fail(error, path + QStringLiteral(".text 仅用于文本提示组件"));
             if (!text.isString()) return fail(error, path + QStringLiteral(".text 必须为文本"));
             if (text.toString().size() > 1000)
                 return fail(error, path + QStringLiteral(".text 超过长度上限"));
@@ -120,6 +131,8 @@ bool parseComponents(const QJsonArray& components, QList<CourseBarComponentConfi
         }
         const QJsonValue spacing = item.value(QStringLiteral("courseSpacing"));
         if (!spacing.isUndefined() && !spacing.isNull()) {
+            if (type != CourseBarComponentType::CourseView)
+                return fail(error, path + QStringLiteral(".courseSpacing 仅用于课程查看组件"));
             if (!spacing.isDouble() || spacing.toDouble() != spacing.toInt())
                 return fail(error, path + QStringLiteral(".courseSpacing 必须为整数"));
             if (spacing.toInt() < 0 || spacing.toInt() > CourseBarConfig::MaximumSpacing)
@@ -216,12 +229,14 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
     const QJsonValue version = payload.value(QStringLiteral("schema_version"));
     if (!version.isUndefined() && (!version.isDouble() ||
         (version.toDouble() != 1 && version.toDouble() != Cloud::kDisplayFormatVersion
-         && version.toDouble() != Cloud::kDisplayUpdateFormatVersion)))
-        return fail(error, QStringLiteral("仅支持展示配置 schema_version 1、2 或 4"));
+         && version.toDouble() != Cloud::kDisplayUpdateFormatVersion
+         && version.toDouble() != Cloud::kDisplayPluginFormatVersion)))
+        return fail(error, QStringLiteral("仅支持展示配置 schema_version 1、2、4 或 5"));
     const int schemaVersion = version.toInt(1);
+    const bool extended = schemaVersion == Cloud::kDisplayPluginFormatVersion;
     if (schemaVersion == 1 && (payload.contains(QStringLiteral("windowInterceptionConfig")) ||
                                payload.contains(QStringLiteral("pluginConfig"))))
-        return fail(error, QStringLiteral("窗口拦截与插件偏好需要 schema_version 2 或 4"));
+        return fail(error, QStringLiteral("窗口拦截与插件偏好需要 schema_version 2、4 或 5"));
     const QJsonValue courseBarValue = payload.value(QStringLiteral("courseBarConfig"));
     if (!courseBarValue.isObject())
         return fail(error, QStringLiteral("展示配置缺少 courseBarConfig"));
@@ -240,7 +255,7 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
     const QJsonValue components = courseBarObject.value(QStringLiteral("components"));
     if (!components.isArray())
         return fail(error, QStringLiteral("courseBarConfig.components 必须为数组"));
-    if (!parseComponents(components.toArray(), bar.components, error)) return false;
+    if (!parseComponents(components.toArray(), extended, bar.components, error)) return false;
 
     AppearanceConfig appearance;
     if (!parseAppearance(payload.value(QStringLiteral("appearanceConfig")), appearance, error))
@@ -251,10 +266,21 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
         return false;
 
     Config candidate = current;
+    const auto reminder = payload.value(QStringLiteral("reminderConfig"));
+    if (!reminder.isUndefined()) {
+        if (!extended) return fail(error, QStringLiteral("全局提醒需要展示配置 schema_version 5"));
+        ReminderConfig config;
+        if (!Reminders::fromJson(reminder, config, error)) return false;
+        const auto keys = Reminders::toJson(config);
+        const auto object = reminder.toObject();
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it)
+            if (!keys.contains(it.key())) return fail(error, QStringLiteral("全局提醒包含未知字段"));
+        candidate.reminderConfig = config;
+    }
     const QString automaticUpdates = QStringLiteral("automaticUpdates");
     if (payload.contains(automaticUpdates)) {
-        if (schemaVersion != Cloud::kDisplayUpdateFormatVersion)
-            return fail(error, QStringLiteral("自动更新需要展示配置 schema_version 4"));
+        if (schemaVersion != Cloud::kDisplayUpdateFormatVersion && !extended)
+            return fail(error, QStringLiteral("自动更新需要展示配置 schema_version 4 或 5"));
         if (!readBool(payload, automaticUpdates, candidate.automaticUpdates, candidate.automaticUpdates,
                       error, automaticUpdates)) return false;
     }

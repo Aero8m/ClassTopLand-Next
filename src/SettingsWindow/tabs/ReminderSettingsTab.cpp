@@ -73,7 +73,7 @@ public:
         setWindowButtonFlags(ElaAppBarType::CloseButtonHint);
         connect(this, &ElaDialog::closeButtonClicked, this, &QDialog::reject);
         const auto available = screen()->availableGeometry();
-        resize(qMin(620, available.width() - 40), qMin(700, available.height() - 60));
+        resize(qMin(620, available.width() - 40), qMin(defaultWindowSize.height(), available.height() - 60));
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(20, 42, 20, 16);
         auto* scroll = new ElaScrollArea(this); scroll->setWidgetResizable(true);

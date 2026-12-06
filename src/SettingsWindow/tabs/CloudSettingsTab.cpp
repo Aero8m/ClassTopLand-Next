@@ -89,6 +89,8 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     statusCard->addLayout(syncLine);
 
     auto* management = section(layout, tr("设备管理"));
+    pluginInstall_ = new ElaToggleSwitch(this);
+    row(management, tr("允许静默安装市场插件"), pluginInstall_, QStringLiteral("cloudPluginInstall"));
     auto* managementLine = new QHBoxLayout;
     unbind_ = button(tr("解除绑定"), this);
     reset_ = button(tr("重置集控状态"), this);
@@ -127,6 +129,26 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     });
     connect(syncNow_, &ElaPushButton::clicked, this, [this] {
         if (cloud_) cloud_->syncNow();
+    });
+    connect(pluginInstall_, &ElaToggleSwitch::toggled, this, [this](bool allowed) {
+        if (refreshing_ || !cloud_) return;
+        const auto revision = cloud_->settingsRevision();
+        if (allowed && !AppUi::confirm(this, tr("允许市场静默安装"),
+                tr("集控管理员可以从 %1 的插件市场静默安装任何已上架插件，并授予插件申请的权限。"
+                   "插件与应用在同一进程中运行，共享该进程的权限。").arg(cloud_->snapshot().origin))) {
+            refresh();
+            return;
+        }
+        if (allowed && revision != cloud_->settingsRevision()) {
+            refresh();
+            AppUi::error(this, tr("集控连接状态已变化，请重新确认授权。"));
+            return;
+        }
+        QString error;
+        if (!cloud_->setPluginInstallAllowed(allowed, &error)) {
+            refresh();
+            AppUi::error(this, error);
+        }
     });
     if (cloud_) {
         connect(cloud_, &CloudSyncService::stateChanged, this, &CloudSettingsTab::refresh);
@@ -190,6 +212,12 @@ void CloudSettingsTab::refresh()
         enable_->setIsToggled(snap.enabled);
     }
     enable_->setEnabled(bound && !unavailable);
+    {
+        const QSignalBlocker blocker(pluginInstall_);
+        pluginInstall_->setIsToggled(snap.pluginInstallAllowed);
+    }
+    pluginInstall_->setEnabled(bound && !unavailable && snap.status != Cloud::Status::Pairing &&
+                               snap.status != Cloud::Status::Revoked);
     code_->setEnabled(!snap.busy && !unavailable);
     pair_->setEnabled(!snap.busy && !unavailable);
     pair_->setText(bound ? tr("重新配对") : tr("配对"));

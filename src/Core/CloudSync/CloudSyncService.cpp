@@ -10,6 +10,7 @@
 #include "../Logger/Logger.h"
 #include "../ProfileManager/ProfileExchange.h"
 #include "../ProfileManager/ProfileManager.h"
+#include "../Update/CurlTransfer.h"
 #include "../Update/UpdateService.h"
 
 #include <QCryptographicHash>
@@ -169,6 +170,7 @@ bool CloudSyncService::start(QString* error)
 
 void CloudSyncService::stop()
 {
+    if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
     if (timer_) timer_->stop();
     if (api_) api_->abortAll();
@@ -195,6 +197,7 @@ Cloud::Snapshot CloudSyncService::snapshot() const
     snap.deviceName = state_.deviceName;
     snap.deviceId = state_.deviceId;
     snap.hasCredential = !state_.deviceSecret.isEmpty() || !state_.pendingPairSecret.isEmpty();
+    snap.pluginInstallAllowed = !state_.pluginInstallGrant.isEmpty();
     snap.cloudProfileId = state_.cloudProfileId;
     snap.cloudProfileName = cloudProfileName_;
     snap.cloudProfileExists = cloudProfileExists_;
@@ -272,6 +275,7 @@ QJsonObject CloudSyncService::syncBody() const
     displayFormats.append(1);
     displayFormats.append(Cloud::kDisplayFormatVersion);
     if (updateSupported()) displayFormats.append(Cloud::kDisplayUpdateFormatVersion);
+    displayFormats.append(Cloud::kDisplayPluginFormatVersion);
     return {{QStringLiteral("client_version"), clientVersion()},
             {QStringLiteral("supported_formats"),
              QJsonObject{{Cloud::profileKey(), profileFormats},
@@ -591,6 +595,8 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
                            }
                            if (!sameDevice || next.deviceSecret != next.pendingPairSecret)
                                next.updateJournal = {};
+                           next.pluginInstallGrant.clear();
+                           next.pluginInstallJournal = {};
                            next.deviceSecret = next.pendingPairSecret;
                            next.pendingPairSecret.clear();
                            next.claimId.clear();
@@ -685,6 +691,7 @@ bool CloudSyncService::setEnabled(bool enabled, QString* error)
     next.enabled = enabled;
     if (!persist(next, error)) return false;
     if (!enabled) {
+        ++pluginInstallEpoch_;
         if (updater_ && updater_->managedUpdate())
             finishUpdate(QStringLiteral("failed"), tr("集控同步已暂停，远程更新已停止。"));
         screen_->stop();
@@ -716,8 +723,11 @@ bool CloudSyncService::unbind(QString* error)
     next.journal.clear();
     next.operationJournal = {};
     next.updateJournal = {};
+    next.pluginInstallGrant.clear();
+    next.pluginInstallJournal = {};
     next.lastError.clear();
     if (!persist(next, error)) return false;
+    if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
     if (updater_) updater_->finishManaged();
     if (timer_) timer_->stop();
@@ -738,6 +748,7 @@ bool CloudSyncService::unbind(QString* error)
 
 bool CloudSyncService::resetState(QString* error)
 {
+    if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
     if (error) error->clear();
     if (updater_) updater_->finishManaged();
@@ -881,6 +892,7 @@ void CloudSyncService::doSync(quint64 token)
                        qtPowerEnabled_ = data.value(QStringLiteral("qt_power")).toBool();
                        qtScreenSnapshotsEnabled_ = data.value(QStringLiteral("qt_screen_snapshots")).toBool();
                        qtUpdateEnabled_ = data.value(QStringLiteral("qt_update")).toBool();
+                       qtPluginInstallEnabled_ = data.value(QStringLiteral("qt_plugin_install")).toBool();
                        if (!qtUpdateEnabled_ && updater_ && updater_->managedUpdate())
                            finishUpdate(QStringLiteral("failed"), tr("服务器未声明支持远程更新。"));
                        if (qtPowerEnabled_ && CloudPower::supported() && !bootProbeStarted_) {
@@ -967,6 +979,7 @@ void CloudSyncService::pollOperation(quint64 token)
             return;
         }
     }
+    if (qtPluginInstallEnabled_ && recoverPluginInstall(token)) return;
     auto telemetry = CloudOperations::telemetry(isCurrentCloudProfile());
     if (qtScreenSnapshotsEnabled_ && CloudScreen::supported())
         telemetry.insert(QStringLiteral("screen_snapshots"), true);
@@ -975,6 +988,8 @@ void CloudSyncService::pollOperation(quint64 token)
         if (!powerBootId_.isEmpty()) telemetry.insert(QStringLiteral("boot_id"), powerBootId_);
     }
     if (pluginTelemetry_) telemetry.insert(QStringLiteral("plugins"), pluginTelemetry_());
+    if (qtPluginInstallEnabled_ && pluginInstallAllowed(state_.pluginInstallGrant))
+        telemetry.insert(QStringLiteral("plugin_install_grant"), state_.pluginInstallGrant);
     if (qtUpdateEnabled_ && updateSupported()) {
         telemetry.insert(QStringLiteral("software_update"), QJsonObject{
             {QStringLiteral("build_number"), UpdateService::currentBuild()},
@@ -1213,6 +1228,10 @@ void CloudSyncService::executeOperation(quint64 token, const QJsonObject& task)
         executeUpdate(token, id);
         return;
     }
+    if (action == QStringLiteral("install_plugin")) {
+        executePluginInstall(token, id, task);
+        return;
+    }
     const auto changes = task.value(QStringLiteral("changes")).toArray();
     const bool recovering = state_.operationJournal.value(QStringLiteral("id")).toString() == id;
     auto& profiles = ProfileManager::instance();
@@ -1297,6 +1316,8 @@ void CloudSyncService::sendOperationResult(quint64 token, const QString& id, con
     Cloud::State next = state_;
     next.operationJournal = receipt;
     next.operationJournal.insert(QStringLiteral("id"), id);
+    if (next.pluginInstallJournal.value(QStringLiteral("id")).toString() == id)
+        next.pluginInstallJournal = {};
     QString error;
     if (!persist(next, &error)) {
         finishCycle(token, error, backoffMs_);
@@ -1335,6 +1356,7 @@ void CloudSyncService::processChannel(quint64 token, const Cloud::Target& target
     const bool supportedFormat = kind == Cloud::profileKey()
         ? (target.formatVersion >= 1 && target.formatVersion <= Cloud::kProfileFormatVersion)
         : (target.formatVersion == 1 || target.formatVersion == Cloud::kDisplayFormatVersion
+           || target.formatVersion == Cloud::kDisplayPluginFormatVersion
            || (target.formatVersion == Cloud::kDisplayUpdateFormatVersion && updateSupported()));
     if (!target.present || !target.compatible || !supportedFormat) {
         blockSignature_.remove(kind);
@@ -1547,9 +1569,15 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
                     tr("配置内容与发布格式版本不一致"), done);
         return;
     }
-    if (target.formatVersion == Cloud::kDisplayUpdateFormatVersion && !updateSupported()) {
+    if ((target.formatVersion == Cloud::kDisplayUpdateFormatVersion ||
+         document.object().contains(QStringLiteral("automaticUpdates"))) && !updateSupported()) {
         failChannel(token, target, attempt, QStringLiteral("unsupported_format"),
-                    tr("当前客户端不支持展示配置 v4"), done);
+                    tr("当前客户端不支持自动更新设置"), done);
+        return;
+    }
+    if (document.object().contains(QStringLiteral("reminderConfig")) &&
+        reminderEditorDirty_ && reminderEditorDirty_()) {
+        completeChannel(token, target, attempt, QStringLiteral("blocked"), QStringLiteral("local_edit"), false, done);
         return;
     }
     if (!CloudDisplay::buildConfig(document.object(), ConfigManager::instance().config(),

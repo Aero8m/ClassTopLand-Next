@@ -143,6 +143,7 @@ add_executable(ClassTopLand-Next
         src/Core/Plugins/PluginPreview.h
         src/Core/Plugins/PluginManifest.cpp
         src/Core/Plugins/PluginManifest.h
+        src/Core/Plugins/MarketPackageDownload.h
         src/Core/Plugins/PluginRuntime.cpp
         src/Core/Plugins/PluginRuntime.h
         src/Core/Plugins/ProfileMutationService.cpp
@@ -199,6 +200,7 @@ add_executable(ClassTopLand-Next
         src/Core/CloudSync/CloudStateStore.cpp
         src/Core/CloudSync/CloudStateStore.h
         src/Core/CloudSync/CloudSyncService.cpp
+        src/Core/CloudSync/CloudPluginInstall.cpp
         src/Core/CloudSync/CloudSyncService.h
         src/Core/CloudSync/CloudTypes.h
         src/Core/Logger/Logger.cpp

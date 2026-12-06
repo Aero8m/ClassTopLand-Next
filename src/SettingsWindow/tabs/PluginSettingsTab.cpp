@@ -17,6 +17,7 @@
 #include <ElaScrollArea.h>
 #include <ElaMessageBar.h>
 #include <QFileDialog>
+#include <QFontMetrics>
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QJsonDocument>
@@ -24,12 +25,13 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QStackedWidget>
-#include <QPlainTextEdit>
 #include <ElaPlainTextEdit.h>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QTimer>
 #include <QScrollBar>
+#include <QTextDocument>
+#include <QtMath>
 
 namespace {
 bool hasSettings(const std::shared_ptr<PluginManager::Record> &record) {
@@ -103,17 +105,12 @@ PluginSettingsTab::PluginSettingsTab(PluginManager *manager, PluginUiHost *ui, Q
                                    {
                                        refreshPending_ = false;
                                        refresh();
-                                       if (details_ && stack_->currentWidget() == details_)
+                                       if (details_)
                                        {
                                            if (manager_->record(detailKey_))
                                                showDetails(detailKey_);
                                            else
-                                           {
-                                               details_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-                                               list_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-                                               stack_->setCurrentWidget(list_);
-                                               detailKey_.clear();
-                                           }
+                                               showList();
                                        }
                                    });
             });
@@ -338,42 +335,45 @@ void PluginSettingsTab::uninstallPlugin(const QString &key)
     }
 }
 
+void PluginSettingsTab::showList()
+{
+    stack_->addWidget(list_);
+    stack_->setCurrentWidget(list_);
+    stack_->removeWidget(details_);
+    details_->deleteLater();
+    details_ = nullptr;
+    for (auto *button : list_->findChildren<ElaPushButton *>())
+        if (button->property("pluginKey").toString() == detailKey_)
+        {
+            button->setFocus();
+            break;
+        }
+    detailKey_.clear();
+    QTimer::singleShot(0, this, [this] {
+        if (stack_->currentWidget() == list_)
+            if (auto *scroll = findChild<ElaScrollArea *>())
+                scroll->verticalScrollBar()->setValue(listScroll_);
+    });
+}
+
 void PluginSettingsTab::showDetails(const QString &id)
 {
     auto record = manager_->record(id);
     if (!record)
         return;
     auto *scroll = findChild<ElaScrollArea *>();
-    const bool fromList = stack_->currentWidget() == list_;
+    auto *previousPage = stack_->currentWidget();
+    const bool fromList = previousPage == list_;
     const int previousScroll = scroll ? scroll->verticalScrollBar()->value() : 0;
     if (fromList) listScroll_ = previousScroll;
     detailKey_ = id;
-    if (details_)
-    {
-        stack_->removeWidget(details_);
-        details_->deleteLater();
-    }
     details_ = new QWidget(stack_);
     auto *layout = new QVBoxLayout(details_);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(16);
     auto *back = AppUi::button(QStringLiteral("返回插件列表"), details_);
     layout->addWidget(back, 0, Qt::AlignLeft);
-    connect(back, &ElaPushButton::clicked, this,
-            [this]
-            {
-                details_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-                list_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-                stack_->setCurrentWidget(list_);
-                for (auto *button : list_->findChildren<ElaPushButton *>())
-                    if (button->property("pluginKey").toString() == detailKey_) {
-                        button->setFocus(); break;
-                    }
-                QTimer::singleShot(0, this, [this] {
-                    if (auto *scroll = findChild<ElaScrollArea *>())
-                        scroll->verticalScrollBar()->setValue(listScroll_);
-                });
-            });
+    connect(back, &ElaPushButton::clicked, this, &PluginSettingsTab::showList);
     auto *informationBody = AppUi::card(layout, QStringLiteral("插件信息"));
     auto *infoRow = new QHBoxLayout;
     infoRow->setContentsMargins(0, 0, 0, 0);
@@ -466,24 +466,67 @@ void PluginSettingsTab::showDetails(const QString &id)
     const auto preference =
         ConfigManager::instance().config().pluginConfig.plugins.value(record->manifest.id);
     auto *permissionsBody = AppUi::card(layout, QStringLiteral("权限信息"));
-    const auto declaredText = Plugins::permissionDescription(record->manifest.permissions);
-    const auto grantedText = preference.grantedPermissions.isEmpty() && !preference.enabled
-        ? QStringLiteral("尚未授予")
-        : Plugins::permissionDescription(preference.grantedPermissions);
-    auto *permissions =
-        AppUi::text(QStringLiteral("声明权限\n%1\n\n已授予权限\n%2").arg(declaredText, grantedText),
-                    permissionsBody->parentWidget(), 13);
-    permissions->setTextFormat(Qt::PlainText);
-    permissions->setWordWrap(true);
-    permissions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    permissions->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    permissionsBody->addWidget(permissions);
+    permissionsBody->setSpacing(8);
+    const auto addPermissionGroup = [permissionsBody](const QString &title, const QJsonObject &permissions,
+                                                       const QString &emptyText) {
+        auto *group = AppUi::card(permissionsBody);
+        group->setContentsMargins(12, 8, 12, 8);
+        auto *row = new QHBoxLayout;
+        row->setSpacing(20);
+        auto *heading = AppUi::text(title, group->parentWidget(), 14);
+        heading->setIsBold(true);
+        heading->setWordWrap(false);
+        row->addWidget(heading, 0, Qt::AlignTop);
+        auto *content = AppUi::text({}, group->parentWidget(), 13);
+        const auto entries = Plugins::permissionEntries(permissions);
+        if (entries.isEmpty())
+        {
+            content->setText(emptyText);
+        }
+        else
+        {
+            QString html = QStringLiteral("<ul style='margin:0'>");
+            for (const auto &entry : entries)
+            {
+                html += QStringLiteral("<li>") + entry.description.toHtmlEscaped();
+                if (!entry.details.isEmpty())
+                {
+                    html += QStringLiteral("<ul style='margin:0'>");
+                    for (const auto &detail : entry.details)
+                        html += QStringLiteral("<li>") + detail.toHtmlEscaped() + QStringLiteral("</li>");
+                    html += QStringLiteral("</ul>");
+                }
+                html += QStringLiteral("</li>");
+            }
+            html += QStringLiteral("</ul>");
+            content->setTextFormat(Qt::RichText);
+            content->setText(html);
+        }
+        auto policy = content->sizePolicy();
+        policy.setHorizontalPolicy(QSizePolicy::Ignored);
+        content->setSizePolicy(policy);
+        content->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        content->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        row->addWidget(content, 1);
+        group->addLayout(row);
+        return heading;
+    };
+    const auto none = QStringLiteral("无额外权限");
+    auto *declaredHeading = addPermissionGroup(QStringLiteral("声明权限"), record->manifest.permissions, none);
+    auto *grantedHeading = addPermissionGroup(QStringLiteral("已授予权限"), preference.grantedPermissions,
+        preference.grantedPermissions.isEmpty() && !preference.enabled ? QStringLiteral("尚未授予") : none);
+    const int headingWidth = qMax(declaredHeading->sizeHint().width(), grantedHeading->sizeHint().width());
+    declaredHeading->setMinimumWidth(headingWidth);
+    grantedHeading->setMinimumWidth(headingWidth);
     auto *logsBody = AppUi::card(layout, QStringLiteral("运行日志"));
     auto *logs = new ElaPlainTextEdit(logsBody->parentWidget());
     logs->setReadOnly(true);
     logs->setPlainText(record->logs.join(QLatin1Char('\n')));
-    logs->setMinimumHeight(120);
-    logs->setMaximumHeight(220);
+    const auto *logDocument = logs->document();
+    const int lineHeight = qCeil(QFontMetricsF(logs->font(), logs).lineSpacing());
+    const int logHeight = logDocument->blockCount() * lineHeight +
+                          qCeil(2 * logDocument->documentMargin()) + 2 * logs->frameWidth() + 1;
+    logs->setFixedHeight(qBound(44, logHeight, 220));
     logs->setPlaceholderText(QStringLiteral("暂无日志；重新进入详情以刷新"));
     logsBody->addWidget(logs);
     AppUi::enableTouchScrolling(logs);
@@ -494,11 +537,17 @@ void PluginSettingsTab::showDetails(const QString &id)
             "：点击「卸载」停用并移除插件；plugin-data 中的私有数据默认保留，勾选确认后才会删除。"),
         helpBody->parentWidget(), 12);
     uninstall->setWordWrap(true);
-    uninstall->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto helpPolicy = uninstall->sizePolicy();
+    helpPolicy.setHorizontalPolicy(QSizePolicy::Ignored);
+    uninstall->setSizePolicy(helpPolicy);
     helpBody->addWidget(uninstall);
+    layout->addStretch();
     stack_->addWidget(details_);
-    list_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     stack_->setCurrentWidget(details_);
+    // The stacked layout calculates height-for-width for hidden pages too.
+    stack_->removeWidget(previousPage);
+    if (!fromList)
+        previousPage->deleteLater();
     QTimer::singleShot(0, this, [this, fromList, previousScroll] {
         if (auto *scroll = findChild<ElaScrollArea *>())
             scroll->verticalScrollBar()->setValue(fromList ? 0 : previousScroll);

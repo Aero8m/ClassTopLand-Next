@@ -35,6 +35,7 @@ public:
     void refreshCloudConfig();
     bool courseBarDefaultsResetPending() const;
     bool hasUnsavedInput() const;
+    bool hasUnsavedReminderInput() const;
     bool hasUnsavedAgentInput() const;
     bool hasPendingOperations() const;
     QString currentPage() const;

@@ -80,6 +80,8 @@ QJsonObject toJson(const Cloud::State& state)
             {QStringLiteral("journal"), journal},
             {QStringLiteral("operation_journal"), state.operationJournal},
             {QStringLiteral("update_journal"), state.updateJournal},
+            {QStringLiteral("plugin_install_grant"), state.pluginInstallGrant},
+            {QStringLiteral("plugin_install_journal"), state.pluginInstallJournal},
             {QStringLiteral("last_sync_at"), state.lastSyncAt.isValid()
                                                  ? state.lastSyncAt.toString(Qt::ISODate)
                                                  : QString()},
@@ -155,6 +157,11 @@ bool fromJson(const QJsonObject& root, Cloud::State& state, QString* error)
     if (!update.isUndefined() && !update.isObject())
         return fail(error, QStringLiteral("cloud state: update journal must be an object"));
     loaded.updateJournal = update.toObject();
+    const auto install = root.value(QStringLiteral("plugin_install_journal"));
+    if (!install.isUndefined() && !install.isObject())
+        return fail(error, QStringLiteral("cloud state: plugin install journal must be an object"));
+    loaded.pluginInstallJournal = install.toObject();
+    if (!readString(root, QStringLiteral("plugin_install_grant"), loaded.pluginInstallGrant, error)) return false;
     if (!readString(root, QStringLiteral("origin"), loaded.origin, error)) return false;
     if (!readString(root, QStringLiteral("device_secret"), loaded.deviceSecret, error)) return false;
     if (!readString(root, QStringLiteral("pending_pair_secret"), loaded.pendingPairSecret, error)) return false;

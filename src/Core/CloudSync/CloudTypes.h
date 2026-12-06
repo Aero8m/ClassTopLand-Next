@@ -14,6 +14,7 @@ constexpr char kDefaultOrigin[] = "https://ctx.aero8m.cn";
 constexpr int kProfileFormatVersion = 2;
 constexpr int kDisplayFormatVersion = 2;
 constexpr int kDisplayUpdateFormatVersion = 4;
+constexpr int kDisplayPluginFormatVersion = 5;
 
 // Channel identifiers exactly as used by the HTTP contract.
 inline const QString& profileKey()
@@ -82,6 +83,8 @@ struct State
     QHash<QString, Journal> journal;
     QJsonObject operationJournal;
     QJsonObject updateJournal;
+    QString pluginInstallGrant;
+    QJsonObject pluginInstallJournal;
     QDateTime lastSyncAt;
     QString lastError;
 
@@ -149,6 +152,7 @@ struct Snapshot
     QString deviceName;
     QString deviceId;
     bool hasCredential = false;
+    bool pluginInstallAllowed = false;
     QString cloudProfileId;
     QString cloudProfileName;
     bool cloudProfileExists = false;

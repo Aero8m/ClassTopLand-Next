@@ -23,41 +23,41 @@ QJsonObject error(const QString &code, const QString &message)
 {
     return {{QStringLiteral("code"), code}, {QStringLiteral("message"), message}};
 }
-QString permissionDescription(const QJsonObject &permissions)
+QList<PermissionEntry> permissionEntries(const QJsonObject &permissions)
 {
-    QStringList lines;
+    QList<PermissionEntry> entries;
     const auto courses = permissions.value(QStringLiteral("courses")).toString();
     if (courses == QStringLiteral("read"))
-        lines << QStringLiteral("• 读取课程信息（当前课程、课表与上下课状态）");
+        entries.append({QStringLiteral("读取课程信息（当前课程、课表与上下课状态）"), {}});
     else if (!courses.isEmpty())
-        lines << QStringLiteral("• 课程信息权限：%1").arg(courses);
+        entries.append({QStringLiteral("课程信息权限：%1").arg(courses), {}});
 
     const auto profiles = permissions.value(QStringLiteral("profiles")).toString();
     if (profiles == QStringLiteral("read-current"))
-        lines << QStringLiteral("• 读取当前课程档案（科目、时间线与周课表）");
+        entries.append({QStringLiteral("读取当前课程档案（科目、时间线与周课表）"), {}});
     else if (profiles == QStringLiteral("write-current"))
-        lines << QStringLiteral("• 修改并保存当前课程档案（科目、时间线与周课表）");
+        entries.append({QStringLiteral("修改并保存当前课程档案（科目、时间线与周课表）"), {}});
     else if (!profiles.isEmpty())
-        lines << QStringLiteral("• 课程档案权限：%1").arg(profiles);
+        entries.append({QStringLiteral("课程档案权限：%1").arg(profiles), {}});
 
     const auto settings = permissions.value(QStringLiteral("settings")).toString();
     if (settings == QStringLiteral("read") || settings == QStringLiteral("read-config"))
-        lines << QStringLiteral("• 读取应用普通设置");
+        entries.append({QStringLiteral("读取应用普通设置"), {}});
     else if (settings == QStringLiteral("write") || settings == QStringLiteral("write-config"))
-        lines << QStringLiteral("• 修改并保存应用普通设置");
+        entries.append({QStringLiteral("修改并保存应用普通设置"), {}});
     else if (!settings.isEmpty())
-        lines << QStringLiteral("• 应用设置权限：%1").arg(settings);
+        entries.append({QStringLiteral("应用设置权限：%1").arg(settings), {}});
 
     const auto restricted = permissions.value(QStringLiteral("restrictedSettings")).toString();
     if (restricted == QStringLiteral("read"))
-        lines << QStringLiteral("• 读取插件管理与受限系统配置");
+        entries.append({QStringLiteral("读取插件管理与受限系统配置"), {}});
     else if (restricted == QStringLiteral("write"))
-        lines << QStringLiteral("• 修改宿主受限管理设置，并可为其他插件授权或撤权（高敏感权限，生效后无需再次确认）");
+        entries.append({QStringLiteral("修改宿主受限管理设置，并可为其他插件授权或撤权（高敏感权限，生效后无需再次确认）"), {}});
     else if (!restricted.isEmpty())
-        lines << QStringLiteral("• 受限设置权限：%1").arg(restricted);
+        entries.append({QStringLiteral("受限设置权限：%1").arg(restricted), {}});
 
     if (permissions.value(QStringLiteral("notifications")).toBool())
-        lines << QStringLiteral("• 发送桌面系统通知");
+        entries.append({QStringLiteral("发送桌面系统通知"), {}});
 
     if (permissions.contains(QStringLiteral("network")))
     {
@@ -71,11 +71,7 @@ QString permissionDescription(const QJsonObject &permissions)
                 origins << origin;
         }
         if (!origins.isEmpty())
-        {
-            lines << QStringLiteral("• 访问网络域名：");
-            for (const auto &origin : origins)
-                lines << QStringLiteral("  - %1").arg(origin);
-        }
+            entries.append({QStringLiteral("访问网络域名："), std::move(origins)});
     }
 
     static const QSet<QString> knownKeys{
@@ -88,11 +84,23 @@ QString permissionDescription(const QJsonObject &permissions)
         const auto compact = it.value().isString()
             ? it.value().toString()
             : QString::fromUtf8(QJsonDocument(QJsonArray{it.value()}).toJson(QJsonDocument::Compact)).trimmed();
-        lines << QStringLiteral("• 其他权限（%1）：%2").arg(it.key(), compact);
+        entries.append({QStringLiteral("其他权限（%1）：%2").arg(it.key(), compact), {}});
     }
+    return entries;
+}
 
-    if (lines.isEmpty())
+QString permissionDescription(const QJsonObject &permissions)
+{
+    const auto entries = permissionEntries(permissions);
+    if (entries.isEmpty())
         return QStringLiteral("无额外权限");
+    QStringList lines;
+    for (const auto &entry : entries)
+    {
+        lines << QStringLiteral("• ") + entry.description;
+        for (const auto &detail : entry.details)
+            lines << QStringLiteral("  - ") + detail;
+    }
     return lines.join(QLatin1Char('\n'));
 }
 bool validId(const QString &id)

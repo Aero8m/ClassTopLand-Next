@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QString>
+#include <QStringList>
 #include <optional>
 class QUrl;
 
@@ -15,6 +16,12 @@ bool validId(const QString &id);
 bool within(const QString &root, const QString &path);
 QString origin(const QUrl &url);
 std::optional<ElaIconType::IconName> parseElaIconName(const QString &text);
+struct PermissionEntry
+{
+    QString description;
+    QStringList details;
+};
+QList<PermissionEntry> permissionEntries(const QJsonObject &permissions);
 QString permissionDescription(const QJsonObject &permissions);
 struct Manifest
 {

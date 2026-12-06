@@ -27,7 +27,8 @@ public:
     };
     ArchiveInstall prepareInstall(const QString &archive, bool fromAgent, QString *error);
     bool install(const ArchiveInstall &reviewed, bool fromAgent, PluginManager::PublishCompletion completion,
-                 QString *error);
+                 QString *error, bool preserveEnabled = false);
+    QByteArray installedFingerprint(const QString &plugin) const;
     bool exportArchive(const QString &plugin, const QString &target, bool replace, QString *version,
                        QString *error);
     bool apply(const QString &plugin, PluginManager::PublishCompletion completion, QString *error);

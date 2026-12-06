@@ -202,6 +202,10 @@ bool AppComposer::initInstances()
     cloud_->setProfileEditorDirty([this] {
         return profileEditorWindow_ && profileEditorWindow_->session()->isDirty();
     });
+    cloud_->setReminderEditorDirty([this] {
+        return settingsWindow_ && settingsWindow_->hasUnsavedReminderInput();
+    });
+    cloud_->setPluginManager(plugins_.get());
     cloud_->setPluginTelemetry([this] {
         QJsonArray entries;
         if (plugins_)

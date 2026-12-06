@@ -168,11 +168,16 @@ void SettingsWindow::restorePage(const QString& id)
 bool SettingsWindow::hasUnsavedInput() const
 {
     return (courseBarTab_ && courseBarTab_->hasUnsavedInput()) ||
-           (reminderTab_ && reminderTab_->hasUnsavedInput()) ||
+           hasUnsavedReminderInput() ||
            (desktopCountdownTab_ && desktopCountdownTab_->hasUnsavedInput()) ||
            (cloudTab_ && cloudTab_->hasUnsavedInput()) ||
            (interceptionTab_ && interceptionTab_->hasUnsavedInput()) ||
            hasUnsavedAgentInput();
+}
+
+bool SettingsWindow::hasUnsavedReminderInput() const
+{
+    return reminderTab_ && reminderTab_->hasUnsavedInput();
 }
 
 bool SettingsWindow::hasUnsavedAgentInput() const

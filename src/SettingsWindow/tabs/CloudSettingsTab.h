@@ -40,6 +40,7 @@ private:
     ElaLineEdit* code_ = nullptr;
     ElaPushButton* pair_ = nullptr;
     ElaToggleSwitch* enable_ = nullptr;
+    ElaToggleSwitch* pluginInstall_ = nullptr;
     ElaPushButton* syncNow_ = nullptr;
     ElaText* status_ = nullptr;
     ElaText* detail_ = nullptr;

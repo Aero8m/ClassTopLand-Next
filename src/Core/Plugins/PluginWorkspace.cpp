@@ -447,7 +447,7 @@ PluginWorkspace::ArchiveInstall PluginWorkspace::prepareInstall(const QString &a
 }
 
 bool PluginWorkspace::install(const ArchiveInstall &reviewed, bool fromAgent,
-                              PluginManager::PublishCompletion completion, QString *error)
+                              PluginManager::PublishCompletion completion, QString *error, bool preserveEnabled)
 {
     if (!reviewed.package.directory || manager_->recovery() || !manager_->canPublish() || restoring_ ||
         (agentBusy_ && !fromAgent)) return fail(error, QStringLiteral("当前无法安装插件，请稍后重试"));
@@ -508,8 +508,17 @@ bool PluginWorkspace::install(const ArchiveInstall &reviewed, bool fromAgent,
         }
         if (completion) completion(result);
     };
-    const auto mode = reviewed.replacing ? PluginManager::PublishMode::PreserveEnabled : PluginManager::PublishMode::EnableOnFirstInstall;
+    const auto mode = reviewed.replacing || preserveEnabled ? PluginManager::PublishMode::PreserveEnabled
+                                                           : PluginManager::PublishMode::EnableOnFirstInstall;
     return manager_->beginPublication(reviewed.package, mode, done, commitSource, error);
+}
+
+QByteArray PluginWorkspace::installedFingerprint(const QString &plugin) const
+{
+    const auto preference = ConfigManager::instance().config().pluginConfig.plugins.value(plugin);
+    if (preference.activeRevision.isEmpty()) return {};
+    const auto manifest = manager_->installedRevision(preference.activeRevision);
+    return manifest.valid() && manifest.id == plugin ? manifest.fingerprint : QByteArray();
 }
 
 bool PluginWorkspace::recoverPackageInstall(QString *error)

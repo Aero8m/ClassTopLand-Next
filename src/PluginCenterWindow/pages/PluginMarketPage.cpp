@@ -1,5 +1,6 @@
 #include "PluginMarketPage.h"
 #include "../../Core/CloudSync/CloudEndpoint.h"
+#include "../../Core/Plugins/MarketPackageDownload.h"
 #include "../../Core/Plugins/PluginManifest.h"
 #include "../../Core/ThemeManager/ThemeManager.h"
 #include "../../Core/Update/CurlTransfer.h"
@@ -17,7 +18,6 @@
 #include <ElaText.h>
 #include <ElaTheme.h>
 #include <QBuffer>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QEvent>
 #include <QFontMetrics>
@@ -39,7 +39,6 @@
 namespace
 {
 const auto catalogPath = QStringLiteral("/plugin-market/catalog");
-constexpr qint64 maxPackage = 32 * 1024 * 1024;
 constexpr int pageSize = 20;
 constexpr int cardWidth = 270;
 constexpr int pageMargin = 24;
@@ -208,30 +207,6 @@ QString errorMessage(const CloudApi::Reply &reply)
                                           : reply.transportError;
 }
 
-struct Download
-{
-    explicit Download(qint64 size)
-        : file(std::make_shared<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("ctx-market-XXXXXX.ctxpkg")))),
-          expectedSize(size) {}
-
-    std::shared_ptr<QTemporaryFile> file;
-    QCryptographicHash hash{QCryptographicHash::Sha256};
-    qint64 expectedSize;
-    qint64 received = 0;
-    bool failed = false;
-
-    bool write(QByteArrayView bytes)
-    {
-        if (bytes.size() > expectedSize - received || file->write(bytes.data(), bytes.size()) != bytes.size())
-        {
-            failed = true;
-            return false;
-        }
-        hash.addData(bytes);
-        received += bytes.size();
-        return true;
-    }
-};
 }
 
 PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
@@ -672,13 +647,13 @@ void PluginMarketPage::download()
         + QStringLiteral("/download");
     if (version.isEmpty() || packageVersion.size() > 128 || !validVersion.match(packageVersion).hasMatch() ||
         (releaseDownload && !validReleaseId.match(releaseId).hasMatch()) || !validHash.match(sha).hasMatch() ||
-        size <= 0 || size > maxPackage || asset.value(QStringLiteral("download_path")).toString() !=
+        size <= 0 || size > Plugins::maxMarketPackage || asset.value(QStringLiteral("download_path")).toString() !=
             QStringLiteral("/api/v1") + path)
     {
         setTransferStatus(QStringLiteral("服务器返回的下载信息无效"));
         return;
     }
-    const auto transfer = std::make_shared<Download>(size);
+    const auto transfer = std::make_shared<Plugins::MarketPackageDownload>(size);
     if (!transfer->file->open())
     {
         setTransferStatus(QStringLiteral("无法创建插件包临时文件"));
@@ -729,9 +704,7 @@ void PluginMarketPage::download()
             if (generation != downloadGeneration_) return;
             downloadDeadline_->stop();
             downloadActive_ = false;
-            const bool complete = !result.stalled && result.status == 200 && !transfer->failed &&
-                transfer->received == transfer->expectedSize &&
-                transfer->hash.result().toHex() == sha.toLatin1() && transfer->file->flush();
+            const bool complete = !result.stalled && result.status == 200 && transfer->verify(sha.toLatin1());
             if (!complete)
             {
                 QString reason;

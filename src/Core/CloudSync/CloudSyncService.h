@@ -18,6 +18,8 @@
 class QTimer;
 class CloudScreen;
 class UpdateService;
+class CurlTransfer;
+class PluginManager;
 
 // Device side of the CTX centralized control protocol.
 //
@@ -34,11 +36,14 @@ public:
     // Used to report blocked/local_edit only when the cloud profile is the
     // profile currently being edited.
     void setProfileEditorDirty(std::function<bool()> dirty) { profileEditorDirty_ = std::move(dirty); }
+    void setReminderEditorDirty(std::function<bool()> dirty) { reminderEditorDirty_ = std::move(dirty); }
     void setWindowRulesReload(std::function<bool(QString*)> reload) { windowRulesReload_ = std::move(reload); }
     void setPluginTelemetry(std::function<QJsonArray()> read) { pluginTelemetry_ = std::move(read); }
     void setManagedRestart(std::function<QString(const QString&)> restart) { managedRestart_ = std::move(restart); }
     void setPowerOperationGuard(std::function<QString()> guard) { powerOperationGuard_ = std::move(guard); }
     void setUpdateService(UpdateService* updater, std::function<QString()> guard);
+    void setPluginManager(PluginManager* plugins);
+    bool setPluginInstallAllowed(bool allowed, QString* error = nullptr);
     bool recordUpdateHandoff(const QString& installerPath, QString* error);
 
     // Loads the private state, takes the single-instance lock and schedules the
@@ -96,6 +101,9 @@ private:
     bool saveUpdateJournal(const QJsonObject& journal, QString* error = nullptr);
     bool finishUpdate(const QString& status, const QString& reason = {}, int targetBuild = 0);
     bool flushUpdateReceipt(quint64 token);
+    bool pluginInstallAllowed(const QString& grant) const;
+    void executePluginInstall(quint64 token, const QString& id, const QJsonObject& task);
+    bool recoverPluginInstall(quint64 token);
     void processNextChannel(quint64 token, int index,
                             const std::array<Cloud::Target, 2>& targets, Step done);
     void processChannel(quint64 token, const Cloud::Target& target, Step done);
@@ -132,13 +140,17 @@ private:
     PairCompletion pairingCompletion_;
     quint64 settingsRevision_ = 0;
     std::function<bool()> profileEditorDirty_;
+    std::function<bool()> reminderEditorDirty_;
     std::function<bool(QString*)> windowRulesReload_;
     std::function<QJsonArray()> pluginTelemetry_;
     std::function<QString(const QString&)> managedRestart_;
     std::function<QString()> powerOperationGuard_;
     QPointer<UpdateService> updater_;
+    QPointer<PluginManager> plugins_;
+    std::unique_ptr<CurlTransfer> pluginDownload_;
     std::function<QString()> updateGuard_;
     const QString updateInstanceId_;
+    quint64 pluginInstallEpoch_ = 0;
     bool started_ = false;
     bool inFlight_ = false;
     bool pairing_ = false;
@@ -148,6 +160,7 @@ private:
     bool qtPowerEnabled_ = false;
     bool qtScreenSnapshotsEnabled_ = false;
     bool qtUpdateEnabled_ = false;
+    bool qtPluginInstallEnabled_ = false;
     bool bootProbeStarted_ = false;
     QString powerBootId_;
     quint64 cycleToken_ = 0;

@@ -17,6 +17,7 @@ class PluginSettingsTab final : public ElaScrollPage
 
   private:
     void refresh();
+    void showList();
     void showDetails(const QString &id);
     void toggle(const QString &id, bool enabled);
     void exportPackage(const QString &id);
