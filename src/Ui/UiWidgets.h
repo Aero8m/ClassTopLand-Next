@@ -84,6 +84,7 @@ public:
     void field(const QString& label, QWidget* editor);
     ElaLineEdit* line(const QString& label, const QString& value = {});
     void message(const QString& message);
+    void widget(QWidget* content);
     void onMiddleButtonClicked() override;
     std::function<QString()> submit;
     bool confirmed = false;

@@ -20,6 +20,7 @@ class PluginSettingsTab final : public ElaScrollPage
     void showDetails(const QString &id);
     void toggle(const QString &id, bool enabled);
     void exportPackage(const QString &id);
+    void uninstallPlugin(const QString &key);
     PluginManager *manager_;
     PluginUiHost *ui_;
     ElaLineEdit *search_;

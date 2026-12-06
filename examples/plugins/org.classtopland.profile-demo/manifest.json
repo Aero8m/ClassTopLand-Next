@@ -3,6 +3,7 @@
   "apiVersion": 2,
   "id": "org.classtopland.profile-demo",
   "name": "插件示例：档案与设置",
+  "icon": "BookOpen",
   "version": "2.1.0",
   "entry": "main.mjs",
   "description": "演示向当前档案添加科目，以及按版本提交课程条设置。",

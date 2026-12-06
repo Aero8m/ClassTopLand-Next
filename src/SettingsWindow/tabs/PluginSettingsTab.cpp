@@ -5,8 +5,10 @@
 #include "../../Core/ConfigManager/ConfigManager.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
 #include "../../Ui/Plugins/PluginHistoryDialog.h"
+#include "../../Ui/Plugins/PluginIconCard.h"
 #include "../../Ui/UiWidgets.h"
 #include "../../Utils/UiAccess/UiAccess.h"
+#include <ElaCheckBox.h>
 #include <ElaLineEdit.h>
 #include <ElaPushButton.h>
 #include <ElaToggleSwitch.h>
@@ -102,7 +104,17 @@ PluginSettingsTab::PluginSettingsTab(PluginManager *manager, PluginUiHost *ui, Q
                                        refreshPending_ = false;
                                        refresh();
                                        if (details_ && stack_->currentWidget() == details_)
-                                           showDetails(detailKey_);
+                                       {
+                                           if (manager_->record(detailKey_))
+                                               showDetails(detailKey_);
+                                           else
+                                           {
+                                               details_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+                                               list_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+                                               stack_->setCurrentWidget(list_);
+                                               detailKey_.clear();
+                                           }
+                                       }
                                    });
             });
     refresh();
@@ -126,6 +138,15 @@ void PluginSettingsTab::refresh()
         ++count;
         auto *body = AppUi::card(rows_);
         auto *card = body->parentWidget();
+        auto *cardRow = new QHBoxLayout;
+        cardRow->setContentsMargins(0, 0, 0, 0);
+        cardRow->setSpacing(14);
+        auto *icon = new PluginIconCard(44, 28, card);
+        icon->setPluginIcon(record->manifest);
+        cardRow->addWidget(icon, 0, Qt::AlignTop);
+        auto *content = new QVBoxLayout;
+        content->setContentsMargins(0, 0, 0, 0);
+        content->setSpacing(8);
         auto *row = new QHBoxLayout;
         auto *name = AppUi::text(record->manifest.name, card, 16);
         name->setMinimumWidth(0);
@@ -136,10 +157,10 @@ void PluginSettingsTab::refresh()
         const auto preference =
             ConfigManager::instance().config().pluginConfig.plugins.value(record->manifest.id);
         toggle->setIsToggled(preference.enabled);
-        toggle->setEnabled(record->manifest.valid() && record->state != QStringLiteral("启动中") &&
-                           record->state != QStringLiteral("停止中"));
+        toggle->setEnabled(record->manifest.valid() && !manager_->publishing() && !manager_->uninstalling() &&
+                           record->state != QStringLiteral("启动中") && record->state != QStringLiteral("停止中"));
         row->addWidget(toggle);
-        body->addLayout(row);
+        content->addLayout(row);
         auto *actions = new QHBoxLayout;
         actions->addStretch();
         auto *settings = AppUi::button(QStringLiteral("设置"), card);
@@ -150,19 +171,26 @@ void PluginSettingsTab::refresh()
         auto *details = AppUi::button(QStringLiteral("详情"), card);
         details->setProperty("pluginKey", record->key);
         actions->addWidget(details);
+        auto *uninstall = AppUi::button(QStringLiteral("卸载"), card);
+        uninstall->setEnabled(!manager_->publishing() && !manager_->uninstalling() &&
+                              record->state != QStringLiteral("启动中") && record->state != QStringLiteral("停止中"));
+        actions->addWidget(uninstall);
         auto *summary = AppUi::text(
             record->state + (record->updatePending ? QStringLiteral(" · 待热重载") : QString()) +
                 QStringLiteral(" · ") + record->manifest.description.left(100),
             card, 12);
         summary->setWordWrap(true);
         summary->setMinimumWidth(0);
-        body->addWidget(summary);
-        body->addLayout(actions);
+        content->addWidget(summary);
+        content->addLayout(actions);
+        cardRow->addLayout(content, 1);
+        body->addLayout(cardRow);
         connect(toggle, &ElaToggleSwitch::toggled, this,
                 [this, key = record->key](bool enabled) { this->toggle(key, enabled); });
         connect(settings, &ElaPushButton::clicked, this,
                 [this, id = record->manifest.id] { ui_->openSettings(id, window()); });
         connect(details, &ElaPushButton::clicked, this, [this, key = record->key] { showDetails(key); });
+        connect(uninstall, &ElaPushButton::clicked, this, [this, key = record->key] { uninstallPlugin(key); });
     }
     if (!count)
     {
@@ -185,12 +213,28 @@ void PluginSettingsTab::toggle(const QString &id, bool enabled)
         return;
     if (enabled)
     {
-        QString permissions = Plugins::permissionDescription(record->manifest.permissions);
+        auto *dialog = new AppUi::FormDialog(window(), QStringLiteral("启用插件并授权"), QStringLiteral("启用并授权"));
+        auto *header = new QWidget(dialog);
+        auto *headerLayout = new QHBoxLayout(header);
+        headerLayout->setContentsMargins(0, 0, 0, 0);
+        headerLayout->setSpacing(14);
+        auto *iconCard = new PluginIconCard(44, 28, header);
+        iconCard->setPluginIcon(record->manifest);
+        headerLayout->addWidget(iconCard, 0, Qt::AlignTop);
+        auto *pluginTitle = AppUi::text(
+            QStringLiteral("%1\nID：%2").arg(record->manifest.name, record->manifest.id), header);
+        pluginTitle->setMinimumWidth(0);
+        pluginTitle->setIsWrapAnywhere(true);
+        headerLayout->addWidget(pluginTitle, 1);
+        dialog->widget(header);
+
+        dialog->message(QStringLiteral("申请权限\n%1")
+                            .arg(Plugins::permissionDescription(record->manifest.permissions)));
+        QString securityNote = QStringLiteral("仅启用可信来源的插件；工作线程不提供进程级沙箱。");
         if (UiAccess::enabled())
-            permissions += QStringLiteral("\n当前 UIAccess 模式保留管理员权限，插件共享宿主进程权限。");
-        permissions += QStringLiteral("\n仅启用可信来源的插件；工作线程不提供进程级沙箱。");
-        if (!AppUi::confirm(this, QStringLiteral("启用插件并授权"),
-                            record->manifest.name + QLatin1Char('\n') + permissions))
+            securityNote.prepend(QStringLiteral("当前 UIAccess 模式保留管理员权限，插件共享宿主进程权限。\n"));
+        dialog->message(securityNote);
+        if (!AppUi::run(dialog))
         {
             refresh();
             return;
@@ -232,6 +276,68 @@ void PluginSettingsTab::exportPackage(const QString &id)
     ElaMessageBar::success(ElaMessageBarType::TopRight, QStringLiteral("插件已打包"), path, 5000, window());
 }
 
+void PluginSettingsTab::uninstallPlugin(const QString &key)
+{
+    const auto record = manager_->record(key);
+    if (!record) return;
+    if (!manager_->canPublish() || record->state == QStringLiteral("启动中") ||
+        record->state == QStringLiteral("停止中")) {
+        AppUi::error(window(), QStringLiteral("当前无法卸载插件，请稍后重试"));
+        return;
+    }
+    const auto id = record->manifest.id;
+    const auto name = record->manifest.name.isEmpty() ? key : record->manifest.name;
+    const bool isDuplicate = !id.isEmpty() && key.startsWith(id + QLatin1Char('@'));
+    const QString configId = isDuplicate ? QString()
+        : (Plugins::validId(key) ? key : (Plugins::validId(id) ? id : QString()));
+
+    auto *dialog = new AppUi::FormDialog(window(), QStringLiteral("卸载插件"), QStringLiteral("确认卸载"));
+    QStringList lines{name};
+    if (!id.isEmpty()) lines << QStringLiteral("ID：%1").arg(id);
+    if (!record->manifest.version.isEmpty()) lines << QStringLiteral("版本：%1").arg(record->manifest.version);
+    if (!record->source.isEmpty()) lines << QStringLiteral("目录：%1").arg(record->source);
+    if (isDuplicate) lines << QStringLiteral("仅移除此重复目录，不影响同 ID 的主插件。");
+    dialog->message(lines.join(QLatin1Char('\n')));
+
+    if (!configId.isEmpty()) {
+        int componentCount = 0;
+        for (const auto &component : ConfigManager::instance().config().courseBarConfig.components) {
+            if (component.type == CourseBarComponentType::Plugin &&
+                component.typeId.startsWith(configId + QLatin1Char('/')))
+                ++componentCount;
+        }
+        if (componentCount > 0)
+            dialog->message(QStringLiteral("已配置的 %1 个课程条组件实例将一并从课程条移除。").arg(componentCount));
+    }
+
+    ElaCheckBox *removeData = nullptr;
+    if (!configId.isEmpty()) {
+        removeData = new ElaCheckBox(QStringLiteral("同时删除插件私有数据（plugin-data）与版本历史"), dialog);
+        removeData->setChecked(false);
+        dialog->field(QStringLiteral("数据清理"), removeData);
+        dialog->message(QStringLiteral("默认保留 plugin-data 中的私有数据。若插件正在运行且存在未保存草稿，将先提示处理。"));
+    } else {
+        dialog->message(QStringLiteral("此操作将永久移除该插件目录，不可恢复。"));
+    }
+    if (!AppUi::run(dialog)) return;
+
+    const bool deleteData = removeData && removeData->isChecked();
+    QString error;
+    const QPointer<PluginSettingsTab> tab(this);
+    if (!manager_->uninstall(key, deleteData, [tab, name](const QString &failure) {
+            if (!tab) return;
+            if (failure == QStringLiteral("已取消卸载")) return;
+            if (!failure.isEmpty()) {
+                AppUi::error(tab->window(), failure);
+                return;
+            }
+            ElaMessageBar::success(ElaMessageBarType::TopRight, QStringLiteral("插件已卸载"), name, 4000,
+                                   tab->window());
+        }, &error)) {
+        AppUi::error(window(), error);
+    }
+}
+
 void PluginSettingsTab::showDetails(const QString &id)
 {
     auto record = manager_->record(id);
@@ -269,6 +375,12 @@ void PluginSettingsTab::showDetails(const QString &id)
                 });
             });
     auto *informationBody = AppUi::card(layout, QStringLiteral("插件信息"));
+    auto *infoRow = new QHBoxLayout;
+    infoRow->setContentsMargins(0, 0, 0, 0);
+    infoRow->setSpacing(16);
+    auto *icon = new PluginIconCard(56, 36, informationBody->parentWidget());
+    icon->setPluginIcon(record->manifest);
+    infoRow->addWidget(icon, 0, Qt::AlignTop);
     auto *information =
         AppUi::text(QStringLiteral("%1\nID：%2\n版本：%3\n状态：%4\n来源：%5\n%6")
                         .arg(record->manifest.name, record->manifest.id, record->manifest.version,
@@ -277,9 +389,11 @@ void PluginSettingsTab::showDetails(const QString &id)
                     informationBody->parentWidget());
     information->setTextFormat(Qt::PlainText);
     information->setWordWrap(true);
+    information->setMinimumWidth(0);
     information->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     information->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    informationBody->addWidget(information);
+    infoRow->addWidget(information, 1);
+    informationBody->addLayout(infoRow);
     auto *actionsBody = AppUi::card(layout, QStringLiteral("插件操作"));
     auto *settings = AppUi::button(QStringLiteral("打开插件设置"), actionsBody->parentWidget());
     settings->setEnabled(record->state == QStringLiteral("运行中") && hasSettings(record));
@@ -331,6 +445,11 @@ void PluginSettingsTab::showDetails(const QString &id)
                     showDetails(id);
                 });
     }
+    auto *uninstallButton = AppUi::button(QStringLiteral("卸载插件"), actionsBody->parentWidget());
+    uninstallButton->setEnabled(!manager_->publishing() && !manager_->uninstalling() &&
+                               record->state != QStringLiteral("启动中") && record->state != QStringLiteral("停止中"));
+    actionsBody->addWidget(uninstallButton, 0, Qt::AlignLeft);
+    connect(uninstallButton, &ElaPushButton::clicked, this, [this, id] { uninstallPlugin(id); });
     if (!record->pages.isEmpty())
     {
         auto *pagesBody = AppUi::card(layout, QStringLiteral("插件页面"));
@@ -347,14 +466,17 @@ void PluginSettingsTab::showDetails(const QString &id)
     const auto preference =
         ConfigManager::instance().config().pluginConfig.plugins.value(record->manifest.id);
     auto *permissionsBody = AppUi::card(layout, QStringLiteral("权限信息"));
+    const auto declaredText = Plugins::permissionDescription(record->manifest.permissions);
+    const auto grantedText = preference.grantedPermissions.isEmpty() && !preference.enabled
+        ? QStringLiteral("尚未授予")
+        : Plugins::permissionDescription(preference.grantedPermissions);
     auto *permissions =
-        AppUi::text(QStringLiteral("声明权限\n%1\n已授予权限\n%2")
-                        .arg(QString::fromUtf8(QJsonDocument(record->manifest.permissions).toJson()),
-                             QString::fromUtf8(QJsonDocument(preference.grantedPermissions).toJson())),
-                    permissionsBody->parentWidget(), 12);
+        AppUi::text(QStringLiteral("声明权限\n%1\n\n已授予权限\n%2").arg(declaredText, grantedText),
+                    permissionsBody->parentWidget(), 13);
     permissions->setTextFormat(Qt::PlainText);
     permissions->setWordWrap(true);
     permissions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    permissions->setTextInteractionFlags(Qt::TextSelectableByMouse);
     permissionsBody->addWidget(permissions);
     auto *logsBody = AppUi::card(layout, QStringLiteral("运行日志"));
     auto *logs = new ElaPlainTextEdit(logsBody->parentWidget());
@@ -369,7 +491,7 @@ void PluginSettingsTab::showDetails(const QString &id)
     auto *uninstall = AppUi::text(
         QStringLiteral(
             "安装与更新：打开 .ctxpkg 并确认安装，或手动复制插件目录后扫描和授权。卸载"
-            "：停用后移出插件目录；plugin-data 中的数据默认保留，删除数据需另行确认。"),
+            "：点击「卸载」停用并移除插件；plugin-data 中的私有数据默认保留，勾选确认后才会删除。"),
         helpBody->parentWidget(), 12);
     uninstall->setWordWrap(true);
     uninstall->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);

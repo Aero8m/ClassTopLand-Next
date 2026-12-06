@@ -133,12 +133,12 @@ add_executable(ClassTopLand-Next
         src/Ui/Plugins/PluginWidgetRegistry.h
         src/Ui/Plugins/PluginNativeView.cpp
         src/Ui/Plugins/PluginNativeView.h
-        src/Ui/Plugins/PluginCenterWindow.cpp
-        src/Ui/Plugins/PluginCenterWindow.h
-        src/Ui/Plugins/PluginMarketPage.cpp
-        src/Ui/Plugins/PluginMarketPage.h
-        src/Ui/Plugins/PluginMainPage.cpp
-        src/Ui/Plugins/PluginMainPage.h
+        src/PluginCenterWindow/PluginCenterWindow.cpp
+        src/PluginCenterWindow/PluginCenterWindow.h
+        src/PluginCenterWindow/pages/PluginMarketPage.cpp
+        src/PluginCenterWindow/pages/PluginMarketPage.h
+        src/PluginCenterWindow/pages/PluginMainPage.cpp
+        src/PluginCenterWindow/pages/PluginMainPage.h
         src/Core/Plugins/PluginPreview.cpp
         src/Core/Plugins/PluginPreview.h
         src/Core/Plugins/PluginManifest.cpp
@@ -151,6 +151,8 @@ add_executable(ClassTopLand-Next
         src/Ui/Plugins/PluginUiHost.h
         src/Ui/Plugins/PluginHistoryDialog.cpp
         src/Ui/Plugins/PluginHistoryDialog.h
+        src/Ui/Plugins/PluginIconCard.cpp
+        src/Ui/Plugins/PluginIconCard.h
         src/Core/Model/PluginConfig.h
         src/CourseBar/CourseBarComponentRegistry.h
         src/CourseBar/CourseBarComponentRegistry.cpp

@@ -41,10 +41,17 @@
     "icon": {
       "type": "string",
       "minLength": 1,
+      "maxLength": 256,
+      "default": "PuzzlePiece",
+      "description": "Plugin management page icon: a package-relative image path (PNG/JPG/ICO/BMP/WebP) or an ElaIconType::IconName key, e.g. Clock or assets/icon.png. Defaults to PuzzlePiece when omitted or None. If sidebarIcon is omitted and icon is an ElaIconType key, sidebarIcon inherits it."
+    },
+    "sidebarIcon": {
+      "type": "string",
+      "minLength": 1,
       "maxLength": 128,
       "pattern": "^[A-Za-z][A-Za-z0-9]*$",
       "default": "PuzzlePiece",
-      "description": "Plugin sidebar icon: an exact ElaIconType::IconName key, e.g. Clock or ArrowsRotate. The host validates the name against its bundled Ela version. None hides the icon."
+      "description": "Plugin sidebar icon: an exact ElaIconType::IconName key, e.g. Clock or ArrowsRotate. The host validates the name against its bundled Ela version. None hides the sidebar icon. Inherits icon when omitted and icon is an ElaIconType key."
     },
     "permissions": {
       "type": "object",

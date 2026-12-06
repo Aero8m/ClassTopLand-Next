@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 
+class CurlTransfer;
 class ElaComboBox;
 class ElaInteractiveCard;
 class ElaLineEdit;
@@ -18,6 +19,7 @@ class ElaText;
 class QGridLayout;
 class QJsonObject;
 class QTemporaryFile;
+class QTimer;
 
 class PluginMarketPage final : public ElaScrollPage
 {
@@ -27,6 +29,7 @@ class PluginMarketPage final : public ElaScrollPage
                                           InstallCompletion)>;
 
     explicit PluginMarketPage(Install install, QWidget *parent = nullptr);
+    ~PluginMarketPage() override;
     void openMarket(const QString &origin);
     void cancelRequests();
 
@@ -36,7 +39,7 @@ class PluginMarketPage final : public ElaScrollPage
   private:
     void searchCatalog();
     void loadCatalog();
-    void addCatalogCard(const QString &id, const QString &name);
+    void addCatalogCard(const QString &id, const QString &name, const QString &subtitle);
     void arrangeCards();
     void selectCard(ElaInteractiveCard *card, const QString &id);
     void loadDetail();
@@ -47,8 +50,8 @@ class PluginMarketPage final : public ElaScrollPage
     Install install_;
     CloudApi catalogApi_;
     CloudApi detailApi_;
-    QNetworkAccessManager *network_;
-    QNetworkReply *downloadReply_ = nullptr;
+    std::unique_ptr<CurlTransfer> downloadTransfer_;
+    QTimer *downloadDeadline_ = nullptr;
     ElaScrollArea *scroll_ = nullptr;
     QWidget *transferPanel_;
     ElaLineEdit *search_;
@@ -73,7 +76,9 @@ class PluginMarketPage final : public ElaScrollPage
     QString pluginId_;
     int page_ = 0;
     int columns_ = 0;
+    quint64 downloadGeneration_ = 0;
     bool catalogLoading_ = false;
+    bool downloadActive_ = false;
     bool marketOpen_ = false;
     bool installPending_ = false;
 };

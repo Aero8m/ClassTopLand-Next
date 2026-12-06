@@ -1,8 +1,9 @@
 #include "PluginMarketPage.h"
 #include "../../Core/CloudSync/CloudEndpoint.h"
 #include "../../Core/Plugins/PluginManifest.h"
-#include "../SettingsLayout.h"
-#include "../UiWidgets.h"
+#include "../../Core/Update/CurlTransfer.h"
+#include "../../Ui/SettingsLayout.h"
+#include "../../Ui/UiWidgets.h"
 #include <ElaComboBox.h>
 #include <ElaIcon.h>
 #include <ElaInteractiveCard.h>
@@ -21,9 +22,6 @@
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QPainter>
 #include <QPointer>
 #include <QRegularExpression>
@@ -45,8 +43,8 @@ constexpr int pageMargin = 24;
 class MarketCard final : public ElaInteractiveCard
 {
   public:
-    MarketCard(const QString &name, const QString &id, QWidget *parent)
-        : ElaInteractiveCard(parent), name_(name.isEmpty() ? id : name), id_(id)
+    MarketCard(const QString &name, const QString &id, const QString &subtitle, QWidget *parent)
+        : ElaInteractiveCard(parent), name_(name.isEmpty() ? id : name), subtitle_(subtitle)
     {
         setMinimumWidth(cardWidth);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -57,8 +55,9 @@ class MarketCard final : public ElaInteractiveCard
         setCheckable(true);
         setCursor(Qt::PointingHandCursor);
         setAccessibleName(name_);
-        setAccessibleDescription(id_);
-        setToolTip(QStringLiteral("<qt>%1<br>%2</qt>").arg(name_.toHtmlEscaped(), id_.toHtmlEscaped()));
+        setAccessibleDescription(subtitle_);
+        setToolTip(QStringLiteral("<qt>%1<br>%2<br>%3</qt>")
+            .arg(name_.toHtmlEscaped(), subtitle_.toHtmlEscaped(), id.toHtmlEscaped()));
         const auto updateIcon = [this] {
             const auto color = ElaThemeColor(eTheme->getThemeMode(), PrimaryNormal);
             setCardPixmap(ElaIcon::getInstance()->getElaIcon(ElaIconType::PuzzlePiece, 26, color)
@@ -107,11 +106,11 @@ class MarketCard final : public ElaInteractiveCard
         setTitle(QFontMetrics(textFont).elidedText(name_.simplified(), Qt::ElideRight, textWidth));
         textFont.setWeight(QFont::Normal);
         textFont.setPixelSize(getSubTitlePixelSize());
-        setSubTitle(QFontMetrics(textFont).elidedText(id_, Qt::ElideMiddle, textWidth));
+        setSubTitle(QFontMetrics(textFont).elidedText(subtitle_, Qt::ElideRight, textWidth));
     }
 
     QString name_;
-    QString id_;
+    QString subtitle_;
 };
 
 QString errorMessage(const CloudApi::Reply &reply)
@@ -134,10 +133,9 @@ struct Download
     qint64 received = 0;
     bool failed = false;
 
-    bool read(QNetworkReply *reply)
+    bool write(QByteArrayView bytes)
     {
-        const auto bytes = reply->readAll();
-        if (bytes.size() > expectedSize - received || file->write(bytes) != bytes.size())
+        if (bytes.size() > expectedSize - received || file->write(bytes.data(), bytes.size()) != bytes.size())
         {
             failed = true;
             return false;
@@ -150,8 +148,17 @@ struct Download
 }
 
 PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
-    : ElaScrollPage(parent), install_(std::move(install)), network_(new QNetworkAccessManager(this))
+    : ElaScrollPage(parent), install_(std::move(install)), downloadDeadline_(new QTimer(this))
 {
+    downloadDeadline_->setSingleShot(true);
+    connect(downloadDeadline_, &QTimer::timeout, this, [this] {
+        if (!downloadActive_) return;
+        ++downloadGeneration_;
+        downloadActive_ = false;
+        if (downloadTransfer_) downloadTransfer_->cancel();
+        setTransferStatus(QStringLiteral("插件包下载超时，请稍后重试"));
+        updateDownloadButton();
+    });
     const auto title = QStringLiteral("插件市场");
     auto *header = new QWidget(this);
     auto *headerLayout = AppUi::pageContent(header, title, 28);
@@ -174,7 +181,7 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
     progress_ = new ElaProgressBar(transferPanel_);
     progress_->setAccessibleName(QStringLiteral("插件包下载进度"));
     progress_->setRange(0, 100);
-    progress_->setTextVisible(false);
+    progress_->setTextVisible(true);
     transfer->addWidget(progress_);
     setTransferStatus({});
     setTopCustomWidget(header);
@@ -231,6 +238,8 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
     scroll_->viewport()->installEventFilter(this);
 }
 
+PluginMarketPage::~PluginMarketPage() = default;
+
 void PluginMarketPage::openMarket(const QString &origin)
 {
     cancelRequests();
@@ -245,13 +254,12 @@ void PluginMarketPage::cancelRequests()
     catalogApi_.abortAll();
     catalogLoading_ = false;
     detailApi_.abortAll();
-    if (downloadReply_)
+    if (downloadActive_)
     {
-        auto *reply = downloadReply_;
-        downloadReply_ = nullptr;
-        reply->disconnect(this);
-        reply->abort();
-        reply->deleteLater();
+        ++downloadGeneration_;
+        downloadActive_ = false;
+        downloadDeadline_->stop();
+        if (downloadTransfer_) downloadTransfer_->cancel();
     }
     if (!installPending_) setTransferStatus({});
     updateDownloadButton();
@@ -330,7 +338,11 @@ void PluginMarketPage::loadCatalog()
             const auto item = value.toObject();
             const auto id = item.value(QStringLiteral("plugin_id")).toString();
             if (id.isEmpty() || catalogIds_.contains(id)) continue;
-            addCatalogCard(id, item.value(QStringLiteral("name")).toString());
+            const auto author = item.value(QStringLiteral("author")).toString();
+            const auto release = item.value(QStringLiteral("release_version")).toString();
+            const auto subtitle = author.isEmpty() || release.isEmpty()
+                ? id : QStringLiteral("%1 · %2").arg(author, release);
+            addCatalogCard(id, item.value(QStringLiteral("name")).toString(), subtitle);
         }
         page_ = page;
         const bool hasMore = qint64(page_) * pageSize < data.value(QStringLiteral("total")).toInteger();
@@ -345,9 +357,9 @@ void PluginMarketPage::loadCatalog()
     });
 }
 
-void PluginMarketPage::addCatalogCard(const QString &id, const QString &name)
+void PluginMarketPage::addCatalogCard(const QString &id, const QString &name, const QString &subtitle)
 {
-    auto *card = new MarketCard(name, id, grid_->parentWidget());
+    auto *card = new MarketCard(name, id, subtitle, grid_->parentWidget());
     cards_.append(card);
     catalogIds_.insert(id);
     connect(card, &ElaInteractiveCard::clicked, this, [this, card, id] { selectCard(card, id); });
@@ -446,12 +458,18 @@ void PluginMarketPage::loadDetail()
             const auto name = data.value(QStringLiteral("name")).toString();
             if (!name.isEmpty()) detailTitle_->setText(name);
             const auto permissions = data.value(QStringLiteral("permissions")).toObject();
+            const auto author = data.value(QStringLiteral("author")).toString();
+            const auto release = data.value(QStringLiteral("release_version"))
+                .toString(data.value(QStringLiteral("version")).toString());
+            const auto identity = author.isEmpty() ? pluginId : QStringLiteral("%1 · %2").arg(author, pluginId);
             detailBody_->setText(QStringLiteral("%1\n\n%2\n\n市场版本 %3 的权限\n%4")
-                .arg(pluginId, data.value(QStringLiteral("description")).toString(),
-                     data.value(QStringLiteral("version")).toString(),
-                     Plugins::permissionDescription(permissions)));
+                .arg(identity, data.value(QStringLiteral("description")).toString(),
+                     release, Plugins::permissionDescription(permissions)));
             detailBody_->show();
-            for (const auto &value : data.value(QStringLiteral("versions")).toArray())
+            const auto releases = data.value(QStringLiteral("releases"));
+            const auto entries = releases.isArray() ? releases.toArray()
+                : data.value(QStringLiteral("versions")).toArray();
+            for (const auto &value : entries)
             {
                 const auto version = value.toObject();
                 versions_->addItem(version.value(QStringLiteral("version")).toString(), version);
@@ -474,7 +492,7 @@ void PluginMarketPage::setTransferStatus(const QString &message, bool showProgre
 
 void PluginMarketPage::updateDownloadButton()
 {
-    download_->setEnabled(marketOpen_ && !downloadReply_ && !installPending_ && selected_ &&
+    download_->setEnabled(marketOpen_ && !downloadActive_ && !installPending_ && selected_ &&
                           versions_->currentIndex() >= 0);
 }
 
@@ -483,13 +501,19 @@ void PluginMarketPage::download()
     if (!download_->isEnabled()) return;
     const auto asset = versions_->currentData().toJsonObject();
     const auto version = asset.value(QStringLiteral("version")).toString();
+    const auto packageVersion = asset.value(QStringLiteral("package_version")).toString(version);
+    const auto releaseId = asset.value(QStringLiteral("id")).toString();
+    const bool releaseDownload = asset.contains(QStringLiteral("id"));
     const auto sha = asset.value(QStringLiteral("sha256")).toString();
     const auto size = asset.value(QStringLiteral("size")).toInteger(-1);
     static const QRegularExpression validVersion(QStringLiteral("\\A[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?\\z"));
     static const QRegularExpression validHash(QStringLiteral("\\A[a-f0-9]{64}\\z"));
-    const auto path = catalogPath + QLatin1Char('/') + pluginId_ + QStringLiteral("/versions/")
-        + version + QStringLiteral("/download");
-    if (version.size() > 128 || !validVersion.match(version).hasMatch() || !validHash.match(sha).hasMatch() ||
+    static const QRegularExpression validReleaseId(QStringLiteral("\\A[a-f0-9]{32}\\z"));
+    const auto path = catalogPath + QLatin1Char('/') + pluginId_
+        + (releaseDownload ? QStringLiteral("/releases/") + releaseId : QStringLiteral("/versions/") + version)
+        + QStringLiteral("/download");
+    if (version.isEmpty() || packageVersion.size() > 128 || !validVersion.match(packageVersion).hasMatch() ||
+        (releaseDownload && !validReleaseId.match(releaseId).hasMatch()) || !validHash.match(sha).hasMatch() ||
         size <= 0 || size > maxPackage || asset.value(QStringLiteral("download_path")).toString() !=
             QStringLiteral("/api/v1") + path)
     {
@@ -502,56 +526,94 @@ void PluginMarketPage::download()
         setTransferStatus(QStringLiteral("无法创建插件包临时文件"));
         return;
     }
-    QNetworkRequest request(Cloud::apiUrl(origin_, path));
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setTransferTimeout(15000);
-    request.setRawHeader("Accept", "application/octet-stream");
-    auto *reply = network_->get(request);
-    QTimer::singleShot(60000, reply, [reply] { if (reply->isRunning()) reply->abort(); });
-    reply->setReadBufferSize(64 * 1024);
-    downloadReply_ = reply;
-    updateDownloadButton();
+    if (!downloadTransfer_) downloadTransfer_ = std::make_unique<CurlTransfer>();
     const auto title = selected_->accessibleName().simplified();
     const auto name = title.size() > 96 ? pluginId_ : title;
+    const quint64 generation = ++downloadGeneration_;
+    auto progressPending = std::make_shared<bool>(false);
+    const auto totalKiB = size / 1024.0;
+    downloadActive_ = true;
+    updateDownloadButton();
     progress_->setValue(0);
-    setTransferStatus(QStringLiteral("正在下载 %1 v%2…").arg(name, version), true);
-    connect(reply, &QNetworkReply::readyRead, this, [this, reply, transfer] {
-        if (!transfer->read(reply)) reply->abort();
-        else progress_->setValue(int(transfer->received * 100 / transfer->expectedSize));
-    });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, transfer, sha, version, id = pluginId_, name] {
-        downloadReply_ = nullptr;
-        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const bool complete = reply->error() == QNetworkReply::NoError && status == 200 &&
-            !transfer->failed && transfer->read(reply);
-        reply->deleteLater();
-        if (!complete || transfer->received != transfer->expectedSize ||
-            transfer->hash.result().toHex() != sha.toLatin1() || !transfer->file->flush())
-        {
-            setTransferStatus(status == 404 ? QStringLiteral("该插件版本当前不可下载")
-                                            : QStringLiteral("插件包下载失败或完整性校验未通过"));
-            updateDownloadButton();
-            return;
-        }
-        transfer->file->close();
-        installPending_ = true;
-        setTransferStatus(QStringLiteral("正在处理 %1 v%2 的安装请求…").arg(name, version));
-        const auto error = install_(transfer->file, id, version,
-            [page = QPointer<PluginMarketPage>(this), name, version](const QJsonObject &result, const QString &failure) {
-                if (!page) return;
-                page->installPending_ = false;
-                if (!page->marketOpen_) page->setTransferStatus({});
-                else if (!failure.isEmpty()) page->setTransferStatus(failure);
-                else if (result.value(QStringLiteral("status")).toString() == QStringLiteral("installed"))
-                    page->setTransferStatus(QStringLiteral("已安装 %1 v%2").arg(name, version));
-                else page->setTransferStatus(QStringLiteral("已取消安装 %1 v%2").arg(name, version));
-                page->updateDownloadButton();
-            });
-        if (!error.isEmpty())
-        {
-            installPending_ = false;
-            setTransferStatus(error);
-            updateDownloadButton();
-        }
-    });
+    setTransferStatus(
+        QStringLiteral("正在下载 %1 %2（0% · 0.0 / %3 KiB）…").arg(name, version).arg(totalKiB, 0, 'f', 1),
+        true);
+    downloadDeadline_->start(120000);
+    const bool started = downloadTransfer_->start(
+        Cloud::apiUrl(origin_, path),
+        {},
+        false,
+        20000,
+        [this, transfer, progressPending, generation, name, version, totalKiB](
+            int status, const QByteArray &, QByteArrayView bytes) -> bool {
+            if (status != 200 || !transfer->write(bytes)) return false;
+            if (!*progressPending)
+            {
+                *progressPending = true;
+                QTimer::singleShot(0, this, [this, transfer, progressPending, generation, name, version, totalKiB] {
+                    *progressPending = false;
+                    if (!downloadActive_ || generation != downloadGeneration_) return;
+                    const int percent = int(transfer->received * 100 / transfer->expectedSize);
+                    progress_->setValue(percent);
+                    setTransferStatus(
+                        QStringLiteral("正在下载 %1 %2（%3% · %4 / %5 KiB）…")
+                            .arg(name, version)
+                            .arg(percent)
+                            .arg(transfer->received / 1024.0, 0, 'f', 1)
+                            .arg(totalKiB, 0, 'f', 1),
+                        true);
+                });
+            }
+            return true;
+        },
+        [this, transfer, sha, version, packageVersion, id = pluginId_, name, generation](
+            const CurlTransfer::Result &result) {
+            if (generation != downloadGeneration_) return;
+            downloadDeadline_->stop();
+            downloadActive_ = false;
+            const bool complete = !result.stalled && result.status == 200 && !transfer->failed &&
+                transfer->received == transfer->expectedSize &&
+                transfer->hash.result().toHex() == sha.toLatin1() && transfer->file->flush();
+            if (!complete)
+            {
+                QString reason;
+                if (result.status == 404)
+                    reason = QStringLiteral("该插件版本当前不可下载");
+                else if (result.stalled)
+                    reason = QStringLiteral("插件包下载超时，请稍后重试");
+                else
+                    reason = QStringLiteral("插件包下载失败或完整性校验未通过");
+                setTransferStatus(reason);
+                updateDownloadButton();
+                return;
+            }
+            progress_->setValue(100);
+            transfer->file->close();
+            installPending_ = true;
+            setTransferStatus(QStringLiteral("正在处理 %1 %2 的安装请求…").arg(name, version));
+            const auto error = install_(transfer->file, id, packageVersion,
+                [page = QPointer<PluginMarketPage>(this), name, version](const QJsonObject &result, const QString &failure) {
+                    if (!page) return;
+                    page->installPending_ = false;
+                    if (!page->marketOpen_) page->setTransferStatus({});
+                    else if (!failure.isEmpty()) page->setTransferStatus(failure);
+                    else if (result.value(QStringLiteral("status")).toString() == QStringLiteral("installed"))
+                        page->setTransferStatus(QStringLiteral("已安装 %1 %2").arg(name, version));
+                    else page->setTransferStatus(QStringLiteral("已取消安装 %1 %2").arg(name, version));
+                    page->updateDownloadButton();
+                });
+            if (!error.isEmpty())
+            {
+                installPending_ = false;
+                setTransferStatus(error);
+                updateDownloadButton();
+            }
+        });
+    if (!started)
+    {
+        downloadDeadline_->stop();
+        downloadActive_ = false;
+        setTransferStatus(QStringLiteral("无法启动 libcurl 下载插件包"));
+        updateDownloadButton();
+    }
 }

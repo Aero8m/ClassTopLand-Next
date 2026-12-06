@@ -1,9 +1,9 @@
 #include "PluginMainPage.h"
 #include "../../Core/ConfigManager/ConfigManager.h"
 #include "../../Core/Plugins/PluginManager.h"
-#include "../UiWidgets.h"
-#include "PluginNativeView.h"
-#include "PluginUiHost.h"
+#include "../../Ui/UiWidgets.h"
+#include "../../Ui/Plugins/PluginNativeView.h"
+#include "../../Ui/Plugins/PluginUiHost.h"
 #include <ElaPivot.h>
 #include <QApplication>
 #include <QHelpEvent>

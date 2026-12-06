@@ -1,7 +1,7 @@
 #include "AppComposer.h"
 #include "../Plugins/PluginManager.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
-#include "../../Ui/Plugins/PluginCenterWindow.h"
+#include "../../PluginCenterWindow/PluginCenterWindow.h"
 #include "../../CourseBar/CourseBarComponentRegistry.h"
 #include <QScopeGuard>
 #include "../../TaskbarTrayMenu/TaskbarTrayMenu.h"
@@ -766,7 +766,7 @@ bool AppComposer::prepareToExit(int exitCode)
                 trayIcon_->showMessage(tr("更新暂缓"), message, QSystemTrayIcon::Warning);
         }
     };
-    if ((plugins_ && plugins_->publishing()) || (pluginCenter_ && pluginCenter_->installingPackage())) {
+    if ((plugins_ && (plugins_->publishing() || plugins_->uninstalling())) || (pluginCenter_ && pluginCenter_->installingPackage())) {
         if (updating) {
             deferUpdate(tr("插件正在安装或发布，请在操作完成后重试。"));
             return false;
@@ -890,7 +890,7 @@ QString AppComposer::managedExitBlockReason() const
         return tr("客户端正在处理另一项操作");
     if (pluginCenter_ && pluginCenter_->installingPackage()) return tr("正在安装插件");
     if ((profileEditorWindow_ && profileEditorWindow_->session()->isDirty()) ||
-        (plugins_ && plugins_->publishing()))
+        (plugins_ && (plugins_->publishing() || plugins_->uninstalling())))
         return tr("有未保存的档案编辑或正在发布插件");
     if (pluginUi_) {
         if (pluginUi_->guarding()) return tr("插件正在处理未保存的编辑");

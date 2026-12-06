@@ -1,5 +1,6 @@
 #pragma once
 #include <ElaWindow.h>
+#include <ElaWidgetToolsDef.h>
 #include <QMap>
 #include <QPointer>
 #include <QJsonObject>
@@ -50,6 +51,7 @@ class PluginCenterWindow final : public ElaWindow
     CloudSyncService *cloud_;
     QMap<QString, QWidget *> navigationPages_;
     QMap<QString, PluginMainPage *> plugins_;
+    QMap<QString, ElaIconType::IconName> pageSidebarIcons_;
     QString currentKey_ = QStringLiteral("management");
     bool closing_ = false, approved_ = false;
     bool installingPackage_ = false;

@@ -1,5 +1,5 @@
 #include "PluginPreview.h"
-#include "../../Ui/Plugins/PluginCenterWindow.h"
+#include "../../PluginCenterWindow/PluginCenterWindow.h"
 #include "../../Ui/Plugins/PluginNativeView.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
 #include "../ConfigManager/ConfigManager.h"

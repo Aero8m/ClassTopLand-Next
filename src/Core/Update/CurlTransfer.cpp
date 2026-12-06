@@ -61,7 +61,7 @@ bool CurlTransfer::start(const QUrl& url, const QByteArray& range, bool reconnec
     const auto address = url.toEncoded();
     if (curl_easy_setopt(easy_, CURLOPT_URL, address.constData()) != CURLE_OK
         || curl_easy_setopt(easy_, CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK
-        || curl_easy_setopt(easy_, CURLOPT_RANGE, range.constData()) != CURLE_OK
+        || (!range.isEmpty() && curl_easy_setopt(easy_, CURLOPT_RANGE, range.constData()) != CURLE_OK)
         || curl_easy_setopt(easy_, CURLOPT_USERAGENT, "ClassTopLand-Next-Updater/1") != CURLE_OK
         || curl_easy_setopt(easy_, CURLOPT_HTTP_VERSION, long(CURL_HTTP_VERSION_1_1)) != CURLE_OK
         || curl_easy_setopt(easy_, CURLOPT_ACCEPT_ENCODING, "identity") != CURLE_OK

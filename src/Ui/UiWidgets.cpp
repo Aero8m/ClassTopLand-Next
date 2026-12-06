@@ -560,6 +560,10 @@ void FormDialog::message(const QString& message)
 {
     body_->insertWidget(body_->count() - 1, new DialogText(message, content_->widget()));
 }
+void FormDialog::widget(QWidget* content)
+{
+    if (content) body_->insertWidget(body_->count() - 1, content);
+}
 void FormDialog::onMiddleButtonClicked()
 {
     const QString failure = submit ? submit() : QString();

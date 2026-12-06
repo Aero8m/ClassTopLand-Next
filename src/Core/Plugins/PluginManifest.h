@@ -17,7 +17,9 @@ QString permissionDescription(const QJsonObject &permissions);
 struct Manifest
 {
     QString id, name, version, directory, entry, description, failure;
-    ElaIconType::IconName icon = ElaIconType::PuzzlePiece;
+    ElaIconType::IconName sidebarIcon = ElaIconType::PuzzlePiece;
+    QString iconPath;
+    ElaIconType::IconName iconName = ElaIconType::PuzzlePiece;
     QJsonObject permissions, contributions;
     QByteArray fingerprint;
     QJsonArray uiDiagnostics;

@@ -472,7 +472,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         const auto record = plugins_->record(pluginId);
         if (!record) { sendResult({}, u"[NOT_FOUND] 插件不存在："_s + pluginId); return; }
         const auto detail = enabled
-            ? u"插件：%1（%2）\n权限声明：%3"_s.arg(record->manifest.name, pluginId, json(record->manifest.permissions))
+            ? u"插件：%1（%2）\n申请权限：\n%3"_s.arg(record->manifest.name, pluginId, Plugins::permissionDescription(record->manifest.permissions))
             : u"插件：%1（%2）\n将停用该插件。"_s.arg(record->manifest.name, pluginId);
         ask(enabled ? u"启用插件"_s : u"停用插件"_s, detail, [this, pluginId, enabled](bool allow) {
             if (!allow) { sendResult({}, u"用户拒绝"_s); return; }

@@ -51,6 +51,7 @@ ClassTopLand Next 是桌面课程显示应用，主要面向 Windows。
 - src/Core/WindowInterception/：窗口拦截服务。
 - src/CourseBar/：课程条与内置组件。
 - src/DesktopCountdown/：独立桌面倒计时。
+- src/PluginCenterWindow/：插件中心界面及专用页面。
 - src/ProfileEditWindow/：档案编辑界面、编辑会话及时间线画布。
 - src/ScheduleAdjustments/：调休与换课界面。
 - src/SettingsWindow/：设置界面。

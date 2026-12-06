@@ -12,8 +12,10 @@ export interface ConfigStore {
 }
 /** Optional fields at the manifest v3 root. */
 export interface PluginAppearance {
-    /** Exact ElaIconType::IconName key for the plugin sidebar entry. Default: PuzzlePiece; None hides it. */
+    /** Management page icon: package-relative image path (PNG/JPG/ICO/BMP/WebP) or ElaIconType::IconName key. Default: PuzzlePiece (also used when None). */
     icon?: string;
+    /** Exact ElaIconType::IconName key for the plugin sidebar entry. Default: PuzzlePiece (inherits icon if icon is an ElaIconType key and sidebarIcon is omitted); None hides it. */
+    sidebarIcon?: string;
 }
 /** Manifest v3 page. layoutPreset may be omitted for legacy layout compatibility. */
 export type PageContribution = { id: string; name: string; ui: string } & (

@@ -1,24 +1,27 @@
 #include "PluginCenterWindow.h"
-#include "PluginMarketPage.h"
-#include "../../Core/CloudSync/CloudSyncService.h"
-#include "../../Core/Plugins/PluginManager.h"
-#include "../../Core/Plugins/PluginPackageArchive.h"
-#include "../../Core/Plugins/PluginWorkspace.h"
-#include "../../SettingsWindow/tabs/PluginSettingsTab.h"
-#include "../UiWidgets.h"
-#include "PluginMainPage.h"
-#include "../../Core/ConfigManager/ConfigManager.h"
-#include "PluginUiHost.h"
+#include "pages/PluginMarketPage.h"
+#include "../Core/CloudSync/CloudSyncService.h"
+#include "../Core/Plugins/PluginManager.h"
+#include "../Core/Plugins/PluginPackageArchive.h"
+#include "../Core/Plugins/PluginWorkspace.h"
+#include "../SettingsWindow/tabs/PluginSettingsTab.h"
+#include "../Ui/UiWidgets.h"
+#include "../Ui/Plugins/PluginIconCard.h"
+#include "pages/PluginMainPage.h"
+#include "../Core/ConfigManager/ConfigManager.h"
+#include "../Ui/Plugins/PluginUiHost.h"
 #include <ElaNavigationBar.h>
 #include <ElaMessageBar.h>
+#include <ElaText.h>
 #include <QCloseEvent>
 #include <QDragEnterEvent>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QMimeData>
 #include <QSignalBlocker>
 #include <QTemporaryFile>
 #include <QTimer>
-#include "../../Utils/UiAccess/UiAccess.h"
+#include "../Utils/UiAccess/UiAccess.h"
 
 namespace {
 QString droppedPackage(const QMimeData *mime)
@@ -136,15 +139,27 @@ void PluginCenterWindow::installPackage(const QString &path, const InstallGuard 
     const auto finish = [self, completion = std::move(completion), fromMarket = expected.has_value()]
         (const QJsonObject &result, const QString &error) {
         if (self) self->installingPackage_ = false;
-        if (completion) {
-            completion(result, error);
-            if (!fromMarket || !self || self->currentKey_ == QStringLiteral("market")) return;
-        }
+        if (completion) completion(result, error);
         if (!self) return;
-        if (!error.isEmpty()) AppUi::error(self, error);
-        else if (result.value(QStringLiteral("status")).toString() == QStringLiteral("installed"))
-            ElaMessageBar::success(ElaMessageBarType::TopRight, QStringLiteral("插件已安装"),
-                                   result.value(QStringLiteral("name")).toString(), 5000, self);
+        if (!error.isEmpty())
+        {
+            AppUi::error(self, error);
+            return;
+        }
+        if (result.value(QStringLiteral("status")).toString() == QStringLiteral("installed"))
+        {
+            if (fromMarket && self->currentKey_ == QStringLiteral("market") &&
+                self->select(QStringLiteral("management")))
+                self->navigation(self->management_->property("ElaPageKey").toString());
+            ElaMessageBar::success(
+                ElaMessageBarType::TopRight,
+                QStringLiteral("插件已安装"),
+                QStringLiteral("%1 %2 已安装，可在插件管理中查看与启用")
+                    .arg(result.value(QStringLiteral("name")).toString(),
+                         result.value(QStringLiteral("version")).toString()),
+                5000,
+                self);
+        }
     };
     QString error;
     if (guard && !(error = guard({})).isEmpty()) { finish({}, error); return; }
@@ -161,9 +176,23 @@ void PluginCenterWindow::installPackage(const QString &path, const InstallGuard 
         navigation(management_->property("ElaPageKey").toString());
     const auto action = reviewed.replacing ? QStringLiteral("替换并授权") : QStringLiteral("安装并启用");
     auto *dialog = new AppUi::FormDialog(this, QStringLiteral("安装插件包"), action);
-    dialog->message(QStringLiteral("%1\nID：%2\n插件包：%3\n%4").arg(manifest.name, manifest.id, path,
-        reviewed.replacing ? QStringLiteral("版本：%1 → %2").arg(reviewed.currentVersion, manifest.version)
-                           : QStringLiteral("版本：%1").arg(manifest.version)));
+    auto *preview = new QWidget(dialog);
+    auto *previewLayout = new QHBoxLayout(preview);
+    previewLayout->setContentsMargins(0, 0, 0, 0);
+    previewLayout->setSpacing(14);
+    auto *iconCard = new PluginIconCard(48, 30, preview);
+    iconCard->setPluginIcon(manifest);
+    previewLayout->addWidget(iconCard, 0, Qt::AlignTop);
+    auto *summary = AppUi::text(
+        QStringLiteral("%1\nID：%2\n插件包：%3\n%4")
+            .arg(manifest.name, manifest.id, path,
+                 reviewed.replacing ? QStringLiteral("版本：%1 → %2").arg(reviewed.currentVersion, manifest.version)
+                                    : QStringLiteral("版本：%1").arg(manifest.version)),
+        preview);
+    summary->setIsWrapAnywhere(true);
+    summary->setMinimumWidth(0);
+    previewLayout->addWidget(summary, 1);
+    dialog->widget(preview);
     if (reviewed.replacing) dialog->message(QStringLiteral("已授予权限\n%1").arg(Plugins::permissionDescription(reviewed.currentPermissions)));
     dialog->message(QStringLiteral("申请权限\n%1\n仅安装可信来源的插件。插件代码与应用在同一进程运行。")
                     .arg(Plugins::permissionDescription(manifest.permissions)));
@@ -211,9 +240,10 @@ PluginMainPage *PluginCenterWindow::ensurePlugin(const QString &plugin)
         return nullptr;
     auto *page = new PluginMainPage(manager_, ui_, plugin, this);
     page->setNavigationEnabled(!ui_->guarding());
-    addPageNode(record->manifest.name, page, record->manifest.icon);
+    addPageNode(record->manifest.name, page, record->manifest.sidebarIcon);
     plugins_.insert(plugin, page);
     navigationPages_.insert(plugin, page);
+    pageSidebarIcons_.insert(plugin, record->manifest.sidebarIcon);
     connect(page, &PluginMainPage::contentChanged, this, &PluginCenterWindow::refresh, Qt::QueuedConnection);
     return page;
 }
@@ -237,12 +267,28 @@ void PluginCenterWindow::refresh()
             }
             plugins_.remove(key);
             navigationPages_.remove(key);
+            pageSidebarIcons_.remove(key);
             removeNavigationNode(page->property("ElaPageKey").toString());
             // ElaWindow removes the route but leaves widget ownership to us.
             page->deleteLater();
         }
         else
-            setNavigationNodeTitle(page->property("ElaPageKey").toString(), manager_->record(key)->manifest.name);
+        {
+            const auto record = manager_->record(key);
+            if (record && pageSidebarIcons_.value(key) != record->manifest.sidebarIcon)
+            {
+                plugins_.remove(key);
+                navigationPages_.remove(key);
+                pageSidebarIcons_.remove(key);
+                removeNavigationNode(page->property("ElaPageKey").toString());
+                page->deleteLater();
+                ensurePlugin(key);
+            }
+            else if (record)
+            {
+                setNavigationNodeTitle(page->property("ElaPageKey").toString(), record->manifest.name);
+            }
+        }
     }
     if (!closing_ && !ui_->guarding() && currentKey_ != QStringLiteral("management"))
     {
@@ -336,7 +382,7 @@ void PluginCenterWindow::closeEvent(QCloseEvent *event)
         return;
     }
     event->ignore();
-    if (closing_ || installingPackage_)
+    if (closing_ || installingPackage_ || manager_->uninstalling())
         return;
     closing_ = true;
     const QPointer<PluginCenterWindow> self(this);

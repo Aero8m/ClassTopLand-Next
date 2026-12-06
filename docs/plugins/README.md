@@ -11,7 +11,7 @@
 
 切换页面保留实例与草稿。关闭插件中心处理全部页面草稿，通过后销毁页面；后台插件继续运行。停用、重载、移除组件和退出均保留保存／放弃／取消守卫。主设置窗口不再拥有插件页面。
 
-插件中心的「插件市场」使用云同步设置中的 CTX 服务地址，未配对也可以浏览。选择版本并下载后，客户端核对包大小和 SHA-256，再打开相同的权限确认窗口。作者通过其 GitHub 仓库的 Release 发布 `.ctxpkg`，并在 CTX 网页投稿。
+插件中心的「插件市场」使用云同步设置中的 CTX 服务地址，未配对也可以浏览。市场显示 GitHub 仓库所有者和 Release 标签。选择版本下载后，客户端核对包大小和 SHA-256，再打开相同的权限确认窗口。维护者把 `.ctxpkg` 附加到 GitHub Release，在 CTX 网页填写仓库即可投稿。更新时可在市场选择已上架的新版本，确认替换。
 
 ## 打包和分发
 
@@ -42,7 +42,8 @@ org.example.tools/
   "apiVersion": 2,
   "id": "org.example.tools",
   "name": "示例工具",
-  "icon": "ScrewdriverWrench",
+  "icon": "Toolbox",
+  "sidebarIcon": "ScrewdriverWrench",
   "version": "2.0.0",
   "entry": "main.mjs",
   "permissions": {},

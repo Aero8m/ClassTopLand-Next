@@ -55,9 +55,12 @@ class PluginManager final : public QObject
     };
     Package stagePackage(const QString &source, QString *error) const;
     using PublishCompletion = std::function<void(const QString &)>;
+    using UninstallCompletion = std::function<void(const QString &)>;
     enum class PublishMode { PreserveEnabled, EnableOnFirstInstall };
     bool publish(const Package &package, PublishMode mode, PublishCompletion completion, QString *error);
+    bool uninstall(const QString &key, bool removeData, UninstallCompletion completion, QString *error);
     bool publishing() const { return bool(publication_); }
+    bool uninstalling() const { return bool(uninstallation_); }
     bool canPublish() const;
     PluginWorkspace *workspace() const { return workspace_; }
     void stopAll();
@@ -83,7 +86,7 @@ class PluginManager final : public QObject
     std::function<bool(const QString &, const QJsonObject &)> guardRequest;
     std::function<QJsonObject(const QString &, const QString &)> pageNavigation;
     void setQuiescing(bool value) { quiescing_ = value; }
-    bool acceptingWork() const { return !quiescing_ && !writesBlocked_ && !stopped_ && !publication_; }
+    bool acceptingWork() const { return !quiescing_ && !writesBlocked_ && !stopped_ && !publication_ && !uninstallation_; }
     PluginActionRegistry *actions() const { return actions_; }
     void viewEvent(const QString &plugin, const QString &name, const QJsonObject &event);
     void dispatchGuard(const QString &instance, const QString &operation, const QString &token);
@@ -119,6 +122,7 @@ class PluginManager final : public QObject
     bool pin(const std::shared_ptr<Record> &record, bool enable, QString *error, bool approve = false);
     void activatePublication();
     void finishPublication(const QString &error);
+    void finishUninstallation();
     Plugins::Manifest installedRevision(const QString &revision) const;
     struct Publication
     {
@@ -130,7 +134,17 @@ class PluginManager final : public QObject
         PublishMode mode = PublishMode::PreserveEnabled;
         bool wasRunning = false, prepared = false;
     };
+    struct Uninstallation
+    {
+        QString key;
+        std::shared_ptr<Record> target;
+        UninstallCompletion completion;
+        bool removeData = false;
+        bool wasRunning = false;
+        bool prepared = false;
+    };
     std::unique_ptr<Publication> publication_;
+    std::unique_ptr<Uninstallation> uninstallation_;
     void fault(const std::shared_ptr<Record> &record, const QString &message);
     bool contributionRequest(const std::shared_ptr<Record> &record, const QString &id, const QString &method, const QJsonObject &args);
     void request(const std::shared_ptr<Record> &record, const QString &id, const QString &method,

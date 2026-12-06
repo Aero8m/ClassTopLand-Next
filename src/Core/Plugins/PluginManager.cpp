@@ -135,7 +135,7 @@ void PluginManager::start()
 }
 void PluginManager::scan()
 {
-    if (stopped_ || publication_)
+    if (stopped_ || publication_ || uninstallation_)
         return;
     if (!QDir().mkpath(pluginsDirectory()) || !Plugins::within(directory_, pluginsDirectory()))
     {
@@ -240,7 +240,7 @@ bool PluginManager::setEnabled(const QString &id, bool enabled, QString *error, 
     };
     if (!record || !record->manifest.valid() || record->key != record->manifest.id)
         return fail(QStringLiteral("插件不可用"));
-    if (writesBlocked_ || quiescing_ || stopped_ || publication_)
+    if (writesBlocked_ || quiescing_ || stopped_ || publication_ || uninstallation_)
         return fail(QStringLiteral("应用正在退出"));
     if (enabled && record->updatePending)
         return fail(QStringLiteral("插件文件已更新，请先审阅并热重载"));
@@ -435,6 +435,8 @@ void PluginManager::finishStop(const std::shared_ptr<Record> &record)
         else if (publication_->previous == record && publication_->prepared)
             QTimer::singleShot(0, this, &PluginManager::activatePublication);
     }
+    if (!stopped_ && uninstallation_ && uninstallation_->target == record && uninstallation_->prepared)
+        QTimer::singleShot(0, this, &PluginManager::finishUninstallation);
 }
 void PluginManager::stopAll()
 {
@@ -453,6 +455,7 @@ void PluginManager::stopAll()
         }
     QMetaObject::invokeMethod(io_, [] {}, Qt::BlockingQueuedConnection);
     publication_.reset();
+    uninstallation_.reset();
 }
 bool PluginManager::requestRecovery(QString *error)
 {

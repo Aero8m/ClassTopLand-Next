@@ -5,6 +5,8 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaEnum>
@@ -12,6 +14,7 @@
 #include <QSet>
 #include <QUrl>
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace Plugins
@@ -22,11 +25,75 @@ QJsonObject error(const QString &code, const QString &message)
 }
 QString permissionDescription(const QJsonObject &permissions)
 {
-    if (permissions.isEmpty()) return QStringLiteral("无额外权限");
-    auto text = QString::fromUtf8(QJsonDocument(permissions).toJson(QJsonDocument::Indented)).trimmed();
-    if (permissions.value(QStringLiteral("restrictedSettings")) == QStringLiteral("write"))
-        text += QStringLiteral("\n受限写入权限允许插件无需再次确认即可修改宿主管理设置，并为其他插件授权或撤权。");
-    return text;
+    QStringList lines;
+    const auto courses = permissions.value(QStringLiteral("courses")).toString();
+    if (courses == QStringLiteral("read"))
+        lines << QStringLiteral("• 读取课程信息（当前课程、课表与上下课状态）");
+    else if (!courses.isEmpty())
+        lines << QStringLiteral("• 课程信息权限：%1").arg(courses);
+
+    const auto profiles = permissions.value(QStringLiteral("profiles")).toString();
+    if (profiles == QStringLiteral("read-current"))
+        lines << QStringLiteral("• 读取当前课程档案（科目、时间线与周课表）");
+    else if (profiles == QStringLiteral("write-current"))
+        lines << QStringLiteral("• 修改并保存当前课程档案（科目、时间线与周课表）");
+    else if (!profiles.isEmpty())
+        lines << QStringLiteral("• 课程档案权限：%1").arg(profiles);
+
+    const auto settings = permissions.value(QStringLiteral("settings")).toString();
+    if (settings == QStringLiteral("read") || settings == QStringLiteral("read-config"))
+        lines << QStringLiteral("• 读取应用普通设置");
+    else if (settings == QStringLiteral("write") || settings == QStringLiteral("write-config"))
+        lines << QStringLiteral("• 修改并保存应用普通设置");
+    else if (!settings.isEmpty())
+        lines << QStringLiteral("• 应用设置权限：%1").arg(settings);
+
+    const auto restricted = permissions.value(QStringLiteral("restrictedSettings")).toString();
+    if (restricted == QStringLiteral("read"))
+        lines << QStringLiteral("• 读取插件管理与受限系统配置");
+    else if (restricted == QStringLiteral("write"))
+        lines << QStringLiteral("• 修改宿主受限管理设置，并可为其他插件授权或撤权（高敏感权限，生效后无需再次确认）");
+    else if (!restricted.isEmpty())
+        lines << QStringLiteral("• 受限设置权限：%1").arg(restricted);
+
+    if (permissions.value(QStringLiteral("notifications")).toBool())
+        lines << QStringLiteral("• 发送桌面系统通知");
+
+    if (permissions.contains(QStringLiteral("network")))
+    {
+        const auto network = permissions.value(QStringLiteral("network"));
+        const auto originsVal = network.toObject().value(QStringLiteral("origins")).toArray();
+        QStringList origins;
+        for (const auto &item : originsVal)
+        {
+            const auto origin = item.toString();
+            if (!origin.isEmpty())
+                origins << origin;
+        }
+        if (!origins.isEmpty())
+        {
+            lines << QStringLiteral("• 访问网络域名：");
+            for (const auto &origin : origins)
+                lines << QStringLiteral("  - %1").arg(origin);
+        }
+    }
+
+    static const QSet<QString> knownKeys{
+        QStringLiteral("courses"), QStringLiteral("profiles"), QStringLiteral("settings"),
+        QStringLiteral("restrictedSettings"), QStringLiteral("notifications"), QStringLiteral("network")};
+    for (auto it = permissions.constBegin(); it != permissions.constEnd(); ++it)
+    {
+        if (knownKeys.contains(it.key()))
+            continue;
+        const auto compact = it.value().isString()
+            ? it.value().toString()
+            : QString::fromUtf8(QJsonDocument(QJsonArray{it.value()}).toJson(QJsonDocument::Compact)).trimmed();
+        lines << QStringLiteral("• 其他权限（%1）：%2").arg(it.key(), compact);
+    }
+
+    if (lines.isEmpty())
+        return QStringLiteral("无额外权限");
+    return lines.join(QLatin1Char('\n'));
 }
 bool validId(const QString &id)
 {
@@ -65,6 +132,96 @@ QString origin(const QUrl &url)
         base.setPort(port);
     return base.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
 }
+namespace
+{
+bool isIdentifierToken(const QString &text)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A[A-Za-z][A-Za-z0-9]{0,127}\\z"));
+    return pattern.match(text).hasMatch();
+}
+
+std::optional<ElaIconType::IconName> parseElaIconName(const QString &text)
+{
+    if (!isIdentifierToken(text))
+        return std::nullopt;
+    bool known = false;
+    const int code = QMetaEnum::fromType<ElaIconType::IconName>().keyToValue(text.toUtf8().constData(), &known);
+    if (!known)
+        return std::nullopt;
+    return static_cast<ElaIconType::IconName>(code);
+}
+
+QString resolvePackageIconImage(const QString &directory, const QString &relativePath, QString *error)
+{
+    if (relativePath.isEmpty() || relativePath.size() > 256 || QDir::isAbsolutePath(relativePath) ||
+        relativePath.startsWith(QLatin1Char('/')) || relativePath.startsWith(QLatin1Char('\\')) ||
+        relativePath.contains(QLatin1Char(':')))
+    {
+        if (error)
+            *error = QStringLiteral("icon 必须使用包内相对图片路径，例如 assets/icon.png");
+        return {};
+    }
+    for (const QChar ch : relativePath)
+    {
+        if (ch.unicode() < 0x20)
+        {
+            if (error)
+                *error = QStringLiteral("icon 图片路径包含无效字符");
+            return {};
+        }
+    }
+    const QString candidate = QDir(directory).filePath(relativePath);
+    const QFileInfo info(candidate);
+    if (info.isSymLink() || info.isJunction() || !within(directory, candidate) || !info.isFile())
+    {
+        if (error)
+            *error = isIdentifierToken(relativePath)
+                         ? QStringLiteral("icon 必须为有效的 ElaIconType 图标名称或包内图片相对路径，例如 Clock 或 assets/icon.png")
+                         : QStringLiteral("icon 图片文件不存在或路径越界");
+        return {};
+    }
+    constexpr qint64 maxIconBytes = 1024 * 1024;
+    if (info.size() <= 0 || info.size() > maxIconBytes)
+    {
+        if (error)
+            *error = QStringLiteral("icon 图片文件为空或超过 1 MiB");
+        return {};
+    }
+    const QString canonical = info.canonicalFilePath();
+    QImageReader reader(canonical);
+    reader.setDecideFormatFromContent(true);
+    reader.setAutoTransform(true);
+    static const QSet<QByteArray> allowedFormats = {
+        QByteArrayLiteral("png"), QByteArrayLiteral("jpg"), QByteArrayLiteral("jpeg"),
+        QByteArrayLiteral("ico"), QByteArrayLiteral("bmp"), QByteArrayLiteral("webp")};
+    const QByteArray format = reader.format().toLower();
+    if (!allowedFormats.contains(format) || !reader.canRead())
+    {
+        if (error)
+            *error = QStringLiteral("icon 仅支持有效的 PNG、JPG、ICO、BMP 或 WebP 图片");
+        return {};
+    }
+    constexpr int maxDimension = 2048;
+    const QSize declaredSize = reader.size();
+    if (declaredSize.isValid() &&
+        (declaredSize.width() <= 0 || declaredSize.height() <= 0 ||
+         declaredSize.width() > maxDimension || declaredSize.height() > maxDimension))
+    {
+        if (error)
+            *error = QStringLiteral("icon 图片尺寸不能超过 2048×2048");
+        return {};
+    }
+    const QImage image = reader.read();
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0 ||
+        image.width() > maxDimension || image.height() > maxDimension)
+    {
+        if (error)
+            *error = QStringLiteral("icon 图片无法解码或尺寸无效");
+        return {};
+    }
+    return canonical;
+}
+} // namespace
 Manifest Manifest::read(const QString &directory)
 {
     Manifest m;
@@ -101,15 +258,35 @@ Manifest Manifest::read(const QString &directory)
     if (value.value(QStringLiteral("manifestVersion")) != QJsonValue(3) ||
         value.value(QStringLiteral("apiVersion")) != QJsonValue(2))
         return bad(QStringLiteral("需要升级：仅支持插件 manifestVersion=3、apiVersion=2；有页面的插件必须声明 contributions.mainPage"));
+    const bool hasSidebarIcon = value.contains(QStringLiteral("sidebarIcon"));
+    if (hasSidebarIcon)
+    {
+        const auto sidebar = value.value(QStringLiteral("sidebarIcon"));
+        const auto parsed = sidebar.isString() ? parseElaIconName(sidebar.toString()) : std::nullopt;
+        if (!parsed)
+            return bad(QStringLiteral("sidebarIcon 必须为有效的 ElaIconType 图标名称，例如 Clock 或 ArrowsRotate"));
+        m.sidebarIcon = *parsed;
+    }
     if (value.contains(QStringLiteral("icon")))
     {
         const auto icon = value.value(QStringLiteral("icon"));
-        static const QRegularExpression iconPattern(QStringLiteral("\\A[A-Za-z][A-Za-z0-9]{0,127}\\z"));
-        bool known = false;
-        const int code = QMetaEnum::fromType<ElaIconType::IconName>().keyToValue(icon.toString().toUtf8().constData(), &known);
-        if (!icon.isString() || !iconPattern.match(icon.toString()).hasMatch() || !known)
-            return bad(QStringLiteral("icon 必须为有效的 ElaIconType 图标名称，例如 Clock 或 ArrowsRotate"));
-        m.icon = static_cast<ElaIconType::IconName>(code);
+        const auto text = icon.toString();
+        if (!icon.isString() || text.trimmed().isEmpty() || text.size() > 256)
+            return bad(QStringLiteral("icon 必须为有效的 ElaIconType 图标名称或包内图片相对路径"));
+        if (const auto parsed = parseElaIconName(text))
+        {
+            m.iconName = (*parsed == ElaIconType::None) ? ElaIconType::PuzzlePiece : *parsed;
+            if (!hasSidebarIcon)
+                m.sidebarIcon = *parsed;
+        }
+        else
+        {
+            QString imageError;
+            const auto resolved = resolvePackageIconImage(m.directory, text, &imageError);
+            if (resolved.isEmpty())
+                return bad(imageError);
+            m.iconPath = resolved;
+        }
     }
     if ((!value.value(QStringLiteral("permissions")).isUndefined() &&
          !value.value(QStringLiteral("permissions")).isObject()) ||
