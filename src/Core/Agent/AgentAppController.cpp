@@ -771,7 +771,7 @@ bool executeUpdates(const QJsonObject &args, const AgentHostBindings &host,
     if (!host.update) return fail(error, u"[UNAVAILABLE] 更新服务不可用"_s);
     auto *update = host.update;
     if (!update->supported())
-        return fail(error, u"[UNSUPPORTED] 应用内更新仅适用于 Autobuild 安装的 Windows x64 版本"_s);
+        return fail(error, u"[UNSUPPORTED] 应用内更新仅适用于 Windows x64 版本"_s);
     if (update->managedUpdate())
         return fail(error, u"[MANAGED] 当前由集控管理更新，不能手动触发更新操作"_s);
 

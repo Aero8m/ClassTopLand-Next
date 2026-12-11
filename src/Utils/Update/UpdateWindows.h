@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <filesystem>
 #include <string>
 
 namespace UpdateWindows {
@@ -36,17 +37,25 @@ private:
     HANDLE value_;
 };
 
-inline std::wstring registeredDirectory()
+inline std::wstring registrationValue(const wchar_t* name)
 {
     constexpr auto key = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{DDB10F20-69A5-4AA0-81B5-901684311554}_is1";
-    wchar_t path[32768];
-    DWORD size = sizeof(path);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"InstallLocation",
-                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, path, &size) != ERROR_SUCCESS)
+    wchar_t value[32768];
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, name,
+                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, value, &size) != ERROR_SUCCESS)
         return {};
-    std::wstring result(path);
-    while (result.size() > 3 && (result.back() == L'\\' || result.back() == L'/')) result.pop_back();
-    return result;
+    return value;
+}
+
+inline std::wstring registeredDirectory()
+{
+    auto path = registrationValue(L"InstallLocation");
+    if (!std::filesystem::path(path).is_absolute()) return {};
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
+    return path;
 }
 
 inline std::wstring quote(const std::wstring& arg)

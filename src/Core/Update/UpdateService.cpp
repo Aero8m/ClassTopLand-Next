@@ -120,7 +120,7 @@ QUrl UpdateService::mirrorPage()
 bool UpdateService::supported() const
 {
 #ifdef Q_OS_WIN
-    return currentBuild() > 0 && UpdatePlatform::installed();
+    return UpdatePlatform::supported();
 #else
     return false;
 #endif
@@ -313,14 +313,27 @@ void UpdateService::readManifest(const QByteArray& contents)
         return;
     }
     build_ = build;
-    if (build <= currentBuild()) {
+    int installedBuild = currentBuild();
+    QString installedCommit = QString::fromLatin1(CTX_BUILD_COMMIT);
+#ifdef Q_OS_WIN
+    // A registered installation is the update target even when another copy is running.
+    if (const auto registeredCommit = UpdatePlatform::otherInstalledCommit()) {
+        installedBuild = 0;
+        installedCommit = *registeredCommit;
+    }
+#endif
+    const auto prefixLength = qMin(commit.size(), installedCommit.size());
+    const bool sameCommit = commitPattern.match(installedCommit).hasMatch()
+        && commit.first(prefixLength) == installedCommit.first(prefixLength);
+    if (installedBuild > 0 ? build <= installedBuild : sameCommit) {
         setState(State::Current, tr("当前已是最新版本。"));
         return;
     }
     filename_ = filename;
     notes_ = notes.toString();
     installer_ = {{}, QByteArray::fromHex(digest.toLatin1()), size};
-    setState(State::Available, tr("发现新版本，构建 %1。").arg(build));
+    setState(State::Available, installedBuild > 0 ? tr("发现新版本，构建 %1。").arg(build)
+                                                   : tr("镜像提供构建 %1。").arg(build));
     if (automaticRequest_ && automaticUpdates_) startDownload(true);
 }
 

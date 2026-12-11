@@ -10,6 +10,7 @@
 
 namespace {
 using namespace UpdateWindows;
+constexpr int FirstAppArgument = 9;
 
 HANDLE inherited(const wchar_t* value)
 {
@@ -69,15 +70,16 @@ bool matches(HANDLE file, unsigned long long size, std::wstring_view expected)
 
 DWORD install(const std::wstring& installer, const std::wstring& directory)
 {
-    const auto parameters = L"/SILENT /SP- /LANG=chinese /NORESTART /RESTARTEXITCODE=3010 "
-                            L"/NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /LOG /DIR=" + quote(directory);
+    std::wstring parameters = L"/SILENT /SP- /LANG=chinese /NORESTART /RESTARTEXITCODE=3010 "
+                              L"/NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /LOG";
+    if (!directory.empty()) parameters += L" /DIR=" + quote(directory);
     SHELLEXECUTEINFOW execute{};
     execute.cbSize = sizeof(execute);
     execute.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     execute.lpVerb = L"runas";
     execute.lpFile = installer.c_str();
     execute.lpParameters = parameters.c_str();
-    execute.lpDirectory = directory.c_str();
+    execute.lpDirectory = directory.empty() ? nullptr : directory.c_str();
     execute.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&execute)) return GetLastError() == ERROR_CANCELLED ? ERROR_CANCELLED : ERROR_INSTALL_FAILURE;
     Handle process(execute.hProcess);
@@ -91,7 +93,7 @@ bool restart(const std::wstring& application, const std::wstring& workingDirecto
              int argc, wchar_t* const* argv)
 {
     std::wstring command = quote(application);
-    for (int index = 8; index < argc; ++index) command += L" " + quote(argv[index]);
+    for (int index = FirstAppArgument; index < argc; ++index) command += L" " + quote(argv[index]);
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -111,18 +113,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     int argc = 0;
     const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
         CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
-    if (!arguments || argc < 8) return 1;
+    if (!arguments || argc < FirstAppArgument) return 1;
     auto* argv = arguments.get();
     Handle parent(inherited(argv[1])), commit(inherited(argv[2])), gate(inherited(argv[3]));
     if (!parent || !commit || !gate) return 1;
     if (WaitForSingleObject(parent.get(), INFINITE) != WAIT_OBJECT_0
         || WaitForSingleObject(commit.get(), 0) != WAIT_OBJECT_0) return 1;
-
-    const auto directory = registeredDirectory();
-    if (directory.empty()) {
-        report(L"无法读取原安装目录。请手动启动或重新安装 ClassTopLand Next。");
-        return 1;
-    }
 
     const auto module = modulePath();
     const auto split = module.find_last_of(L"\\/");
@@ -141,7 +137,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         && !(fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
         && expectedSize > 0 && expectedSize <= 256 * 1024 * 1024 && matches(package.get(), expectedSize, argv[6]);
 
-    const DWORD result = valid ? install(installer, directory) : ERROR_INVALID_DATA;
+    const DWORD result = valid ? install(installer, registeredDirectory()) : ERROR_INVALID_DATA;
     package.reset();
     stageLock.reset();
     DeleteFileW(installer.c_str());
@@ -158,10 +154,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         return int(result);
     }
     gate.reset();
-    const bool exitAfterUpdate = argc > 8 && std::wstring_view(argv[8]) == ExitAfterUpdate;
-    if (!exitAfterUpdate && !restart(directory + L"\\" + AppName, argv[7], argc, argv)) {
-        report(L"无法启动 ClassTopLand Next。安装结果代码：" + std::to_wstring(result) + L"。请尝试手动启动。");
-        return 1;
+    const bool exitAfterUpdate = argc > FirstAppArgument && std::wstring_view(argv[FirstAppArgument]) == ExitAfterUpdate;
+    if (!exitAfterUpdate) {
+        std::wstring application = argv[7];
+        if (result == ERROR_SUCCESS) {
+            const auto directory = registeredDirectory();
+            if (directory.empty()) {
+                report(L"安装已完成，但无法读取新安装目录。请从开始菜单启动 ClassTopLand Next。");
+                return 1;
+            }
+            application = (std::filesystem::path(directory) / AppName).wstring();
+        }
+        if (!restart(application, argv[8], argc, argv)) {
+            report(L"无法启动 ClassTopLand Next。安装结果代码：" + std::to_wstring(result) + L"。请尝试手动启动。");
+            return 1;
+        }
     }
     if (result != ERROR_SUCCESS && result != ERROR_CANCELLED)
         report(L"更新安装未完成。结果代码：" + std::to_wstring(result) + L"。");

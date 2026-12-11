@@ -1,4 +1,6 @@
 #include "PluginRuntime.h"
+#include "PluginWatchdog.h"
+#include <QAbstractEventDispatcher>
 #include <QJSEngine>
 #include <QJSValue>
 #include <QJsonArray>
@@ -6,11 +8,6 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QSet>
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <mutex>
-#include <thread>
 
 class PluginWorker;
 class PluginBridge final : public QObject
@@ -29,7 +26,11 @@ class PluginWorker final : public QObject
 {
     Q_OBJECT
   public:
-    explicit PluginWorker(const Plugins::Manifest &manifest) : manifest_(manifest) {}
+    PluginWorker(const Plugins::Manifest &manifest, PluginWatchdog &watchdog)
+        : manifest_(manifest), watch_(watchdog, this, [this] {
+              if (!failed_ && !stopping_)
+                  fail(QStringLiteral("脚本事件循环超时"));
+          }) {}
     ~PluginWorker() override
     {
         shutdown();
@@ -40,12 +41,7 @@ class PluginWorker final : public QObject
     void cancel(const QString &id);
     void deliver(const QString &id, const QJsonObject &error, const QJsonValue &result, bool retain = false);
     void event(const QString &name, const QJsonValue &value);
-    void interrupt()
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (engine_)
-            engine_->setInterrupted(true);
-    }
+    void interrupt() { watch_.interrupt(); }
   signals:
     void started();
     void failed(const QString &message);
@@ -54,8 +50,10 @@ class PluginWorker final : public QObject
     void eventProcessed();
 
   private:
-    bool call(const QJSValue &fn, const QJSValueList &args = {});
+    bool call(const QJSValue &fn, const QJSValueList &args, bool deactivating = false);
+    void fail(const QString &message);
     Plugins::Manifest manifest_;
+    PluginWatchdog::Registration watch_;
     std::unique_ptr<QJSEngine> engine_;
     QJSValue module_, invoke_, complete_, dispatch_, context_, parseJson_;
     QHash<QString, QTimer *> timers_;
@@ -64,13 +62,6 @@ class PluginWorker final : public QObject
     QElapsedTimer rateClock_;
     int requests_ = 0;
     bool failed_ = false, stopping_ = false;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::thread watchdog_;
-    bool watchStop_ = false, executing_ = false, timedOut_ = false;
-    std::chrono::steady_clock::time_point deadline_;
-    std::chrono::steady_clock::time_point heartbeatDeadline_;
-    QTimer *heartbeat_ = nullptr;
 };
 
 PluginBridge::PluginBridge(PluginWorker *worker) : QObject(worker), worker_(worker) {}
@@ -185,60 +176,18 @@ static const char bootstrap[] = R"JS(
 
 void PluginWorker::load()
 {
+    using Result = PluginWatchdog::Registration::Result;
     rateClock_.start();
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        engine_ = std::make_unique<QJSEngine>();
-        heartbeatDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    }
+    engine_ = std::make_unique<QJSEngine>();
+    if (!watch_.attach(engine_.get()))
+        return;
+    auto *dispatcher = QAbstractEventDispatcher::instance();
+    connect(dispatcher, &QAbstractEventDispatcher::awake, this, [this] { watch_.awake(); });
+    connect(dispatcher, &QAbstractEventDispatcher::aboutToBlock, this, [this] { watch_.aboutToBlock(); });
+
+    if (!watch_.beginScript())
+        return;
     parseJson_ = engine_->globalObject().property(QStringLiteral("JSON")).property(QStringLiteral("parse"));
-    heartbeat_ = new QTimer(this);
-    heartbeat_->setInterval(100);
-    connect(heartbeat_, &QTimer::timeout, this,
-            [this]
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                heartbeatDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-                wake_.notify_all();
-            });
-    heartbeat_->start();
-    watchdog_ = std::thread(
-        [this]
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            while (!watchStop_)
-            {
-                const auto limit = executing_ ? deadline_ : heartbeatDeadline_;
-                if (wake_.wait_until(lock, limit) == std::cv_status::timeout && !watchStop_)
-                {
-                    const auto now = std::chrono::steady_clock::now();
-                    if (executing_ && now >= deadline_)
-                    {
-                        timedOut_ = true;
-                        executing_ = false;
-                        heartbeatDeadline_ = now + std::chrono::seconds(2);
-                        engine_->setInterrupted(true);
-                    }
-                    else if (!executing_ && now >= heartbeatDeadline_)
-                    {
-                        heartbeatDeadline_ = now + std::chrono::seconds(2);
-                        engine_->setInterrupted(true);
-                        // Promise jobs also execute through the engine's event loop, outside call().
-                        QMetaObject::invokeMethod(
-                            this,
-                            [this]
-                            {
-                                if (!failed_ && !stopping_)
-                                {
-                                    failed_ = true;
-                                    emit failed(QStringLiteral("脚本事件循环超过 2 秒未响应"));
-                                }
-                            },
-                            Qt::QueuedConnection);
-                    }
-                }
-            }
-        });
     auto *bridge = new PluginBridge(this);
     QJSEngine::setObjectOwnership(bridge, QJSEngine::CppOwnership);
     auto boot = engine_->evaluate(QString::fromUtf8(bootstrap)).call({engine_->newQObject(bridge)});
@@ -246,66 +195,62 @@ void PluginWorker::load()
     complete_ = boot.property(QStringLiteral("complete"));
     dispatch_ = boot.property(QStringLiteral("dispatch"));
     context_ = boot.property(QStringLiteral("context"));
+    const auto bootstrapResult = watch_.finishScript();
+    if (bootstrapResult == Result::Stopped)
+        return;
+    if (bootstrapResult == Result::TimedOut || boot.isError() || !invoke_.isCallable())
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        timedOut_ = false;
-        executing_ = true;
-        deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        wake_.notify_all();
+        fail(QStringLiteral("脚本运行环境初始化失败：%1").arg(boot.toString()));
+        return;
     }
+
+    if (!watch_.beginScript())
+        return;
     module_ = engine_->importModule(manifest_.entry);
-    bool timeout;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        timeout = timedOut_;
-        executing_ = false;
-        heartbeatDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        wake_.notify_all();
-    }
+    const auto moduleResult = watch_.finishScript();
+    if (moduleResult == Result::Stopped)
+        return;
     auto activate = module_.property(QStringLiteral("activate"));
-    if (timeout || module_.isError() || !activate.isCallable())
+    if (moduleResult == Result::TimedOut || module_.isError() || !activate.isCallable())
     {
-        failed_ = true;
-        emit failed(timeout
-                        ? QStringLiteral("模块加载超时")
-                        : QStringLiteral("模块加载失败或缺少 activate：%1")
-                              .arg(module_.isError() ? module_.toString() : QStringLiteral("无有效导出")));
+        fail(moduleResult == Result::TimedOut
+                 ? QStringLiteral("模块加载超时")
+                 : QStringLiteral("模块加载失败或缺少 activate：%1")
+                       .arg(module_.isError() ? module_.toString() : QStringLiteral("无有效导出")));
         return;
     }
     if (call(activate, {context_}))
         emit started();
 }
-bool PluginWorker::call(const QJSValue &fn, const QJSValueList &args)
+void PluginWorker::fail(const QString &message)
 {
-    if (failed_ || !engine_ || !fn.isCallable())
+    failed_ = true;
+    emit failed(message);
+}
+
+bool PluginWorker::call(const QJSValue &fn, const QJSValueList &args, bool deactivating)
+{
+    using Result = PluginWatchdog::Registration::Result;
+    if (failed_ || !fn.isCallable() || !watch_.beginScript(deactivating))
         return false;
     auto array = engine_->newArray(args.size());
     for (int i = 0; i < args.size(); ++i)
         array.setProperty(i, args[i]);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        timedOut_ = false;
-        executing_ = true;
-        deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        wake_.notify_all();
-    }
     auto result = invoke_.call({fn, array});
     const auto text = result.toString();
-    bool timeout;
+    const auto callResult = watch_.finishScript();
+    if (callResult == Result::Stopped)
+        return false;
+    if (callResult == Result::TimedOut)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        timeout = timedOut_;
-        executing_ = false;
-        heartbeatDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        wake_.notify_all();
+        fail(QStringLiteral("脚本执行超过 2 秒"));
+        return false;
     }
     const auto status = QJsonDocument::fromJson(text.toUtf8()).object();
-    if (timeout || !status.value(QStringLiteral("ok")).toBool())
+    if (!status.value(QStringLiteral("ok")).toBool())
     {
-        failed_ = true;
-        emit failed(timeout ? QStringLiteral("脚本执行超过 2 秒")
-                            : status.value(QStringLiteral("message")).toString() + QLatin1Char('\n') +
-                                  status.value(QStringLiteral("stack")).toString());
+        fail(result.isError() ? text : status.value(QStringLiteral("message")).toString() + QLatin1Char('\n') +
+                                           status.value(QStringLiteral("stack")).toString());
         return false;
     }
     return true;
@@ -398,31 +343,18 @@ void PluginWorker::shutdown()
     if (stopping_)
         return;
     stopping_ = true;
-    if (heartbeat_)
-        heartbeat_->stop();
     for (auto *timer : timers_)
         timer->stop();
     timers_.clear();
     pending_.clear();
     if (engine_ && !failed_)
-    {
-        engine_->setInterrupted(false);
-        call(module_.property(QStringLiteral("deactivate")), {context_});
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        watchStop_ = true;
-        executing_ = false;
-        wake_.notify_all();
-    }
-    if (watchdog_.joinable())
-        watchdog_.join();
+        call(module_.property(QStringLiteral("deactivate")), {context_}, true);
+    watch_.detach();
     module_ = invoke_ = complete_ = dispatch_ = context_ = parseJson_ = QJSValue();
-    std::lock_guard<std::mutex> lock(mutex_);
     engine_.reset();
 }
-PluginRuntime::PluginRuntime(const Plugins::Manifest &manifest, quint64, QObject *parent)
-    : QObject(parent), worker_(new PluginWorker(manifest))
+PluginRuntime::PluginRuntime(const Plugins::Manifest &manifest, PluginWatchdog &watchdog, QObject *parent)
+    : QObject(parent), worker_(new PluginWorker(manifest, watchdog))
 {
     worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);

@@ -146,6 +146,8 @@ add_executable(ClassTopLand-Next
         src/Core/Plugins/MarketPackageDownload.h
         src/Core/Plugins/PluginRuntime.cpp
         src/Core/Plugins/PluginRuntime.h
+        src/Core/Plugins/PluginWatchdog.cpp
+        src/Core/Plugins/PluginWatchdog.h
         src/Core/Plugins/ProfileMutationService.cpp
         src/Core/Plugins/ProfileMutationService.h
         src/Ui/Plugins/PluginUiHost.cpp
@@ -302,8 +304,16 @@ if (WIN32)
         target_compile_options(ClassTopLand-Next-Update PRIVATE /utf-8)
         target_link_options(ClassTopLand-Next-Update PRIVATE "/MANIFESTUAC:level='asInvoker' uiAccess='false'")
     endif ()
-    add_dependencies(ClassTopLand-Next ClassTopLand-Next-Update)
+    set(update_launcher_resource "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/UpdateLauncher.rc")
+    add_custom_command(OUTPUT "${update_launcher_resource}"
+            COMMAND ${CMAKE_COMMAND}
+            "-DLAUNCHER=$<TARGET_FILE:ClassTopLand-Next-Update>"
+            "-DRESOURCE_FILE=${update_launcher_resource}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedUpdateLauncher.cmake"
+            DEPENDS ClassTopLand-Next-Update "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedUpdateLauncher.cmake"
+            VERBATIM)
     target_sources(ClassTopLand-Next PRIVATE
+            "${update_launcher_resource}"
             src/Utils/Update/UpdatePlatform.cpp
             src/Utils/Update/UpdatePlatform.h)
     target_include_directories(ClassTopLand-Next PRIVATE

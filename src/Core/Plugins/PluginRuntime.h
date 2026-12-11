@@ -6,12 +6,13 @@
 #include <memory>
 #include <QQueue>
 
+class PluginWatchdog;
 class PluginWorker;
 class PluginRuntime final : public QObject
 {
     Q_OBJECT
   public:
-    PluginRuntime(const Plugins::Manifest &manifest, quint64 generation, QObject *parent = nullptr);
+    PluginRuntime(const Plugins::Manifest &manifest, PluginWatchdog &watchdog, QObject *parent = nullptr);
     ~PluginRuntime() override;
     void start();
     void stop();

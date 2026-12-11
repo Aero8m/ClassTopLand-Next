@@ -7,20 +7,21 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <vector>
 
 namespace {
-bool registeredApp()
+bool extractLauncher(const QString& path)
 {
-    const auto directory = UpdateWindows::registeredDirectory();
-    if (directory.empty()) return false;
+    const auto resource = FindResource(nullptr, TEXT("CTL_UPDATE_LAUNCHER"), RT_RCDATA);
+    if (!resource) return false;
+    const auto size = SizeofResource(nullptr, resource);
+    const auto loaded = LoadResource(nullptr, resource);
+    const auto bytes = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
+    if (!bytes || !size) return false;
 
-    const auto installed = directory + L"\\" + UpdateWindows::AppName;
-    const auto current = UpdateWindows::modulePath();
-    if (current.empty() || CompareStringOrdinal(current.c_str(), -1, installed.c_str(), -1, TRUE) != CSTR_EQUAL)
-        return false;
-    return QFileInfo(QDir(QString::fromStdWString(directory)).filePath(
-        QString::fromWCharArray(UpdateWindows::LauncherName))).isFile();
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes, size) == size && file.commit();
 }
 
 QString winError(const QString& message, DWORD code)
@@ -29,24 +30,34 @@ QString winError(const QString& message, DWORD code)
 }
 }
 
-bool UpdatePlatform::installed()
+bool UpdatePlatform::supported()
 {
 #if defined(_M_X64) || defined(__x86_64__)
-    return registeredApp();
+    return true;
 #else
     return false;
 #endif
 }
 
+std::optional<QString> UpdatePlatform::otherInstalledCommit()
+{
+    using namespace UpdateWindows;
+    const auto directory = registeredDirectory();
+    if (directory.empty()) return std::nullopt;
+
+    const QDir installedDirectory(QString::fromStdWString(directory));
+    const QFileInfo installed(installedDirectory.filePath(QString::fromWCharArray(AppName)));
+    if (!installed.isFile()) return std::nullopt;
+    const auto installedPath = installed.canonicalFilePath();
+    const auto currentPath = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    if (!installedPath.isEmpty() && installedPath.compare(currentPath, Qt::CaseInsensitive) == 0)
+        return std::nullopt;
+    return QString::fromStdWString(registrationValue(L"DisplayVersion")).toLower();
+}
+
 bool UpdatePlatform::installationBusy()
 {
     using namespace UpdateWindows;
-    const auto path = modulePath();
-    const auto directory = registeredDirectory();
-    if (directory.empty() || path.empty()
-        || CompareStringOrdinal(path.c_str(), -1, (directory + L"\\" + AppName).c_str(), -1, TRUE) != CSTR_EQUAL)
-        return false;
-
     Handle gate(OpenEventW(SYNCHRONIZE, FALSE, GateName));
     return gate || GetLastError() == ERROR_ACCESS_DENIED;
 }
@@ -100,17 +111,15 @@ bool UpdatePlatform::Handoff::prepare(const UpdateInstaller& installer, const QS
                                       const QString& workingDirectory, bool restartAfterInstall, QString* error)
 {
     using namespace UpdateWindows;
-    if (commit_ || !installed() || installer.sha256.size() != 32 || installer.size <= 0
+    if (commit_ || !supported() || installer.sha256.size() != 32 || installer.size <= 0
         || !QFileInfo(installer.path).isFile()) {
         *error = QStringLiteral("当前无法准备安装。");
         return false;
     }
 
     const QFileInfo package(installer.path);
-    const auto helperName = QString::fromWCharArray(LauncherName);
-    const auto helper = package.dir().filePath(helperName);
-    const auto source = QDir(QString::fromStdWString(registeredDirectory())).filePath(helperName);
-    if (!QFile::exists(helper) && !QFile::copy(source, helper)) {
+    const auto helper = package.dir().filePath(QString::fromWCharArray(LauncherName));
+    if (!extractLauncher(helper)) {
         *error = QStringLiteral("无法准备更新辅助程序。");
         return false;
     }
@@ -151,6 +160,7 @@ bool UpdatePlatform::Handoff::prepare(const UpdateInstaller& installer, const QS
     command += L" " + quote(package.fileName().toStdWString())
             + L" " + std::to_wstring(installer.size)
             + L" " + QString::fromLatin1(installer.sha256.toHex()).toStdWString();
+    command += L" " + quote(modulePath());
     command += L" " + quote(QDir::toNativeSeparators(workingDirectory).toStdWString());
     if (!restartAfterInstall) command += L" " + quote(ExitAfterUpdate);
     else for (const auto& argument : arguments) command += L" " + quote(argument.toStdWString());

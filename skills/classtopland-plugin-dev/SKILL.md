@@ -77,7 +77,7 @@ export function activate(ctx) {
 - 入口、`.ui` 和资源用包内相对路径，JS 模块用相对导入（如 `import { format } from "./format.mjs"`）。`icon` 用于插件管理页面，可省略（默认显示拼图图标），支持包内图片相对路径（如 `assets/icon.png`，支持 PNG/JPG/ICO/BMP/WebP）或 Ela 图标名（如 `Clock`），写 `None` 仍显示默认图标。`sidebarIcon` 用于左侧栏导航入口，支持 Ela 图标名（`None` 可隐藏侧栏图标）；若省略 `sidebarIcon` 且 `icon` 为 Ela 图标名，则侧栏自动沿用 `icon`。
 - 有至少一个页面时，`contributions.mainPage` 必须指向已声明的页面 ID。无页面时省略 `mainPage`。宿主导航使用 `ctx.ui.openPage(id, callback)`。
 - `export function activate(ctx)` 必须同步注册清单中的每个页面、组件和动作，ID 必须一致。激活阶段可注册、订阅、设置定时器和读取配置。包含宿主写入或网络访问的业务放在后续事件里。可选的 `deactivate(ctx)` 用于主动清理。
-- 异步 API 用错误优先回调 `(error, result)`，错误携带 `code` 和 `message`。QJSEngine 没有 DOM、Node.js、`require`、`fetch` 或 `async function`。生命周期函数通过回调报告结果，返回 Promise 不会完成宿主的保存或其他生命周期操作。单次脚本执行预算为 2 秒，单条桥接消息上限为 256 KiB。
+- 异步 API 用错误优先回调 `(error, result)`，错误携带 `code` 和 `message`。QJSEngine 没有 DOM、Node.js、`require`、`fetch` 或 `async function`。生命周期函数通过回调报告结果，返回 Promise 不会完成宿主的保存或其他生命周期操作。单次脚本调用预算为 2 秒，Windows 优先按线程 CPU 时间计算。单条桥接消息上限为 256 KiB。
 - 旧清单显示「需要升级」，宿主不会执行或自动转换。更新到 v3 时补齐页面主入口，按当前契约核对 JS 和 UI，并继续读取已有设置。旧页面缺省版式可兼容运行并报告 `UI_LAYOUT_LEGACY`，新增页面使用对应的标准版式。
 
 ## 选择插件类型

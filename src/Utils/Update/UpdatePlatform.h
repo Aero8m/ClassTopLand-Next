@@ -2,11 +2,13 @@
 
 #include <QString>
 #include <QStringList>
+#include <optional>
 
 struct UpdateInstaller;
 
 namespace UpdatePlatform {
-bool installed();
+bool supported();
+std::optional<QString> otherInstalledCommit();
 bool installationBusy();
 QString installationError(const QString& stageName);
 void cleanCompleted();

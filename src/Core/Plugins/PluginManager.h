@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 class PluginRuntime;
+class PluginWatchdog;
 class PluginIo;
 class QTemporaryDir;
 class PluginWorkspace;
@@ -32,6 +33,12 @@ class PluginManager final : public QObject
         bool updatePending = false;
         bool stopFault = false;
         ~Record();
+
+      private:
+        friend class PluginManager;
+        enum class AutomaticReload { Available, Pending, Attempted };
+        AutomaticReload automaticReload = AutomaticReload::Available;
+        QElapsedTimer runningSince;
     };
     PluginManager(const QString &directory, bool recovery, QObject *parent = nullptr);
     ~PluginManager() override;
@@ -116,9 +123,11 @@ class PluginManager final : public QObject
     using PrepareSource = std::function<bool(QString *)>;
     bool beginPublication(const Package &package, PublishMode mode, PublishCompletion completion,
                           PrepareSource prepareSource, QString *error);
-    void startRecord(const std::shared_ptr<Record> &record);
+    qsizetype runningPluginCount() const;
+    void startRecord(const std::shared_ptr<Record> &record, bool automaticReload = false);
     void stopRecord(const std::shared_ptr<Record> &record, bool fault);
     void finishStop(const std::shared_ptr<Record> &record);
+    void scheduleAutomaticReload(const QString &id, quint64 generation);
     bool pin(const std::shared_ptr<Record> &record, bool enable, QString *error, bool approve = false);
     void activatePublication();
     void finishPublication(const QString &error);
@@ -157,6 +166,7 @@ class PluginManager final : public QObject
     QString directory_;
     PluginWorkspace *workspace_;
     PluginActionRegistry *actions_;
+    std::unique_ptr<PluginWatchdog> watchdog_;
     QHash<QString, QString> actionRequests_;
     QMap<QString, std::shared_ptr<Record>> records_;
     QHash<QString, QString> views_;

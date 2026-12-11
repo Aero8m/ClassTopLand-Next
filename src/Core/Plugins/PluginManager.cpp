@@ -1,5 +1,6 @@
 #include "PluginManager.h"
 #include "PluginRuntime.h"
+#include "PluginWatchdog.h"
 #include "PluginIo.h"
 #include "PluginWorkspace.h"
 #include "PluginContracts.h"
@@ -16,10 +17,20 @@
 #include <QTimer>
 #include <QUrl>
 #include <QRegularExpression>
+#include <algorithm>
+#include <chrono>
+
+namespace
+{
+using namespace std::chrono_literals;
+constexpr auto automaticReloadDelay = 2s;
+constexpr auto automaticReloadRecoveryTime = 60s;
+}
 
 PluginManager::Record::~Record() = default;
 PluginManager::PluginManager(const QString &directory, bool recovery, QObject *parent)
-    : QObject(parent), directory_(directory), workspace_(new PluginWorkspace(directory, this)), actions_(new PluginActionRegistry(this)), io_(new PluginIo(directory)),
+    : QObject(parent), directory_(directory), workspace_(new PluginWorkspace(directory, this)), actions_(new PluginActionRegistry(this)),
+      watchdog_(std::make_unique<PluginWatchdog>()), io_(new PluginIo(directory)),
       courses_(new CourseRefreshService(this)), recovery_(recovery)
 {
     connect(actions_, &PluginActionRegistry::dispatch, this, &PluginManager::viewEvent);
@@ -175,11 +186,12 @@ void PluginManager::scan()
         const auto preference = preferences.value(it.key());
         const auto source = sources.value(it.key());
         if (auto existing = records_.value(it.key());
-            existing && existing->runtime)
+            existing && (existing->runtime || existing->automaticReload == Record::AutomaticReload::Pending))
         {
             existing->updatePending = existing->manifest.fingerprint != it->fingerprint || !it->valid();
-            existing->failure = existing->updatePending
-                ? QStringLiteral("检测到插件更新，可在详情中热重载。%1").arg(it->failure) : QString();
+            if (existing->state == QStringLiteral("运行中"))
+                existing->failure = existing->updatePending
+                    ? QStringLiteral("检测到插件更新，可在详情中热重载。%1").arg(it->failure) : QString();
             continue;
         }
         auto record = std::make_shared<Record>();
@@ -246,15 +258,8 @@ bool PluginManager::setEnabled(const QString &id, bool enabled, QString *error, 
         return fail(QStringLiteral("插件文件已更新，请先审阅并热重载"));
     if (enabled && record->runtime)
         return true;
-    if (enabled)
-    {
-        int count = 0;
-        for (const auto &item : records_)
-            if (item->runtime)
-                ++count;
-        if (count >= Plugins::MaxPlugins)
-            return fail(QStringLiteral("最多同时运行 16 个插件"));
-    }
+    if (enabled && runningPluginCount() >= Plugins::MaxPlugins)
+        return fail(QStringLiteral("最多同时运行 16 个插件"));
     if (!enabled && preparePluginStop && !prepared) {
         preparePluginStop(id, [this, id](bool allowed) {
             if (!allowed) return;
@@ -266,6 +271,7 @@ bool PluginManager::setEnabled(const QString &id, bool enabled, QString *error, 
     if (enabled)
     {
         if (!pin(record, true, error)) return false;
+        record->automaticReload = Record::AutomaticReload::Available;
         startRecord(record);
     } else {
         auto candidate = ConfigManager::instance().config();
@@ -276,7 +282,12 @@ bool PluginManager::setEnabled(const QString &id, bool enabled, QString *error, 
     emit changed();
     return true;
 }
-void PluginManager::startRecord(const std::shared_ptr<Record> &record)
+qsizetype PluginManager::runningPluginCount() const
+{
+    return std::count_if(records_.cbegin(), records_.cend(), [](const auto &record) { return bool(record->runtime); });
+}
+
+void PluginManager::startRecord(const std::shared_ptr<Record> &record, bool automaticReload)
 {
     if (!record->manifest.valid() || record->runtime || record->key != record->manifest.id)
         return;
@@ -290,11 +301,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record)
         emit changed();
         return;
     }
-    int running = 0;
-    for (const auto &item : records_)
-        if (item->runtime)
-            ++running;
-    if (running >= Plugins::MaxPlugins)
+    if (runningPluginCount() >= Plugins::MaxPlugins)
     {
         record->failure = QStringLiteral("最多同时运行 16 个插件");
         record->state = QStringLiteral("已停用");
@@ -306,9 +313,10 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record)
     record->failure.clear();
     const auto id = record->manifest.id;
     const auto generation = record->generation;
+    const auto previousFault = automaticReload ? preference.fault : QString();
     const auto permissions = staged ? record->manifest.permissions : preference.grantedPermissions;
     QMetaObject::invokeMethod(io_, [=] { io_->attach(id, generation, permissions); }, Qt::QueuedConnection);
-    record->runtime = std::make_unique<PluginRuntime>(record->manifest, generation);
+    record->runtime = std::make_unique<PluginRuntime>(record->manifest, *watchdog_);
     connect(record->runtime.get(), &PluginRuntime::responseDelivered, this, &PluginManager::restartResponseDelivered);
     connect(
         record->runtime.get(), &PluginRuntime::request, this,
@@ -325,7 +333,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record)
                 actions_->cancel(actionRequests_.take(id + QLatin1Char('/') + requestId));
             });
     connect(record->runtime.get(), &PluginRuntime::started, this,
-            [this, record, generation]
+            [this, record, generation, previousFault]
             {
                 if (record->generation != generation || !record->runtime ||
                     record->state != QStringLiteral("启动中"))
@@ -336,6 +344,22 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record)
                 }
                 const auto registrationError = Plugins::contributionRegistrationError(record->manifest.contributions,record->pages,record->components,record->actions);
                 if (!registrationError.isEmpty()) { fault(record,registrationError); return; }
+                if (!previousFault.isEmpty())
+                {
+                    auto candidate = ConfigManager::instance().config();
+                    auto &preference = candidate.pluginConfig.plugins[record->manifest.id];
+                    if (preference.fault == previousFault)
+                    {
+                        preference.fault.clear();
+                        QString error;
+                        if (!ConfigManager::instance().commit(candidate, &error))
+                        {
+                            record->failure = QStringLiteral("自动重载已恢复运行，清除故障记录失败：%1").arg(error);
+                            record->logs.append(QStringLiteral("WARN ") + record->failure);
+                        }
+                    }
+                }
+                record->runningSince.start();
                 record->state = QStringLiteral("运行中");
                 emit changed();
                 emit contributionsChanged();
@@ -355,8 +379,16 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record)
 }
 void PluginManager::fault(const std::shared_ptr<Record> &record, const QString &message)
 {
+    if (record->state == QStringLiteral("停止中"))
+        return;
+    if (!stopped_ && !recovery_ && record->state == QStringLiteral("运行中") &&
+        (record->automaticReload == Record::AutomaticReload::Available ||
+         (record->runningSince.isValid() && record->runningSince.durationElapsed() >= automaticReloadRecoveryTime)))
+        record->automaticReload = Record::AutomaticReload::Pending;
     record->failure = message.left(8192);
     record->logs.append(QStringLiteral("ERROR ") + record->failure);
+    while (record->logs.size() > 200)
+        record->logs.removeFirst();
     auto candidate = ConfigManager::instance().config();
     candidate.pluginConfig.plugins[record->manifest.id].fault = record->failure;
     QString error;
@@ -367,6 +399,8 @@ void PluginManager::fault(const std::shared_ptr<Record> &record, const QString &
 }
 void PluginManager::stopRecord(const std::shared_ptr<Record> &record, bool fault)
 {
+    if (!fault)
+        record->automaticReload = Record::AutomaticReload::Available;
     if (record->state == QStringLiteral("停止中"))
         return;
     actions_->cancelPlugin(record->manifest.id);
@@ -427,6 +461,8 @@ void PluginManager::finishStop(const std::shared_ptr<Record> &record)
                               {});
         }
     record->state = record->stopFault ? QStringLiteral("运行故障") : QStringLiteral("已停用");
+    if (record->automaticReload == Record::AutomaticReload::Pending)
+        scheduleAutomaticReload(id, record->generation);
     emit contributionsChanged();
     emit changed();
     if (!stopped_ && publication_) {
@@ -437,6 +473,34 @@ void PluginManager::finishStop(const std::shared_ptr<Record> &record)
     }
     if (!stopped_ && uninstallation_ && uninstallation_->target == record && uninstallation_->prepared)
         QTimer::singleShot(0, this, &PluginManager::finishUninstallation);
+}
+
+void PluginManager::scheduleAutomaticReload(const QString &id, quint64 generation)
+{
+    QTimer::singleShot(automaticReloadDelay, this, [this, id, generation] {
+        const auto record = records_.value(id);
+        if (!record || record->generation != generation || record->automaticReload != Record::AutomaticReload::Pending)
+            return;
+        record->automaticReload = Record::AutomaticReload::Available;
+        if (!acceptingWork() || recovery_ || record->runtime || runningPluginCount() >= Plugins::MaxPlugins)
+            return;
+        const auto &pluginConfig = ConfigManager::instance().config().pluginConfig;
+        const auto preference = pluginConfig.plugins.value(id);
+        if (pluginConfig.recoveryNextStart || !preference.enabled || preference.approvedVersion.isEmpty() ||
+            preference.grantedPermissions != record->manifest.permissions)
+            return;
+
+        const auto revision = installedRevision(preference.activeRevision);
+        if (!revision.valid() || revision.directory != record->manifest.directory ||
+            revision.fingerprint != record->manifest.fingerprint)
+            return;
+
+        record->automaticReload = Record::AutomaticReload::Attempted;
+        record->logs.append(QStringLiteral("INFO 正在自动重载插件"));
+        while (record->logs.size() > 200)
+            record->logs.removeFirst();
+        startRecord(record, true);
+    });
 }
 void PluginManager::stopAll()
 {
