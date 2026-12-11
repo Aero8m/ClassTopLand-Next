@@ -6,11 +6,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 
 #include <utility>
 #include <algorithm>
 
 namespace {
+Q_LOGGING_CATEGORY(lcProfile, "ctx.profile")
+
 bool fail(QString* error, const QString& message)
 {
     if (error) *error = message;
@@ -22,11 +25,19 @@ bool readProfileFile(const QString& path, Profile& result, QString* error)
 }
 bool writeProfileFile(const QString& path, const Profile& candidate, QString* error)
 {
-    if (path.isEmpty()) return fail(error, QStringLiteral("No profile file path has been loaded"));
+    if (path.isEmpty()) {
+        qCWarning(lcProfile) << "Profile save failed, stage path";
+        return fail(error, QStringLiteral("No profile file path has been loaded"));
+    }
     QByteArray contents;
-    if (!ProfileExchange::serialize(candidate, ProfileExchange::Format::NativeJson, contents, nullptr, error)) return false;
-    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+    if (!ProfileExchange::serialize(candidate, ProfileExchange::Format::NativeJson, contents, nullptr, error)) {
+        qCWarning(lcProfile) << "Profile save failed, stage validate";
+        return false;
+    }
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+        qCWarning(lcProfile) << "Profile save failed, stage create_directory";
         return fail(error, QStringLiteral("Cannot create profile directory"));
+    }
     return ProfileExchange::writeFile(path, contents, error);
 }
 } // namespace
@@ -40,7 +51,10 @@ ProfileManager& ProfileManager::instance()
 bool ProfileManager::load(const QString& filePath, QString* error)
 {
     if (error) error->clear();
-    if (filePath.trimmed().isEmpty()) return fail(error, QStringLiteral("Profile file path is empty"));
+    if (filePath.trimmed().isEmpty()) {
+        qCWarning(lcProfile) << "Profile load failed, stage path";
+        return fail(error, QStringLiteral("Profile file path is empty"));
+    }
     const QString path = QFileInfo(filePath).absoluteFilePath();
     if (!QFileInfo::exists(path)) {
         profile_ = Profile{};
@@ -65,7 +79,10 @@ bool ProfileManager::save(QString* error) const
 bool ProfileManager::prepareCommit(const Profile& candidate, Profile& committed,
                                    QList<QDate>* canceledDates, QString* error) const
 {
-    if (!DateSchedule::validateOverrides(candidate.dateOverrides, error)) return false;
+    if (!DateSchedule::validateOverrides(candidate.dateOverrides, error)) {
+        qCWarning(lcProfile) << "Profile save failed, stage validate_date_overrides";
+        return false;
+    }
     committed = candidate;
     QList<QDate> canceled;
     for (qsizetype i = committed.dateOverrides.size(); i-- > 0;) {
@@ -270,7 +287,10 @@ bool ProfileManager::createProfile(const Profile& candidate, QString& createdId,
     createdId.clear();
     if (candidate.name.trimmed().isEmpty()) return fail(error, QStringLiteral("档案名称不能为空"));
     if (filePath_.isEmpty()) return fail(error, QStringLiteral("No profile file path has been loaded"));
-    if (!QDir().mkpath(profilesDirectory())) return fail(error, QStringLiteral("Cannot create profile directory"));
+    if (!QDir().mkpath(profilesDirectory())) {
+        qCWarning(lcProfile) << "Profile creation failed, stage create_directory";
+        return fail(error, QStringLiteral("Cannot create profile directory"));
+    }
     QString id, path;
     do {
         id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -280,7 +300,10 @@ bool ProfileManager::createProfile(const Profile& candidate, QString& createdId,
     // Reserve the new name exclusively before the atomic write, never overwriting
     // another existing profile, even if a file appeared after the existence check.
     QFile reservation(path);
-    if (!reservation.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return fail(error, reservation.errorString());
+    if (!reservation.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        qCWarning(lcProfile) << "Profile creation failed, stage reserve_file, code" << int(reservation.error());
+        return fail(error, reservation.errorString());
+    }
     reservation.close();
     if (!writeProfileFile(path, candidate, error)) {
         QFile::remove(path);
@@ -298,7 +321,10 @@ bool ProfileManager::removeProfile(const QString& id, QString* error) const
     if (path.compare(filePath_, Qt::CaseInsensitive) == 0)
         return fail(error, QStringLiteral("当前档案不能删除，请先切换到其他档案"));
     QFile file(path);
-    if (!file.remove()) return fail(error, file.errorString());
+    if (!file.remove()) {
+        qCWarning(lcProfile) << "Profile removal failed, code" << int(file.error());
+        return fail(error, file.errorString());
+    }
     return true;
 }
 

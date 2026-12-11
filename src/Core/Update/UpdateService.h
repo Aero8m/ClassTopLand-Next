@@ -45,7 +45,7 @@ public:
     void check();
     void downloadAndInstall();
     void cancelDownload();
-    void installationDeferred(const QString& message);
+    void installationDeferred(const QString& message, const char* reason);
     void transferInstaller();
     bool managedUpdate() const { return managedUpdate_; }
     bool checkManaged();
@@ -67,11 +67,11 @@ private:
     void download(const QUrl& url);
     bool readDownload(int status, const QByteArray& contentRange, QByteArrayView bytes);
     bool beginDownloadResponse(int status, const QByteArray& contentRange);
-    void finishDownload(const QUrl& url, int status, const QUrl& redirect, bool stalled);
+    void finishDownload(const QUrl& url, int status, const QUrl& redirect, bool stalled, int curlCode);
     void scheduleDownloadProgress();
-    void retryDownload(const QString& reason);
+    void retryDownload(const QString& message, const char* reason, int httpStatus = 0, int networkError = 0);
     void discardDownload();
-    void fail(const QString& message);
+    void fail(const QString& message, const char* reason, int httpStatus = 0, int networkError = 0);
     void setState(State state, const QString& message = {});
     void checkForUpdate(bool automatic);
     void startDownload(bool automatic);

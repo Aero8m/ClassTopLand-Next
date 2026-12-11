@@ -1,4 +1,5 @@
 #include "UpdateService.h"
+#include <QLoggingCategory>
 #include "CurlTransfer.h"
 
 #include <BuildInfo.h>
@@ -22,6 +23,8 @@
 #endif
 
 namespace {
+Q_LOGGING_CATEGORY(lcUpdate, "ctx.update")
+
 constexpr auto FirstAutomaticCheck = std::chrono::seconds(15);
 constexpr auto AutomaticCheckInterval = std::chrono::hours(6);
 constexpr int MaxDownloadAttempts = 3;
@@ -90,7 +93,7 @@ UpdateService::UpdateService(QObject* parent)
     downloadDeadline_->setSingleShot(true);
     connect(downloadDeadline_, &QTimer::timeout, this, [this] {
         stopRequest();
-        fail(tr("安装包下载超过 15 分钟。可以重新检查更新或重试下载。"));
+        fail(tr("安装包下载超过 15 分钟。可以重新检查更新或重试下载。"), "download_deadline");
     });
     retryTimer_->setSingleShot(true);
     connect(retryTimer_, &QTimer::timeout, this, &UpdateService::requestDownload);
@@ -143,8 +146,10 @@ void UpdateService::setState(State state, const QString& message)
     emit changed();
 }
 
-void UpdateService::fail(const QString& message)
+void UpdateService::fail(const QString& message, const char* reason, int status, int networkError)
 {
+    qCWarning(lcUpdate) << "Update failed, reason" << reason << "build" << build_
+                       << "HTTP status" << status << "transport code" << networkError;
     discardDownload();
     installer_.path.clear();
     setState(state_ == State::Downloading ? State::Available : State::Failed, message);
@@ -214,7 +219,7 @@ void UpdateService::finishManaged()
     managedUpdate_ = false;
     if (state_ == State::Checking || state_ == State::Downloading || state_ == State::Ready || state_ == State::Preparing) {
         stopRequest();
-        fail(tr("远程更新已停止。"));
+        fail(tr("远程更新已停止。"), "managed_update_stopped");
     } else {
         emit changed();
     }
@@ -231,6 +236,8 @@ void UpdateService::checkForUpdate(bool automatic)
     filename_.clear();
     notes_.clear();
     build_ = 0;
+    qCInfo(lcUpdate) << "Checking for an update, installed build" << currentBuild()
+                     << "automatic" << automatic << "managed" << managedUpdate_;
     setState(State::Checking, tr("正在检查更新…"));
     resolve(QStringLiteral("update.json"), [this](const QUrl& url) {
         getSmall(url, {}, [this](const QByteArray& data) { readManifest(data); });
@@ -247,7 +254,7 @@ void UpdateService::resolve(const QString& filename, std::function<void(const QU
         const int code = response.value(QStringLiteral("code")).toInt();
         if (code == 404 || (code == 500 && response.value(QStringLiteral("message")).toString()
                             .endsWith(QStringLiteral("object not found"), Qt::CaseInsensitive))) {
-            fail(tr("镜像暂未提供所请求的更新文件。"));
+            fail(tr("镜像暂未提供所请求的更新文件。"), "missing_mirror_target");
             return;
         }
         const auto data = response.value(QStringLiteral("data")).toObject();
@@ -255,7 +262,7 @@ void UpdateService::resolve(const QString& filename, std::function<void(const QU
         const QString returnedPath = url.path();
         if (code != 200 || !isMirrorUrl(url)
             || (returnedPath != QStringLiteral("/p") + path && returnedPath != QStringLiteral("/d") + path)) {
-            fail(tr("镜像返回了无效的下载地址。"));
+            fail(tr("镜像返回了无效的下载地址。"), "invalid_download_location");
             return;
         }
         handler(url);
@@ -281,13 +288,17 @@ void UpdateService::getSmall(const QUrl& url, const QByteArray& body, JsonHandle
         reply->deleteLater();
         if (data->size() <= MaxJsonBytes && reply->bytesAvailable() > 0)
             data->append(reply->read(MaxJsonBytes + 1 - data->size()));
+        const int status = httpStatus(reply);
+        const int networkError = reply->error();
         if (data->size() > MaxJsonBytes) {
-            fail(tr("镜像返回的数据过大。"));
-        } else if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) {
-            fail(tr("镜像暂未提供所请求的更新文件。"));
+            fail(tr("镜像返回的数据过大。"), "metadata_too_large", status, networkError);
+        } else if (status == 404) {
+            fail(tr("镜像暂未提供所请求的更新文件。"), "metadata_not_found", status, networkError);
         } else if (!ok(reply)) {
-            if (state_ == State::Downloading) retryDownload(tr("暂时无法获取镜像下载地址。"));
-            else fail(tr("无法读取 Autobuild 镜像，请稍后重试。"));
+            if (state_ == State::Downloading)
+                retryDownload(tr("暂时无法获取镜像下载地址。"), "mirror_lookup", status, networkError);
+            else
+                fail(tr("无法读取 Autobuild 镜像，请稍后重试。"), "mirror_lookup", status, networkError);
         } else {
             handler(*data);
         }
@@ -309,7 +320,7 @@ void UpdateService::readManifest(const QByteArray& contents)
         || size <= 0 || size > MaxInstallerBytes || !notes.isString()
         || !commitPattern.match(commit).hasMatch() || !digestPattern.match(digest).hasMatch()
         || filename != QStringLiteral("ClassTopLand-Next-setup_build_%1-amd64.exe").arg(commit)) {
-        fail(tr("更新清单格式无效或版本不受支持。"));
+        fail(tr("更新清单格式无效或版本不受支持。"), "invalid_manifest");
         return;
     }
     build_ = build;
@@ -326,12 +337,14 @@ void UpdateService::readManifest(const QByteArray& contents)
     const bool sameCommit = commitPattern.match(installedCommit).hasMatch()
         && commit.first(prefixLength) == installedCommit.first(prefixLength);
     if (installedBuild > 0 ? build <= installedBuild : sameCommit) {
+        qCInfo(lcUpdate) << "No newer update available, mirror build" << build;
         setState(State::Current, tr("当前已是最新版本。"));
         return;
     }
     filename_ = filename;
     notes_ = notes.toString();
     installer_ = {{}, QByteArray::fromHex(digest.toLatin1()), size};
+    qCInfo(lcUpdate) << "Update available, build" << build_;
     setState(State::Available, installedBuild > 0 ? tr("发现新版本，构建 %1。").arg(build)
                                                    : tr("镜像提供构建 %1。").arg(build));
     if (automaticRequest_ && automaticUpdates_) startDownload(true);
@@ -348,15 +361,16 @@ void UpdateService::startDownload(bool automatic)
 {
     automaticRequest_ = automatic;
     percent_ = 0;
+    qCInfo(lcUpdate) << "Downloading update, build" << build_ << "bytes" << installer_.size;
     setState(State::Downloading, tr("正在下载安装包…"));
     stage_ = std::make_unique<QTemporaryDir>(QDir::temp().filePath(QStringLiteral("ClassTopLand-Next-update-XXXXXX")));
     if (!stage_->isValid()) {
-        fail(tr("无法为更新创建暂存目录。"));
+        fail(tr("无法为更新创建暂存目录。"), "create_staging_directory");
         return;
     }
     download_ = std::make_unique<Download>(stage_->filePath(filename_ + QStringLiteral(".part")));
     if (!download_->file.open(QIODevice::WriteOnly)) {
-        fail(tr("无法写入安装包，请检查暂存目录权限和磁盘空间。"));
+        fail(tr("无法写入安装包，请检查暂存目录权限和磁盘空间。"), "open_installer");
         return;
     }
     downloadDeadline_->start(DownloadTimeLimit);
@@ -414,9 +428,9 @@ void UpdateService::download(const QUrl& url)
                 return readDownload(status, contentRange, bytes);
             },
             [this, url](const CurlTransfer::Result& result) {
-                finishDownload(url, result.status, result.redirect, result.stalled);
+                finishDownload(url, result.status, result.redirect, result.stalled, result.code);
             }))
-        fail(tr("无法启动 libcurl 下载。可以从 Autobuild 手动下载安装包。"));
+        fail(tr("无法启动 libcurl 下载。可以从 Autobuild 手动下载安装包。"), "start_transfer");
 }
 
 bool UpdateService::beginDownloadResponse(int status, const QByteArray& contentRange)
@@ -490,13 +504,13 @@ void UpdateService::scheduleDownloadProgress()
     });
 }
 
-void UpdateService::finishDownload(const QUrl& url, int status, const QUrl& redirect, bool stalled)
+void UpdateService::finishDownload(const QUrl& url, int status, const QUrl& redirect, bool stalled, int curlCode)
 {
     auto& output = *download_;
     if (status >= 300 && status < 400) {
         const auto target = url.resolved(redirect);
         if (redirect.isEmpty() || !isMirrorUrl(target) || ++output.redirects > MaxDownloadRedirects) {
-            fail(tr("镜像返回了无法使用的下载重定向。"));
+            fail(tr("镜像返回了无法使用的下载重定向。"), "download_redirect", status);
             return;
         }
         download(target);
@@ -504,7 +518,7 @@ void UpdateService::finishDownload(const QUrl& url, int status, const QUrl& redi
     }
     const bool validResponse = output.responseEnd && !output.responseRejected;
     if (output.writeFailed) {
-        fail(tr("写入安装包失败，请检查磁盘空间。"));
+        fail(tr("写入安装包失败，请检查磁盘空间。"), "write_installer", status);
         return;
     }
     const qint64 rangeBytes = output.received - output.requestStart;
@@ -526,53 +540,62 @@ void UpdateService::finishDownload(const QUrl& url, int status, const QUrl& redi
             output.rangeLimit = qMin(output.rangeLimit, qMax(MinimumRangeBytes, rangeBytes));
         output.rangeSize = qBound(MinimumRangeBytes, output.rangeSize / 2, output.rangeLimit);
         if (stalled)
-            retryDownload(tr("%1 秒未收到新的安装包数据。").arg(DownloadProgressTimeout.count()));
+            retryDownload(tr("%1 秒未收到新的安装包数据。").arg(DownloadProgressTimeout.count()), "transfer_stalled", status);
         else if (status != 0 && status != 200 && status != 206)
-            retryDownload(tr("镜像下载请求失败（HTTP %1）。").arg(status));
+            retryDownload(tr("镜像下载请求失败（HTTP %1）。").arg(status), "transfer_http_error", status, curlCode);
         else
-            retryDownload(tr("安装包传输中断或镜像响应不完整。"));
+            retryDownload(tr("安装包传输中断或镜像响应不完整。"), "transfer_incomplete", status, curlCode);
         return;
     }
     if (output.hash.result() != installer_.sha256) {
-        fail(tr("安装包 SHA-256 校验失败。请重新检查更新。"));
+        fail(tr("安装包 SHA-256 校验失败。请重新检查更新。"), "sha256_mismatch", status);
         return;
     }
     const QString path = stage_->filePath(filename_);
     if (!output.file.flush() || !output.file.rename(path)) {
-        fail(tr("无法保存已下载的安装包。"));
+        fail(tr("无法保存已下载的安装包。"), "save_installer");
         return;
     }
     downloadDeadline_->stop();
     download_.reset();
     percent_ = 100;
     installer_.path = path;
+    qCInfo(lcUpdate) << "Update installer verified, build" << build_;
     if (managedUpdate_ || automaticRequest_) setState(State::Ready, readyMessage());
     else requestInstall(true);
 }
 
-void UpdateService::retryDownload(const QString& reason)
+void UpdateService::retryDownload(const QString& message, const char* reason, int status, int networkError)
 {
     if (download_->attempts >= MaxDownloadAttempts || download_->received == installer_.size) {
-        fail(tr("%1 可以重新检查更新或重试下载。").arg(reason));
+        fail(tr("%1 可以重新检查更新或重试下载。").arg(message), reason, status, networkError);
         return;
     }
+    qCWarning(lcUpdate) << "Retrying update download, build" << build_ << "attempt" << download_->attempts + 1
+                       << "of" << MaxDownloadAttempts << "reason" << reason << "HTTP status" << status
+                       << "transport code" << networkError;
     download_->retrying = true;
     retryTimer_->start(1000 * download_->attempts);
     setState(State::Downloading, tr("%1 正在重试下载（%2/%3）…")
-        .arg(reason).arg(download_->attempts + 1).arg(MaxDownloadAttempts));
+        .arg(message).arg(download_->attempts + 1).arg(MaxDownloadAttempts));
 }
 
 void UpdateService::requestInstall(bool restartAfterInstall)
 {
+    qCInfo(lcUpdate) << "Preparing update installation, build" << build_ << "restart" << restartAfterInstall;
     setState(State::Preparing, tr("正在准备退出并安装…"));
     emit installRequested(restartAfterInstall);
 }
 
-void UpdateService::installationDeferred(const QString& message)
+void UpdateService::installationDeferred(const QString& message, const char* reason)
 {
     if (state_ != State::Preparing) return;
-    if (managedUpdate_) fail(message);
-    else setState(State::Ready, message);
+    if (managedUpdate_) {
+        fail(message, reason);
+    } else {
+        qCWarning(lcUpdate) << "Update installation deferred, build" << build_ << "reason" << reason;
+        setState(State::Ready, message);
+    }
 }
 
 void UpdateService::transferInstaller()

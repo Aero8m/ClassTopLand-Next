@@ -136,13 +136,16 @@ void CurlTransfer::finish(bool stalled)
 {
     Result result;
     result.stalled = stalled;
+    int messagesRemaining = 0;
+    const auto* message = curl_multi_info_read(multi_, &messagesRemaining);
+    if (message && message->msg == CURLMSG_DONE) result.code = message->data.result;
     long status = 0;
     curl_easy_getinfo(easy_, CURLINFO_RESPONSE_CODE, &status);
     result.status = int(status);
     char* redirect = nullptr;
     if (curl_easy_getinfo(easy_, CURLINFO_REDIRECT_URL, &redirect) == CURLE_OK && redirect)
         result.redirect = QUrl::fromEncoded(redirect, QUrl::StrictMode);
-    // Remove the completed easy handle and its queued result before the callback may start another range.
+    // Remove the completed easy handle before the callback may start another range.
     curl_multi_remove_handle(multi_, easy_);
     pollTimer_.stop();
     body_ = {};

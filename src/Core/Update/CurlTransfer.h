@@ -12,6 +12,7 @@ class CurlTransfer final {
 public:
     struct Result {
         int status = 0;
+        CURLcode code = CURLE_OK;
         QUrl redirect;
         bool stalled = false;
     };

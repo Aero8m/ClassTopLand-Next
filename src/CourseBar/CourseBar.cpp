@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QFontMetrics>
 #include <QLabel>
+#include <QLoggingCategory>
 #include <QPixmap>
 #include <QPropertyAnimation>
 #include <QResizeEvent>
@@ -19,6 +20,8 @@
 #include <utility>
 
 namespace {
+Q_LOGGING_CATEGORY(lcCourseBar, "ctx.coursebar")
+
 CourseRefreshService* componentService(const ICourseBarComponent* component)
 {
     if (auto* view = qobject_cast<const CourseView*>(component)) return view->refreshService();
@@ -34,8 +37,7 @@ bool componentVisible(const ICourseBarComponent* component, bool collapsed)
 
 CourseBar::CourseBar(QWidget* parent, CourseBarComponentRegistry* registry, CourseRefreshService* courses) : QWidget(parent), registry_(registry), courses_(courses)
 {
-    Logger::instance().log(Logger::Level::Info,"Initializing CourseBar...");
-    Logger::instance().flush();
+    qCInfo(lcCourseBar) << "Initializing the course bar";
     // set config variable and profile variable
     config = ConfigManager::instance().config().courseBarConfig;
     metrics_ = CourseBarMetrics(config);
@@ -122,8 +124,6 @@ void CourseBar::initUI()
 
 void CourseBar::initComponents()
 {
-    Logger::instance().log(Logger::Level::Info,"Initializing Components...");
-    Logger::instance().flush();
     QSet<CourseRefreshService*> connectedSources;
     for (auto component : config.components)
     {
@@ -174,8 +174,9 @@ void CourseBar::initComponents()
                 disconnect(service, nullptr, this, nullptr);
                 connect(service, &CourseRefreshService::tableChanged, this, &CourseBar::scheduleStatusChanged);
             }
-            Logger::instance().log(Logger::Level::Info,QString("Added a course bar component, name: %1").arg(components.last()->getName()));
-            Logger::instance().flush();
+            qCDebug(lcCourseBar) << "Added course bar component, type" << int(component.type);
+        } else {
+            qCWarning(lcCourseBar) << "Could not create course bar component, type" << int(component.type);
         }
     }
     if (components.isEmpty())
@@ -377,8 +378,7 @@ void CourseBar::initNotifications()
     notificationIcon_->setAlignment(Qt::AlignCenter);
     const QPixmap bell(QStringLiteral(":/res/images/ring.png"));
     if (bell.isNull()) {
-        Logger::instance().log(Logger::Level::Error, "CourseBar notification bell resource could not be loaded");
-        Logger::instance().flush();
+        qCWarning(lcCourseBar) << "Could not load the notification bell resource";
     }
     notificationText_ = new QLabel(notificationLayer_);
     notificationText_->setObjectName(QStringLiteral("notificationText"));

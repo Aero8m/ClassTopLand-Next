@@ -24,6 +24,7 @@
 #include <QCursor>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QLoggingCategory>
 #include <QScreen>
 #include <QScopedValueRollback>
 #include <QSystemTrayIcon>
@@ -31,13 +32,14 @@
 #include <utility>
 
 namespace {
+Q_LOGGING_CATEGORY(lcApp, "ctx.app")
+Q_LOGGING_CATEGORY(lcWindowInterception, "ctx.window_interception")
+
 constexpr int WindowReclaimDelayMs = 30000;
 constexpr int ReclaimOperationCheckMs = 1000;
 
-bool reportStartupError(const QString& logMessage, const QString& message)
+bool showStartupError(const QString& message)
 {
-    Logger::instance().log(Logger::Level::Error, logMessage);
-    Logger::instance().flush();
     QMessageBox::critical(nullptr, QStringLiteral("错误"), message);
     return false;
 }
@@ -82,25 +84,19 @@ void AppComposer::shutdown()
 bool AppComposer::initInstances()
 {
     if (initialized_) return true;
-    // init logger
-    Logger::instance().addConsoleOutput(true);
-    printLogo();
-    Logger::instance().log(Logger::Level::Info, "Initializing AppComposer...");
-    Logger::instance().flush();
+    qCInfo(lcApp) << "Initializing application services";
 
     // init config manager
     QString error;
     const QString configPath = QDir(dataDirectory_).filePath(QStringLiteral("MainConfig.json"));
     const bool createConfig = !QFileInfo::exists(configPath);
     if (!ConfigManager::instance().load(configPath, &error)) {
-        return reportStartupError(QStringLiteral("Could not load configuration from %1: %2").arg(configPath, error),
-                                  QStringLiteral("配置加载失败：%1\n%2").arg(configPath, error));
+        return showStartupError(QStringLiteral("配置加载失败：%1\n%2").arg(configPath, error));
     }
     if (startupUiAccessOverride_)
         ConfigManager::instance().config().courseBarConfig.uiAccessEnabled = *startupUiAccessOverride_;
     if (createConfig && !ConfigManager::instance().save(&error)) {
-        return reportStartupError(QStringLiteral("Could not save default configuration to %1: %2").arg(configPath, error),
-                                  QStringLiteral("默认配置保存失败：%1\n%2").arg(configPath, error));
+        return showStartupError(QStringLiteral("默认配置保存失败：%1\n%2").arg(configPath, error));
     }
     ThemeManager::instance().applyConfiguredTheme();
     // init profile manager
@@ -108,17 +104,14 @@ bool AppComposer::initInstances()
         QStringLiteral("profiles/%1.json").arg(ConfigManager::instance().config().profileName));
     const bool createProfile = !QFileInfo::exists(profilePath);
     if (!ProfileManager::instance().load(profilePath, &error)) {
-        return reportStartupError(QStringLiteral("Could not load profile from %1: %2").arg(profilePath, error),
-                                  QStringLiteral("档案加载失败：%1\n%2").arg(profilePath, error));
+        return showStartupError(QStringLiteral("档案加载失败：%1\n%2").arg(profilePath, error));
     }
     if (createProfile && !ProfileManager::instance().save(&error)) {
-        return reportStartupError(QStringLiteral("Could not save default profile to %1: %2").arg(profilePath, error),
-                                  QStringLiteral("默认档案保存失败：%1\n%2").arg(profilePath, error));
+        return showStartupError(QStringLiteral("默认档案保存失败：%1\n%2").arg(profilePath, error));
     }
     windowInterception_ = std::make_unique<WindowInterceptionService>();
-    connect(windowInterception_.get(), &WindowInterceptionService::errorOccurred, this, [](const QString& message) {
-        Logger::instance().log(Logger::Level::Warning, QStringLiteral("Window interception failed: %1").arg(message));
-        Logger::instance().flush();
+    connect(windowInterception_.get(), &WindowInterceptionService::errorOccurred, this, [] {
+        qCWarning(lcWindowInterception) << "Could not apply window interception";
     });
     if (windowInterception_->supported()) windowInterception_->start();
     // init course bar
@@ -141,7 +134,6 @@ bool AppComposer::initInstances()
     connect(componentRegistry_.get(), &CourseBarComponentRegistry::changed, courseBar.get(), &CourseBar::reloadConfig);
     connect(&ConfigManager::instance(), &ConfigManager::courseBarChanged, courseBar.get(), &CourseBar::reloadConfig);
     connect(plugins_.get(), &PluginManager::notification, this, [this](const QString& title, const QString& message) {
-        Logger::instance().log(Logger::Level::Warning, QStringLiteral("Plugin notification (%1): %2").arg(title, message));
         if (courseBar) courseBar->showNotification(title + QStringLiteral(": ") + message);
         showScheduleError(title + QStringLiteral(": ") + message);
     });
@@ -149,10 +141,7 @@ bool AppComposer::initInstances()
         requestExit(TaskbarTrayMenu::RestartExitCode);
         if (!exitAccepted_) {
             auto candidate = ConfigManager::instance().config(); candidate.pluginConfig.recoveryNextStart = false;
-            QString error;
-            if (!ConfigManager::instance().commit(candidate, &error))
-                Logger::instance().log(Logger::Level::Error,
-                                       QStringLiteral("Could not clear plugin recovery mode: %1").arg(error));
+            ConfigManager::instance().commit(candidate);
         }
     });
     connect(&ProfileManager::instance(), &ProfileManager::committed, this, [this] {
@@ -235,10 +224,8 @@ bool AppComposer::initInstances()
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::Context)
             QTimer::singleShot(0, this, &AppComposer::showTrayMenu);
     });
-    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
-        Logger::instance().log(Logger::Level::Warning, "System tray is not available");
-        Logger::instance().flush();
-    }
+    if (!QSystemTrayIcon::isSystemTrayAvailable())
+        qCWarning(lcApp) << "System tray is not available";
     trayIcon_->show();
     update_ = std::make_unique<UpdateService>();
     cloud_->setUpdateService(update_.get(), [this] { return managedExitBlockReason(); });
@@ -253,18 +240,18 @@ bool AppComposer::initInstances()
         if (update_->managedUpdate()) {
             const QString blocked = managedExitBlockReason();
             if (!blocked.isEmpty()) {
-                update_->installationDeferred(blocked);
+                update_->installationDeferred(blocked, "managed_exit_blocked");
                 return;
             }
             const QScopedValueRollback<bool> silent(silentManagedRestart_, true);
             requestExit(TaskbarTrayMenu::UpdateExitCode);
             if (!exitAccepted_ && update_->state() == UpdateService::State::Preparing)
-                update_->installationDeferred(tr("客户端未能准备退出并安装更新。"));
+                update_->installationDeferred(tr("客户端未能准备退出并安装更新。"), "exit_preparation_failed");
             return;
         }
         if (!initialized_ || exitAccepted_ || checkingExit_ || restartPreparing_ || restartAccepted_
             || pluginExitGuardPending_ || pluginExitGuardReady_) {
-            update_->installationDeferred(tr("客户端正在处理另一项退出操作，请稍后重试。"));
+            update_->installationDeferred(tr("客户端正在处理另一项退出操作，请稍后重试。"), "exit_in_progress");
             return;
         }
         requestExit(restartAfterInstall ? TaskbarTrayMenu::UpdateExitCode : TaskbarTrayMenu::UpdateOnQuitExitCode);
@@ -277,22 +264,14 @@ bool AppComposer::initInstances()
     initialized_ = true;
     plugins_->start();
     reminders_->start();
-    {
-        QString cloudError;
-        if (!cloud_->start(&cloudError))
-            Logger::instance().log(Logger::Level::Warning,
-                                   QStringLiteral("Could not start cloud sync: %1").arg(cloudError));
-    }
+    cloud_->start();
     cleanupDateOverrides();
     dateCleanupTimer_ = new QTimer(this);
     dateCleanupTimer_->setObjectName(QStringLiteral("dateScheduleCleanupTimer"));
     dateCleanupTimer_->setInterval(60000);
     connect(dateCleanupTimer_, &QTimer::timeout, this, &AppComposer::cleanupDateOverrides);
     dateCleanupTimer_->start();
-    Logger::instance().log(Logger::Level::Info,
-                           QStringLiteral("AppComposer initialized. Config: %1; Profile: %2")
-                               .arg(configPath, profilePath));
-    Logger::instance().flush();
+    qCInfo(lcApp) << "Application services initialized";
     return true;
 }
 
@@ -335,13 +314,9 @@ void AppComposer::dropInstances()
     pluginUi_.reset();
     plugins_.reset();
     desktopCountdown_.reset();
-    QString error;
-    if (!ConfigManager::instance().save(&error))
-        Logger::instance().log(Logger::Level::Error, QStringLiteral("Could not save configuration: %1").arg(error));
-    if (!ProfileManager::instance().save(&error))
-        Logger::instance().log(Logger::Level::Error, QStringLiteral("Could not save profile: %1").arg(error));
-    Logger::instance().log(Logger::Level::Info, "AppComposer dropped, Application will be stopped");
-    Logger::instance().flush();
+    ConfigManager::instance().save();
+    ProfileManager::instance().save();
+    qCInfo(lcApp) << "Application services stopped";
 }
 
 bool AppComposer::startApp()
@@ -399,8 +374,7 @@ void AppComposer::requestExit(int exitCode)
         if (window) window->setEnabled(false);
     }
     if (trayMenu_) trayMenu_->setEnabled(false);
-    Logger::instance().log(Logger::Level::Info, QStringLiteral("Exit requested: code=%1").arg(exitCode));
-    Logger::instance().flush();
+    qCInfo(lcApp) << "Exit accepted, code" << exitCode;
     if (deferExitForPluginReply_)
         pluginRestartReply_.start(1500);
     else
@@ -701,17 +675,8 @@ void AppComposer::cleanupDateOverrides()
     auto& manager = ProfileManager::instance();
     const auto previousCount = manager.profile().dateOverrides.size();
     const auto today = QDate::currentDate();
-    QString error;
     QList<QDate> canceled;
-    if (!manager.cleanPastDateOverrides(today, &error, &canceled)) {
-        if (error != lastCleanupError_) {
-            Logger::instance().log(Logger::Level::Warning,
-                                   QStringLiteral("Could not clean up date overrides. Will retry: %1").arg(error));
-            Logger::instance().flush(); lastCleanupError_ = error;
-        }
-        return;
-    }
-    lastCleanupError_.clear();
+    if (!manager.cleanPastDateOverrides(today, nullptr, &canceled)) return;
     if (previousCount != manager.profile().dateOverrides.size() || lastCleanupDate_ != today) syncDateAdjustments();
     lastCleanupDate_ = today;
     if (!canceled.isEmpty()) {
@@ -761,8 +726,8 @@ bool AppComposer::prepareToExit(int exitCode)
 {
     if (restartPreparing_ || restartAccepted_) return false;
     const bool updating = TaskbarTrayMenu::isUpdateExitCode(exitCode);
-    const auto deferUpdate = [this, exitCode](const QString& message) {
-        update_->installationDeferred(message);
+    const auto deferUpdate = [this, exitCode](const QString& message, const char* reason) {
+        update_->installationDeferred(message, reason);
         if (exitCode == TaskbarTrayMenu::UpdateOnQuitExitCode) {
             if (trayMenu_)
                 ElaMessageBar::warning(ElaMessageBarType::TopRight, tr("更新暂缓"), message, 5000, trayMenu_.get());
@@ -772,7 +737,7 @@ bool AppComposer::prepareToExit(int exitCode)
     };
     if ((plugins_ && (plugins_->publishing() || plugins_->uninstalling())) || (pluginCenter_ && pluginCenter_->installingPackage())) {
         if (updating) {
-            deferUpdate(tr("插件正在安装或发布，请在操作完成后重试。"));
+            deferUpdate(tr("插件正在安装或发布，请在操作完成后重试。"), "plugin_operation_in_progress");
             return false;
         }
         if (!silentManagedRestart_)
@@ -787,7 +752,7 @@ bool AppComposer::prepareToExit(int exitCode)
             if (!allowed || !initialized_ || shutdown_) {
                 pluginExitGuardPending_ = false;
                 if (TaskbarTrayMenu::isUpdateExitCode(exitCode) && update_)
-                    update_->installationDeferred(tr("已取消退出。安装包已准备好，可以重试。"));
+                    update_->installationDeferred(tr("已取消退出。安装包已准备好，可以重试。"), "plugin_exit_cancelled");
                 if (uiAccessRequest && settingsWindow_) settingsWindow_->setUiAccessSwitching(false);
                 return;
             }
@@ -813,7 +778,7 @@ bool AppComposer::prepareToExit(int exitCode)
         if (exitAccepted) return;
         if (plugins_) plugins_->setWritesBlocked(false);
         if (updating && update_)
-            update_->installationDeferred(tr("已取消退出。安装包已准备好，可以重试。"));
+            update_->installationDeferred(tr("已取消退出。安装包已准备好，可以重试。"), "exit_cancelled");
     });
     if (profileEditorWindow_ && profileEditorWindow_->session()->isDirty()) {
         if (silentManagedRestart_) return false;
@@ -824,15 +789,15 @@ bool AppComposer::prepareToExit(int exitCode)
         const bool restartAfterInstall = exitCode == TaskbarTrayMenu::UpdateExitCode;
         QString error;
         if (!ProfileManager::instance().save(&error) || !ConfigManager::instance().save(&error)) {
-            deferUpdate(tr("无法保存当前数据：%1").arg(error));
+            deferUpdate(tr("无法保存当前数据：%1").arg(error), "save_before_update");
             return false;
         }
         if (update_->managedUpdate() && !cloud_->recordUpdateHandoff(update_->installer().path, &error)) {
-            deferUpdate(error);
+            deferUpdate(error, "record_managed_handoff");
             return false;
         }
         if (!prepareUpdate_ || !prepareUpdate_(update_->installer(), restartAfterInstall, &error)) {
-            deferUpdate(error.isEmpty() ? tr("无法准备安装。") : error);
+            deferUpdate(error.isEmpty() ? tr("无法准备安装。") : error, "prepare_handoff");
             return false;
         }
         update_->transferInstaller();
@@ -842,8 +807,7 @@ bool AppComposer::prepareToExit(int exitCode)
     const bool restarting = exitCode == TaskbarTrayMenu::RestartExitCode;
     if (pendingProfileId_.isEmpty() && !pendingUiAccess_ && (!restarting || !prepareRestart_)) { exitAccepted = true; return true; }
     QString error;
-    auto report = [this, &error](const QString& logMessage, const QString& message) {
-        Logger::instance().log(Logger::Level::Error, QStringLiteral("%1: %2").arg(logMessage, error));
+    const auto report = [this](const QString& message) {
         if (silentManagedRestart_) return;
         if (pendingUiAccess_) QMessageBox::warning(settingsWindow_.get(), tr("增强置顶切换失败"), message);
         else if (settingsWindow_) settingsWindow_->showProfileError(message);
@@ -853,8 +817,7 @@ bool AppComposer::prepareToExit(int exitCode)
     if (!pendingProfileId_.isEmpty()) {
         Profile target;
         if (!ProfileManager::instance().readProfile(pendingProfileId_, target, &error)) {
-            report(QStringLiteral("Could not read the target profile for switching"),
-                   tr("切换失败，目标档案无法读取：%1").arg(error));
+            report(tr("切换失败，目标档案无法读取：%1").arg(error));
             return false;
         }
         candidate.profileName = pendingProfileId_;
@@ -867,20 +830,18 @@ bool AppComposer::prepareToExit(int exitCode)
     if (pendingPluginRecovery_) candidate.pluginConfig.recoveryNextStart = true;
     if (restarting && prepareRestart_) {
         if (!ProfileManager::instance().save(&error)) {
-            report(QStringLiteral("Could not save the profile before restart"),
-                   tr("重启失败，档案保存失败：%1").arg(error));
+            report(tr("重启失败，档案保存失败：%1").arg(error));
             return false;
         }
         if (!prepareRestart_(candidate, dataDirectory_, &error)) {
             if (cancelRestart_) cancelRestart_();
-            report(QStringLiteral("Could not prepare the application restart"), error);
+            report(error);
             return false;
         }
     }
     if (!ConfigManager::instance().commit(candidate, &error)) {
         if (cancelRestart_) cancelRestart_();
-        report(QStringLiteral("Could not save configuration for switching"),
-               tr("切换失败，配置保存失败：%1").arg(error));
+        report(tr("切换失败，配置保存失败：%1").arg(error));
         return false;
     }
     restartAccepted_ = restarting && bool(prepareRestart_);
@@ -957,17 +918,4 @@ void AppComposer::presentWindow(QWidget* window)
     window->show();
     window->raise();
     window->activateWindow();
-}
-
-void AppComposer::printLogo()
-{
-    QFile logoFile(":/res/logo.txt");
-    if (logoFile.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        Logger::instance().print(Logger::Level::Debug, QString(logoFile.readAll()));
-        Logger::instance().print(Logger::Level::Debug, "----------------------------------------------------------------------------------------\n");
-        Logger::instance().print(Logger::Level::Debug, "                                Powered By Aero8m\n");
-        Logger::instance().flush();
-    }
-    logoFile.close();
 }

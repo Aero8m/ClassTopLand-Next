@@ -78,7 +78,15 @@ cmake --build build --parallel
 
 欢迎通过 [Issues](https://github.com/Aero8m/ClassTopLand-Next/issues) 报告问题或提出建议，通过 [Pull Requests](https://github.com/Aero8m/ClassTopLand-Next/pulls) 提交改进。
 
-报告问题时，请说明系统版本、使用的提交或发布版本、复现步骤和预期结果；界面问题可附截图，启动或构建问题可附控制台输出。提交代码前，请确认应用能构建并验证涉及的功能。
+报告问题时，请说明系统版本、使用的提交或发布版本、复现步骤和预期结果。界面问题可附截图，构建问题可附构建输出。
+
+排查运行问题时，先从托盘退出既有实例，再在 PowerShell 中进入程序所在目录并运行以下命令。复现后，从托盘退出程序以结束捕获。
+
+```powershell
+Start-Process -FilePath .\ClassTopLand-Next.exe -RedirectStandardOutput .\classtopland-console.txt -Wait
+```
+
+运行日志使用英文，时间为 UTC。反馈时可以附上包含启动构建信息和问题发生前后记录的片段。分享前请检查 Qt 诊断中是否包含本机路径等个人信息。提交代码前，请确认应用能构建并验证涉及的功能。
 
 ## 致谢
 

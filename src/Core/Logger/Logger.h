@@ -2,6 +2,7 @@
 #define CLASSTOPLAND_NEXT_LOGGER_H
 
 #include <QString>
+#include <QtLogging>
 
 #include <mutex>
 #include <ostream>
@@ -12,10 +13,11 @@ class Logger final
 {
 public:
     enum class Level {
-        Debug, Info, Warning, Error
+        Debug, Info, Warning, Error, Fatal
     };
 
     static Logger& instance();
+    static void handleQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& message);
 
     Logger(const Logger&) = delete;
     Logger& operator=(const Logger&) = delete;
@@ -28,13 +30,14 @@ public:
     void removeOutputStream(std::ostream& stream);
     void clearOutputStreams();
     void addConsoleOutput(bool enableColor = true);
+    static bool consoleIsInteractive();
 
     void setMinimumLevel(Level level);
 
     // Filtered messages succeed without writing. No outputs means failure.
     // A failed stream does not prevent writing to the remaining streams.
     bool log(Level level, std::string_view message);
-    // QString messages are encoded as UTF-8. Standard streams escape non-ASCII characters.
+    // QString messages are encoded as UTF-8.
     bool log(Level level, const QString& message);
     // Keep string literals unambiguous with the QString overload.
     bool log(Level level, const char* message);
@@ -56,7 +59,8 @@ private:
     ~Logger() = default;
 
     // Caller must hold mutex_.
-    bool writeToOutputs(std::string_view plain, std::string_view colored);
+    bool logRecord(Level level, const QString& category, const QString& message);
+    bool writeToOutputs(std::string_view plain, std::string_view colored, bool flush);
 
     std::vector<Output> outputs_;
     Level minimumLevel_ = Level::Debug;

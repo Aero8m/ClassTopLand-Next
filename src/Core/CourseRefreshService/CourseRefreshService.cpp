@@ -1,4 +1,5 @@
 #include "CourseRefreshService.h"
+#include <QLoggingCategory>
 #include "../ProfileManager/ProfileManager.h"
 #include "../DateSchedule/DateSchedule.h"
 
@@ -9,6 +10,8 @@
 #include <utility>
 
 namespace {
+Q_LOGGING_CATEGORY(lcCourseRefresh, "ctx.coursebar")
+
 constexpr int kRefreshIntervalMs = 250;
 constexpr qint64 kReminderSeconds = 120;
 // Resume and large clock corrections synchronize state without replaying events.
@@ -61,12 +64,12 @@ void CourseRefreshService::setWeekReferenceDate(const QDate& date)
 void CourseRefreshService::setTemporaryWeekday(int weekday)
 {
     if (weekday < 1 || weekday > 7) {
-        reportError(QStringLiteral("Temporary weekday must be 1..7"));
+        reportError(QStringLiteral("Temporary weekday must be 1..7"), "invalid_weekday");
         return;
     }
     const QDateTime now = clock_();
     if (!now.isValid()) {
-        reportError(QStringLiteral("Clock returned an invalid date/time"));
+        reportError(QStringLiteral("Clock returned an invalid date/time"), "invalid_clock");
         return;
     }
     temporarySchedule_.reset();
@@ -79,7 +82,7 @@ void CourseRefreshService::setTemporarySchedule(const DaySchedule& schedule)
 {
     const QDateTime now = clock_();
     if (!now.isValid()) {
-        reportError(QStringLiteral("Clock returned an invalid date/time"));
+        reportError(QStringLiteral("Clock returned an invalid date/time"), "invalid_clock");
         return;
     }
     temporaryWeekday_ = 0;
@@ -121,10 +124,11 @@ void CourseRefreshService::reloadTable()
     refresh();
 }
 
-void CourseRefreshService::reportError(const QString& message)
+void CourseRefreshService::reportError(const QString& message, const char* reason)
 {
     if (lastError_ == message) return;
     lastError_ = message;
+    qCWarning(lcCourseRefresh) << "Course refresh failed, reason" << reason;
     emit errorOccurred(message);
 }
 
@@ -235,7 +239,7 @@ void CourseRefreshService::refresh()
     const QDateTime now = clock_();
     if (!now.isValid()) {
         previousTime_ = {};
-        reportError(QStringLiteral("Clock returned an invalid date/time"));
+        reportError(QStringLiteral("Clock returned an invalid date/time"), "invalid_clock");
         return;
     }
     if (temporaryDate_.isValid() && temporaryDate_ != now.date()) {
@@ -268,7 +272,7 @@ void CourseRefreshService::refresh()
     if (changed) emit stateChanged(publishedState);
     if (table_.revision != publishedTable.revision) return;
     if (!publishedTable.valid) {
-        reportError(publishedTable.error);
+        reportError(publishedTable.error, "invalid_schedule");
     } else {
         lastError_.clear();
         for (const Event& event : events) {

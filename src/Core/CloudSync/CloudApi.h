@@ -23,6 +23,7 @@ public:
     struct Reply
     {
         int status = 0;
+        int networkError = 0;
         QByteArray body;
         // Header names are lower-case.
         QHash<QString, QString> headers;

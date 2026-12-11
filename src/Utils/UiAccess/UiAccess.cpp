@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
+#include <QLoggingCategory>
 #include <QUuid>
 #include <vector>
 
@@ -24,6 +25,8 @@
 namespace UiAccess {
 #ifdef Q_OS_WIN
 namespace {
+Q_LOGGING_CATEGORY(lcUiAccess, "ctx.uiaccess")
+
 using Microsoft::WRL::ComPtr;
 constexpr DWORD timeoutMs = 30000;
 constexpr auto prefix = "--ctl-uiaccess-";
@@ -372,14 +375,24 @@ bool finishStartup(const Startup& startup, QString* error) {
     const auto& handoff = startup.handshake;
     if (!handoff) return true;
     handoff->result->childPid = GetCurrentProcessId();
-    if (!SetEvent(handoff->ready.value)) return fail(error, systemError(GetLastError()));
+    if (!SetEvent(handoff->ready.value)) {
+        const DWORD code = GetLastError();
+        qCWarning(lcUiAccess) << "Could not acknowledge startup, Win32 code" << code;
+        return fail(error, systemError(code));
+    }
     const DWORD decision = waitFor({handoff->go.value, handoff->canceled.value, handoff->parent.value}, timeoutMs, true);
     if (decision != WAIT_OBJECT_0) {
-        handoff->reject(decision == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_CANCELLED);
+        const DWORD code = decision == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_CANCELLED;
+        handoff->reject(code);
+        qCWarning(lcUiAccess) << "Startup handoff stopped before authorization, Win32 code" << code;
         return fail(error, QStringLiteral("重启交接已取消或超时。"));
     }
-    if (waitFor({handoff->parent.value, handoff->canceled.value}, timeoutMs, true) != WAIT_OBJECT_0)
+    const DWORD parentResult = waitFor({handoff->parent.value, handoff->canceled.value}, timeoutMs, true);
+    if (parentResult != WAIT_OBJECT_0) {
+        qCWarning(lcUiAccess) << "Startup handoff stopped while waiting for the previous process, wait result" << parentResult;
         return fail(error, QStringLiteral("旧实例尚未退出，已取消新实例启动。"));
+    }
+    qCInfo(lcUiAccess) << "Startup handoff completed";
     return true;
 }
 
@@ -390,14 +403,21 @@ bool Restart::prepare(bool enable, const QString& dataDirectory, const QStringLi
     cancel();
     committed_ = false;
     Handle self;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &self.value))
-        return fail(error, QStringLiteral("读取当前进程令牌失败：%1").arg(systemError(GetLastError())));
-    if (lowIntegrity(self.value))
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &self.value)) {
+        const DWORD code = GetLastError();
+        qCWarning(lcUiAccess) << "Could not read the process token, Win32 code" << code;
+        return fail(error, QStringLiteral("读取当前进程令牌失败：%1").arg(systemError(code)));
+    }
+    if (lowIntegrity(self.value)) {
+        qCWarning(lcUiAccess) << "Restart preparation blocked by low process integrity";
         return fail(error, QStringLiteral("当前程序以低完整性级别运行，无法进行 UIAccess 权限切换。"
                                          "请从正常桌面环境重新构建并启动，检查 EXE 是否带有 Low 完整性标签。"));
-    if (tokenFlag(self.value, TokenIsAppContainer))
+    }
+    if (tokenFlag(self.value, TokenIsAppContainer)) {
+        qCWarning(lcUiAccess) << "Restart preparation blocked by AppContainer";
         return fail(error, QStringLiteral("当前程序运行在 AppContainer 沙箱中，无法进行 UIAccess 权限切换。"
                                          "请从 CLion 或资源管理器正常启动程序。"));
+    }
     auto handoff = std::make_shared<Handshake>();
     handoff->name = QStringLiteral("Local\\ClassTopLand.UiAccess.%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     handoff->sid = currentSid();
@@ -405,10 +425,15 @@ bool Restart::prepare(bool enable, const QString& dataDirectory, const QStringLi
     handoff->targetEnabled = enable;
     handoff->dataDirectory = QDir(dataDirectory).absolutePath();
     handoff->arguments = arguments;
-    if (handoff->sid.isEmpty()) return fail(error, QStringLiteral("无法读取当前用户标识。"));
+    if (handoff->sid.isEmpty()) {
+        qCWarning(lcUiAccess) << "Could not read the current user identifier for restart";
+        return fail(error, QStringLiteral("无法读取当前用户标识。"));
+    }
     QString channelError;
-    if (!handoff->open(true, &channelError))
+    if (!handoff->open(true, &channelError)) {
+        qCWarning(lcUiAccess) << "Could not create the restart handoff channel";
         return fail(error, QStringLiteral("创建重启交接通道失败：%1").arg(channelError));
+    }
     handshake_ = handoff;
     DWORD code = ERROR_SUCCESS;
     if (enable && !enabled()) {
@@ -449,6 +474,7 @@ bool Restart::prepare(bool enable, const QString& dataDirectory, const QStringLi
         }
     }
     if (code) {
+        qCWarning(lcUiAccess) << "Could not prepare restart, Win32 code" << code;
         cancel();
         return fail(error, code == ERROR_CANCELLED ? QStringLiteral("已取消管理员授权，继续使用原来的置顶模式。")
                     : code == ERROR_ACCESS_DENIED ? QStringLiteral("权限切换被拒绝。请使用当前用户的管理员授权，或检查系统安全策略。")
@@ -457,7 +483,14 @@ bool Restart::prepare(bool enable, const QString& dataDirectory, const QStringLi
     return true;
 }
 void Restart::commit() {
-    if (handshake_ && SetEvent(handshake_->go.value)) committed_ = true;
+    if (!handshake_) return;
+    if (SetEvent(handshake_->go.value)) {
+        committed_ = true;
+        qCInfo(lcUiAccess) << "Restart handoff signaled";
+    } else {
+        const DWORD code = GetLastError();
+        qCWarning(lcUiAccess) << "Could not signal restart handoff, Win32 code" << code;
+    }
 }
 void Restart::cancel() {
     if (handshake_ && !committed_) handshake_->reject(ERROR_CANCELLED);

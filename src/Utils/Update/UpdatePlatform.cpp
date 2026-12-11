@@ -6,11 +6,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <vector>
 
 namespace {
+Q_LOGGING_CATEGORY(lcUpdatePlatform, "ctx.update")
+
 bool extractLauncher(const QString& path)
 {
     const auto resource = FindResource(nullptr, TEXT("CTL_UPDATE_LAUNCHER"), RT_RCDATA);
@@ -111,46 +114,48 @@ bool UpdatePlatform::Handoff::prepare(const UpdateInstaller& installer, const QS
                                       const QString& workingDirectory, bool restartAfterInstall, QString* error)
 {
     using namespace UpdateWindows;
+    const auto fail = [error](const char* stage, const QString& message, DWORD code = ERROR_SUCCESS) {
+        qCWarning(lcUpdatePlatform) << "Update handoff preparation failed, stage" << stage << "Win32 code" << code;
+        *error = message;
+        return false;
+    };
     if (commit_ || !supported() || installer.sha256.size() != 32 || installer.size <= 0
         || !QFileInfo(installer.path).isFile()) {
-        *error = QStringLiteral("当前无法准备安装。");
-        return false;
+        return fail("validate_installer", QStringLiteral("当前无法准备安装。"));
     }
 
     const QFileInfo package(installer.path);
     const auto helper = package.dir().filePath(QString::fromWCharArray(LauncherName));
     if (!extractLauncher(helper)) {
-        *error = QStringLiteral("无法准备更新辅助程序。");
-        return false;
+        return fail("extract_launcher", QStringLiteral("无法准备更新辅助程序。"));
     }
 
     SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
     Handle gate(CreateEventW(&inheritable, TRUE, FALSE, GateName));
     const DWORD gateError = GetLastError();
     if (!gate || gateError == ERROR_ALREADY_EXISTS) {
-        *error = gateError == ERROR_ALREADY_EXISTS || gateError == ERROR_ACCESS_DENIED
+        return fail("acquire_installation_gate", gateError == ERROR_ALREADY_EXISTS || gateError == ERROR_ACCESS_DENIED
             ? QStringLiteral("另一个安装正在进行。")
-            : winError(QStringLiteral("无法锁定安装目录。"), gateError);
-        return false;
+            : winError(QStringLiteral("无法锁定安装目录。"), gateError), gateError);
     }
     Handle parent(OpenProcess(SYNCHRONIZE, TRUE, GetCurrentProcessId()));
     Handle commit(CreateEventW(&inheritable, TRUE, FALSE, nullptr));
     if (!parent || !commit) {
-        *error = winError(QStringLiteral("无法准备退出交接。"), GetLastError());
-        return false;
+        const DWORD code = GetLastError();
+        return fail("open_handoff_handles", winError(QStringLiteral("无法准备退出交接。"), code), code);
     }
 
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
     if (!bytes) {
-        *error = winError(QStringLiteral("无法准备安装进程。"), GetLastError());
-        return false;
+        const DWORD code = GetLastError();
+        return fail("query_process_attributes", winError(QStringLiteral("无法准备安装进程。"), code), code);
     }
     std::vector<unsigned char> buffer(bytes);
     auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
     if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) {
-        *error = winError(QStringLiteral("无法准备安装进程。"), GetLastError());
-        return false;
+        const DWORD code = GetLastError();
+        return fail("initialize_process_attributes", winError(QStringLiteral("无法准备安装进程。"), code), code);
     }
 
     const auto nativeHelper = QDir::toNativeSeparators(helper).toStdWString();
@@ -177,8 +182,7 @@ bool UpdatePlatform::Handoff::prepare(const UpdateInstaller& installer, const QS
     const DWORD startError = GetLastError();
     DeleteProcThreadAttributeList(list);
     if (!started) {
-        *error = winError(QStringLiteral("无法启动更新辅助程序。"), startError);
-        return false;
+        return fail("start_launcher", winError(QStringLiteral("无法启动更新辅助程序。"), startError), startError);
     }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
@@ -188,5 +192,11 @@ bool UpdatePlatform::Handoff::prepare(const UpdateInstaller& installer, const QS
 
 void UpdatePlatform::Handoff::commit()
 {
-    if (commit_) SetEvent(commit_);
+    if (!commit_) return;
+    if (SetEvent(commit_)) {
+        qCInfo(lcUpdatePlatform) << "Update handoff signaled";
+    } else {
+        const DWORD code = GetLastError();
+        qCWarning(lcUpdatePlatform) << "Could not signal update handoff, Win32 code" << code;
+    }
 }

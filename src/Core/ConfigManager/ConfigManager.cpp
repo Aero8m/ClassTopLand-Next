@@ -1,4 +1,5 @@
 #include "ConfigManager.h"
+#include <QLoggingCategory>
 
 #include <QDir>
 #include <QFile>
@@ -14,6 +15,14 @@
 #include <utility>
 
 namespace {
+Q_LOGGING_CATEGORY(lcConfig, "ctx.config")
+
+void reportFailure(ConfigManager::LoadDiagnostics diagnostics, const char* operation, const char* stage, int code = 0)
+{
+    if (diagnostics == ConfigManager::LoadDiagnostics::Enabled)
+        qCWarning(lcConfig) << operation << "failed, stage" << stage << "code" << code;
+}
+
 constexpr int kFormatVersion = 2;
 
 bool fail(QString* error, const QString& message)
@@ -442,10 +451,14 @@ ConfigManager& ConfigManager::instance()
     return manager;
 }
 
-bool ConfigManager::load(const QString& filePath, QString* error)
+bool ConfigManager::load(const QString& filePath, QString* error, LoadDiagnostics diagnostics)
 {
     if (error) error->clear();
-    if (filePath.trimmed().isEmpty()) return fail(error, QStringLiteral("Config file path is empty"));
+    const auto loadFailed = [error, diagnostics](const char* stage, const QString& message, int code = 0) {
+        reportFailure(diagnostics, "Configuration load", stage, code);
+        return fail(error, message);
+    };
+    if (filePath.trimmed().isEmpty()) return loadFailed("path", QStringLiteral("Config file path is empty"));
     const QString path = QFileInfo(filePath).absoluteFilePath();
     if (!QFileInfo::exists(path)) {
         config_ = Config{};
@@ -455,22 +468,25 @@ bool ConfigManager::load(const QString& filePath, QString* error)
     }
 
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return fail(error, file.errorString());
+    if (!file.open(QIODevice::ReadOnly)) return loadFailed("open", file.errorString(), file.error());
     const QByteArray contents = file.readAll();
-    if (file.error() != QFileDevice::NoError) return fail(error, file.errorString());
+    if (file.error() != QFileDevice::NoError) return loadFailed("read", file.errorString(), file.error());
     file.close(); // Windows must release the read handle before atomic v1 migration.
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(contents, &parseError);
     if (parseError.error != QJsonParseError::NoError)
-        return fail(error, QStringLiteral("Invalid config JSON: %1").arg(parseError.errorString()));
-    if (!document.isObject()) return fail(error, QStringLiteral("Config JSON root must be an object"));
+        return loadFailed("parse", QStringLiteral("Invalid config JSON: %1").arg(parseError.errorString()), parseError.error);
+    if (!document.isObject()) return loadFailed("root", QStringLiteral("Config JSON root must be an object"));
 
     Config loaded;
-    if (!fromJson(document.object(), loaded, error)) return false;
+    if (!fromJson(document.object(), loaded, error)) {
+        reportFailure(diagnostics, "Configuration load", "validate");
+        return false;
+    }
     if (document.object().value(QStringLiteral("version")).toInt() == 1) {
         const auto previousPath = filePath_;
         filePath_ = path;
-        if (!writeConfig(loaded, error)) { filePath_ = previousPath; return false; }
+        if (!writeConfig(loaded, error, diagnostics)) { filePath_ = previousPath; return false; }
     }
     config_ = std::move(loaded);
     filePath_ = path;
@@ -517,18 +533,25 @@ bool ConfigManager::commit(const Config& candidate, QString* error)
     return true;
 }
 
-bool ConfigManager::writeConfig(const Config& candidate, QString* error) const
+bool ConfigManager::writeConfig(const Config& candidate, QString* error, LoadDiagnostics diagnostics) const
 {
     if (error) error->clear();
-    if (filePath_.isEmpty()) return fail(error, QStringLiteral("No config file path has been loaded"));
-    if (!validate(candidate, error)) return false;
+    const auto saveFailed = [error, diagnostics](const char* stage, const QString& message, int code = 0) {
+        reportFailure(diagnostics, "Configuration save", stage, code);
+        return fail(error, message);
+    };
+    if (filePath_.isEmpty()) return saveFailed("path", QStringLiteral("No config file path has been loaded"));
+    if (!validate(candidate, error)) {
+        reportFailure(diagnostics, "Configuration save", "validate");
+        return false;
+    }
     if (!QDir().mkpath(QFileInfo(filePath_).absolutePath()))
-        return fail(error, QStringLiteral("Cannot create config directory"));
+        return saveFailed("create_directory", QStringLiteral("Cannot create config directory"));
 
     QSaveFile file(filePath_);
-    if (!file.open(QIODevice::WriteOnly)) return fail(error, file.errorString());
+    if (!file.open(QIODevice::WriteOnly)) return saveFailed("open", file.errorString(), file.error());
     const QByteArray contents = QJsonDocument(toJson(candidate)).toJson(QJsonDocument::Indented);
-    if (file.write(contents) != contents.size()) return fail(error, file.errorString());
-    if (!file.commit()) return fail(error, file.errorString());
+    if (file.write(contents) != contents.size()) return saveFailed("write", file.errorString(), file.error());
+    if (!file.commit()) return saveFailed("commit", file.errorString(), file.error());
     return true;
 }

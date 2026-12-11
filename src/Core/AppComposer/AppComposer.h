@@ -2,7 +2,6 @@
 #define CLASSTOPLAND_NEXT_APPCOMPOSER_H
 #include<QObject>
 #include"../ProfileManager/ProfileManager.h"
-#include"../Logger/Logger.h"
 #include"../ConfigManager/ConfigManager.h"
 #include"../../CourseBar/CourseBar.h"
 #include<QDir>
@@ -78,7 +77,6 @@ private slots:
 private:
     bool initInstances();
     void dropInstances();
-    void printLogo();
     void showScheduleError(const QString& message);
     AgentService* agentService();
     void createSettingsWindow();
@@ -136,7 +134,6 @@ private:
     std::unique_ptr<SwapClassesWindow> swapWindow_;
     std::unique_ptr<RescheduleWindow> rescheduleWindow_;
     QTimer* dateCleanupTimer_ = nullptr;
-    QString lastCleanupError_;
     QDate lastCleanupDate_;
     bool swapWindowPositioned_ = false;
     bool rescheduleWindowPositioned_ = false;

@@ -1,8 +1,6 @@
 #include "Countdown.h"
 #include "../../CourseBarLabel.h"
 
-#include "../../../Core/Logger/Logger.h"
-
 #include <QFontMetrics>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -32,10 +30,6 @@ Countdown::Countdown(CourseRefreshService::Clock clock, CourseRefreshService* se
 
     service_ = service ? service : new CourseRefreshService(std::move(clock), this);
     connect(service_, &CourseRefreshService::stateChanged, this, &Countdown::applyState);
-    connect(service_, &CourseRefreshService::errorOccurred, this, [](const QString& message) {
-        Logger::instance().log(Logger::Level::Error, QStringLiteral("Countdown: %1").arg(message));
-        Logger::instance().flush();
-    });
     if (service_->isRunning()) { applyState(service_->state()); }
     else service_->start();
 }

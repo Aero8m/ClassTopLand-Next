@@ -8,12 +8,12 @@
 #include "../ConfigManager/ConfigManager.h"
 #include "../ProfileManager/ProfileManager.h"
 #include "../ThemeManager/ThemeManager.h"
-#include "../Logger/Logger.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLoggingCategory>
 #include <QTimer>
 #include <QUrl>
 #include <QRegularExpression>
@@ -22,6 +22,8 @@
 
 namespace
 {
+Q_LOGGING_CATEGORY(lcPlugins, "ctx.plugins")
+
 using namespace std::chrono_literals;
 constexpr auto automaticReloadDelay = 2s;
 constexpr auto automaticReloadRecoveryTime = 60s;
@@ -115,6 +117,7 @@ void PluginManager::start()
     QString recoveryError;
     if (!workspace_->recover(&recoveryError)) {
         recovery_ = true;
+        qCWarning(lcPlugins) << "Plugin workspace recovery failed, starting in recovery mode";
         emit notification(QStringLiteral("插件恢复失败，已进入恢复模式"), recoveryError);
     }
     auto candidate = ConfigManager::instance().config();
@@ -122,10 +125,7 @@ void PluginManager::start()
     {
         recovery_ = true;
         candidate.pluginConfig.recoveryNextStart = false;
-        QString error;
-        if (!ConfigManager::instance().commit(candidate, &error))
-            Logger::instance().log(Logger::Level::Warning,
-                                   QStringLiteral("Could not clear plugin recovery mode: %1").arg(error));
+        ConfigManager::instance().commit(candidate);
     }
     scan();
     courses_->start();
@@ -385,6 +385,8 @@ void PluginManager::fault(const std::shared_ptr<Record> &record, const QString &
         (record->automaticReload == Record::AutomaticReload::Available ||
          (record->runningSince.isValid() && record->runningSince.durationElapsed() >= automaticReloadRecoveryTime)))
         record->automaticReload = Record::AutomaticReload::Pending;
+    qCWarning(lcPlugins).noquote() << "Plugin runtime fault, id" << record->manifest.id
+                                  << "reload pending" << (record->automaticReload == Record::AutomaticReload::Pending);
     record->failure = message.left(8192);
     record->logs.append(QStringLiteral("ERROR ") + record->failure);
     while (record->logs.size() > 200)
@@ -661,7 +663,7 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
             record->logs.append(audit);
             while (record->logs.size() > 200)
                 record->logs.removeFirst();
-            Logger::instance().log(Logger::Level::Info, audit);
+            qCInfo(lcPlugins).noquote() << audit;
         }
         if (record->generation == generation && record->runtime && record->state != QStringLiteral("停止中")) {
             const bool acknowledge = method == QStringLiteral("settings.manage") && error.isEmpty() &&

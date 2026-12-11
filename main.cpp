@@ -1,10 +1,15 @@
 #include <QApplication>
 #include <QDir>
+#include <QFile>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTimer>
 #include <ElaApplication.h>
+#include "BuildInfo.h"
 #include "src/Core/AppComposer/AppComposer.h"
+#include "src/Core/Logger/Logger.h"
 #include "src/Core/Plugins/PluginPackageArchive.h"
 #include "src/Core/Plugins/PluginPreview.h"
 #include "src/TaskbarTrayMenu/TaskbarTrayMenu.h"
@@ -16,6 +21,22 @@
 #endif
 
 namespace {
+Q_LOGGING_CATEGORY(lcStartup, "ctx.startup")
+
+void printStartupLogo()
+{
+    if (!Logger::consoleIsInteractive()) return;
+
+    QFile logo(QStringLiteral(":/res/logo.txt"));
+    if (!logo.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+
+    auto& logger = Logger::instance();
+    logger.print(Logger::Level::Debug, QString::fromUtf8(logo.readAll()));
+    logger.print(Logger::Level::Debug, "----------------------------------------------------------------------------------------\n"
+                                      "                                Powered By Aero8m\n");
+    logger.flush();
+}
+
 std::optional<int> acquireInstance(SingleInstance& instance, const QString &dataDirectory, const QString &package,
                                    int& argc, char* argv[])
 {
@@ -31,23 +52,37 @@ std::optional<int> acquireInstance(SingleInstance& instance, const QString &data
     }
     if (result == SingleInstance::Result::AlreadyRunning && !package.isEmpty()) {
         error = PluginPackageChannel::forward(dataDirectory, package);
-        if (error.isEmpty()) return 0;
+        if (error.isEmpty()) {
+            qCInfo(lcStartup) << "Forwarded plugin package to the running instance";
+            return 0;
+        }
+        qCWarning(lcStartup) << "Could not forward plugin package to the running instance";
         QMessageBox::information(nullptr, QStringLiteral("无法打开插件包"), error);
-    } else if (result == SingleInstance::Result::AlreadyRunning)
+    } else if (result == SingleInstance::Result::AlreadyRunning) {
+        qCInfo(lcStartup) << "Startup skipped because another instance is running";
         QMessageBox::information(nullptr, QStringLiteral("程序已经运行"),
                                  QStringLiteral("ClassTopLand Next 已经运行，请在系统托盘中打开已有程序。"));
-    else
+    } else {
+        qCCritical(lcStartup) << "Could not acquire the application data directory lock";
         QMessageBox::critical(nullptr, QStringLiteral("启动失败"), error);
+    }
     return 1;
 }
 }
 
 int main(int argc, char* argv[])
 {
-    for(int index=1;index<argc;++index)
-        if(QString::fromLocal8Bit(argv[index])==QStringLiteral("--plugin-preview")) return runPluginPreview(argc,argv);
+    for (int index = 1; index < argc; ++index)
+        if (QString::fromLocal8Bit(argv[index]) == QStringLiteral("--plugin-preview")) return runPluginPreview(argc, argv);
+    Logger::instance().addConsoleOutput();
+    const auto previousHandler = qInstallMessageHandler(Logger::handleQtMessage);
+    const auto restoreHandler = qScopeGuard([previousHandler] { qInstallMessageHandler(previousHandler); });
+    printStartupLogo();
+    qCInfo(lcStartup) << "Starting ClassTopLand Next, build" << CTX_UPDATE_BUILD_NUMBER
+                      << "commit" << CTX_BUILD_COMMIT << "configuration" << CTX_BUILD_TYPE;
 #ifdef Q_OS_WIN
     if (UpdatePlatform::installationBusy()) {
+        qCWarning(lcStartup) << "Startup blocked by an update in progress";
         QApplication application(argc, argv);
         QMessageBox::information(nullptr, QStringLiteral("正在更新"),
                                  QStringLiteral("请等待 ClassTopLand Next 安装完成。"));
@@ -55,7 +90,11 @@ int main(int argc, char* argv[])
     }
 #endif
     const auto startup = UiAccess::inspectStartup(argc, argv, DATA_PATH);
-    if (startup.exitRequested) return startup.exitCode;
+    if (startup.exitRequested) {
+        if (startup.exitCode)
+            qCWarning(lcStartup) << "UIAccess startup request failed, code" << startup.exitCode;
+        return startup.exitCode;
+    }
     auto runtimeArguments = startup.arguments;
     QString package;
     const auto installFlag = QStringLiteral("--install-plugin");
@@ -63,6 +102,7 @@ int main(int argc, char* argv[])
     if (installIndex >= 0) {
         const auto path = runtimeArguments.value(installIndex + 1);
         if (runtimeArguments.count(installFlag) != 1 || !Plugins::PackageArchive::hasSuffix(path)) {
+            qCWarning(lcStartup) << "Invalid plugin package launch arguments";
             QApplication application(argc, argv);
             QMessageBox::critical(nullptr, QStringLiteral("无法打开插件包"), QStringLiteral("请提供一个 .ctxpkg 文件路径。"));
             return 1;
@@ -81,7 +121,8 @@ int main(int argc, char* argv[])
     const QString configPath = QDir(startup.dataDirectory).filePath(QStringLiteral("MainConfig.json"));
     // Bootstrap before Qt creates native windows. Malformed config is reported
     // by AppComposer's existing startup path, without prompting for elevation.
-    if (UiAccess::supported() && !startup.handshake && ConfigManager::instance().load(configPath)) {
+    if (UiAccess::supported() && !startup.handshake &&
+        ConfigManager::instance().load(configPath, nullptr, ConfigManager::LoadDiagnostics::Deferred)) {
         const bool requested = ConfigManager::instance().config().courseBarConfig.uiAccessEnabled;
         if (requested != UiAccess::enabled()) {
             UiAccess::Restart restart;
@@ -91,6 +132,7 @@ int main(int argc, char* argv[])
                 restart.commit();
                 return 0;
             }
+            qCWarning(lcStartup) << "Falling back to the current UIAccess mode, enabled" << UiAccess::enabled();
             Config fallback = ConfigManager::instance().config();
             fallback.courseBarConfig.uiAccessEnabled = UiAccess::enabled();
             startupUiAccessOverride = fallback.courseBarConfig.uiAccessEnabled;
@@ -105,8 +147,7 @@ int main(int argc, char* argv[])
     QApplication::setApplicationName(QStringLiteral("ClassTopLand Next"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/icon.png")));
     eApp->init();
-    QString handoffError;
-    if (!UiAccess::finishStartup(startup, &handoffError)) return 1;
+    if (!UiAccess::finishStartup(startup, nullptr)) return 1;
     if (startup.handshake)
         if (const auto result = acquireInstance(instance, startup.dataDirectory, package, argc, argv)) return *result;
 
@@ -138,18 +179,17 @@ int main(int argc, char* argv[])
             return app.openPluginPackage(path);
         });
         if (!packageChannel.start())
-            Logger::instance().log(Logger::Level::Warning, QStringLiteral("Unable to receive plugin package handoffs: %1")
-                                   .arg(packageChannel.errorString()));
+            qCWarning(lcStartup) << "Could not start the plugin package handoff listener";
         if (!package.isEmpty()) {
             QTimer::singleShot(0, &app, [&app, package] {
                 const auto error = app.openPluginPackage(package);
-                if (!error.isEmpty()) QMessageBox::information(nullptr, QStringLiteral("无法打开插件包"), error);
+                if (!error.isEmpty()) {
+                    qCWarning(lcStartup) << "Could not open the plugin package from the launch request";
+                    QMessageBox::information(nullptr, QStringLiteral("无法打开插件包"), error);
+                }
             });
         }
         if (!startupError.isEmpty()) {
-            Logger::instance().log(Logger::Level::Warning,
-                                   QStringLiteral("Could not start in the configured UIAccess mode: %1").arg(startupError));
-            Logger::instance().flush();
             QTimer::singleShot(0, &a, [startupError] {
                 QMessageBox::warning(nullptr, QStringLiteral("增强置顶启动失败"), startupError);
             });
@@ -177,12 +217,13 @@ int main(int argc, char* argv[])
         instance.release();
         if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), runtimeArguments, workingDirectory)) {
             const QString error = QStringLiteral("无法重启 ClassTopLand-Next，请手动重新启动应用。");
-            Logger::instance().log(Logger::Level::Error, "Could not restart ClassTopLand-Next. Please restart the application manually.");
-            Logger::instance().flush();
+            qCCritical(lcStartup) << "Could not launch the replacement application process";
             QMessageBox::critical(nullptr, QStringLiteral("重启失败"), error);
             return 1;
         }
+        qCInfo(lcStartup) << "Launched the replacement application process";
         return 0;
     }
+    qCInfo(lcStartup) << "Application exited, code" << exitCode;
     return exitCode;
 }

@@ -2,16 +2,20 @@
 #include "../../CourseBarLabel.h"
 #include "../../CourseBarItem.h"
 
-#include "../../../Core/Logger/Logger.h"
 #include "../../../Core/ThemeManager/ThemeManager.h"
 
 #include <QLabel>
+#include <QLoggingCategory>
 #include <QPainter>
 #include <QProgressBar>
 #include <QResizeEvent>
 #include <QStackedLayout>
 
 #include <utility>
+
+namespace {
+Q_LOGGING_CATEGORY(lcCourseView, "ctx.coursebar")
+}
 
 // The service owns time calculations; presentation is shared with plugin items.
 class CourseBlock final : public CourseBarItem
@@ -65,7 +69,6 @@ CourseView::CourseView(CourseRefreshService::Clock clock, CourseRefreshService* 
     service_ = service ? service : new CourseRefreshService(std::move(clock), this);
     connect(service_, &CourseRefreshService::tableChanged, this, &CourseView::applyTable);
     connect(service_, &CourseRefreshService::stateChanged, this, &CourseView::applyState);
-    connect(service_, &CourseRefreshService::errorOccurred, this, &CourseView::logError);
     if (service_->isRunning()) { applyTable(service_->table()); applyState(service_->state()); }
     else service_->start();
 }
@@ -159,7 +162,7 @@ void CourseView::applyState(const CourseRefreshService::State& state)
         if (!showingStatus_ && !activeBlock_) {
             showingStatus_ = true;
             status_->setText(tr("课表不可用"));
-            logError(QStringLiteral("CourseView received an invalid course index"));
+            qCWarning(lcCourseView) << "Course view received an invalid course index";
         }
     }
     visualState_ = state;
@@ -169,11 +172,6 @@ void CourseView::applyState(const CourseRefreshService::State& state)
     updateContentSize();
 }
 
-void CourseView::logError(const QString& message)
-{
-    Logger::instance().log(Logger::Level::Error, QStringLiteral("CourseView: %1").arg(message));
-    Logger::instance().flush();
-}
 
 void CourseView::updateMetrics()
 {

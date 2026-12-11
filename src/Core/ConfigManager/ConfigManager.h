@@ -20,7 +20,8 @@ public:
     // A missing file means a new, default config. A malformed file is an error.
     // Missing settings sections use the defaults from the model (including empty window rules).
     // The supplied path is retained only when loading succeeds.
-    bool load(const QString& filePath, QString* error = nullptr);
+    enum class LoadDiagnostics { Enabled, Deferred };
+    bool load(const QString& filePath, QString* error = nullptr, LoadDiagnostics diagnostics = LoadDiagnostics::Enabled);
     bool save(QString* error = nullptr) const;
     bool commit(const Config& candidate, QString* error = nullptr);
     // Validate a candidate without writing it, so callers that apply external
@@ -35,7 +36,7 @@ signals:
 
 private:
     ConfigManager() = default;
-    bool writeConfig(const Config& candidate, QString* error) const;
+    bool writeConfig(const Config& candidate, QString* error, LoadDiagnostics diagnostics = LoadDiagnostics::Enabled) const;
 
     Config config_{};
     QString filePath_;

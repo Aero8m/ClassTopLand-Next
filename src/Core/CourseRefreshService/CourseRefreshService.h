@@ -102,7 +102,7 @@ private:
     TableSnapshot resolveTable(const QDate& date) const;
     State calculateState(const QDateTime& now) const;
     QList<Event> detectEvents(const QDateTime& now);
-    void reportError(const QString& message);
+    void reportError(const QString& message, const char* reason);
 
     QTimer* timer_;
     Clock clock_;

@@ -108,6 +108,7 @@ void CloudApi::send(QNetworkReply* reply, Handler handler)
                 result.body = transfer->body + reply->readAll();
                 const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
                 if (status.isValid()) result.status = status.toInt();
+                result.networkError = reply->error();
                 const auto pairs = reply->rawHeaderPairs();
                 for (const auto& pair : pairs) {
                     result.headers.insert(QString::fromLatin1(pair.first).toLower(),
@@ -127,9 +128,8 @@ void CloudApi::send(QNetworkReply* reply, Handler handler)
                         result.transportDiagnostic = QStringLiteral("Connection refused");
                     } else {
                         const auto errors = QMetaEnum::fromType<QNetworkReply::NetworkError>();
-                        result.transportDiagnostic = QStringLiteral("Network error %1 (%2): %3")
-                            .arg(reply->error()).arg(QString::fromLatin1(errors.valueToKey(reply->error())),
-                                                     result.transportError);
+                        result.transportDiagnostic = QStringLiteral("Network error %1 (%2)")
+                            .arg(reply->error()).arg(QString::fromLatin1(errors.valueToKey(reply->error())));
                     }
                 }
                 result.message = serverMessage(result.body);

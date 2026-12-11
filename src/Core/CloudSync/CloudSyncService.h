@@ -112,7 +112,7 @@ private:
     void applyContent(quint64 token, const Cloud::Target& target, int attempt,
                       const QByteArray& contents, Step done);
     void failChannel(quint64 token, const Cloud::Target& target, int attempt,
-                     const QString& result, const QString& reason, Step done);
+                     const QString& result, const QString& reason, Step done, const QString& diagnostic = {});
     void completeChannel(quint64 token, const Cloud::Target& target, int attempt,
                          const QString& result, const QString& reason, bool applied, Step done);
 

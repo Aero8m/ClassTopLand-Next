@@ -3,6 +3,7 @@
 #include <array>
 #include <bcrypt.h>
 #include <cwchar>
+#include <iterator>
 #include <memory>
 #include <shellapi.h>
 #include <string_view>
@@ -17,10 +18,21 @@ HANDLE inherited(const wchar_t* value)
     return reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(std::wcstoull(value, nullptr, 10)));
 }
 
-void report(const std::wstring& message)
+void debugLog(const wchar_t* level, const std::wstring& message)
 {
-    const auto log = L"ClassTopLand Next 更新: " + message + L"\n";
+    SYSTEMTIME now{};
+    GetSystemTime(&now);
+    wchar_t timestamp[32]{};
+    std::swprintf(timestamp, std::size(timestamp), L"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",
+                  unsigned(now.wYear), unsigned(now.wMonth), unsigned(now.wDay), unsigned(now.wHour),
+                  unsigned(now.wMinute), unsigned(now.wSecond), unsigned(now.wMilliseconds));
+    const auto log = std::wstring(L"[") + timestamp + L"] [" + level + L"] [ctx.update.launcher] " + message + L"\n";
     OutputDebugStringW(log.c_str());
+}
+
+void report(const std::wstring& message, const std::wstring& diagnostic)
+{
+    debugLog(L"WARNING", diagnostic);
     MessageBoxW(nullptr, message.c_str(), L"ClassTopLand Next 更新", MB_OK | MB_ICONWARNING);
 }
 
@@ -113,16 +125,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     int argc = 0;
     const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
         CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
-    if (!arguments || argc < FirstAppArgument) return 1;
+    if (!arguments || argc < FirstAppArgument) {
+        debugLog(L"ERROR", L"Invalid update handoff arguments");
+        return 1;
+    }
     auto* argv = arguments.get();
     Handle parent(inherited(argv[1])), commit(inherited(argv[2])), gate(inherited(argv[3]));
-    if (!parent || !commit || !gate) return 1;
+    if (!parent || !commit || !gate) {
+        debugLog(L"ERROR", L"Missing update handoff handles");
+        return 1;
+    }
     if (WaitForSingleObject(parent.get(), INFINITE) != WAIT_OBJECT_0
-        || WaitForSingleObject(commit.get(), 0) != WAIT_OBJECT_0) return 1;
+        || WaitForSingleObject(commit.get(), 0) != WAIT_OBJECT_0) {
+        debugLog(L"WARNING", L"Update handoff did not complete");
+        return 1;
+    }
 
     const auto module = modulePath();
     const auto split = module.find_last_of(L"\\/");
-    if (split == std::wstring::npos || !installerName(argv[4])) return 1;
+    if (split == std::wstring::npos || !installerName(argv[4])) {
+        debugLog(L"ERROR", L"Invalid update staging path or installer name");
+        return 1;
+    }
     const auto stage = module.substr(0, split);
     const auto installer = stage + L"\\" + argv[4];
     Handle stageLock(CreateFileW(stage.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -137,6 +161,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         && !(fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
         && expectedSize > 0 && expectedSize <= 256 * 1024 * 1024 && matches(package.get(), expectedSize, argv[6]);
 
+    if (!valid) debugLog(L"ERROR", L"Staged installer validation failed");
     const DWORD result = valid ? install(installer, registeredDirectory()) : ERROR_INVALID_DATA;
     package.reset();
     stageLock.reset();
@@ -150,7 +175,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 
     if (result == 3010 || result == 8) {
         gate.reset();
-        report(L"安装需要重新启动 Windows。请保存其他工作，再手动重启。");
+        report(L"安装需要重新启动 Windows。请保存其他工作，再手动重启。",
+               L"Installation requires a Windows restart, result " + std::to_wstring(result));
         return int(result);
     }
     gate.reset();
@@ -160,17 +186,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (result == ERROR_SUCCESS) {
             const auto directory = registeredDirectory();
             if (directory.empty()) {
-                report(L"安装已完成，但无法读取新安装目录。请从开始菜单启动 ClassTopLand Next。");
+                report(L"安装已完成，但无法读取新安装目录。请从开始菜单启动 ClassTopLand Next。",
+                       L"Installation completed but its registered directory could not be read");
                 return 1;
             }
             application = (std::filesystem::path(directory) / AppName).wstring();
         }
         if (!restart(application, argv[8], argc, argv)) {
-            report(L"无法启动 ClassTopLand Next。安装结果代码：" + std::to_wstring(result) + L"。请尝试手动启动。");
+            const DWORD code = GetLastError();
+            report(L"无法启动 ClassTopLand Next。安装结果代码：" + std::to_wstring(result) + L"。请尝试手动启动。",
+                   L"Could not restart the application, Win32 code " + std::to_wstring(code)
+                       + L", installation result " + std::to_wstring(result));
             return 1;
         }
     }
     if (result != ERROR_SUCCESS && result != ERROR_CANCELLED)
-        report(L"更新安装未完成。结果代码：" + std::to_wstring(result) + L"。");
+        report(L"更新安装未完成。结果代码：" + std::to_wstring(result) + L"。",
+               L"Installation failed, result " + std::to_wstring(result));
+    else
+        debugLog(L"INFO", L"Installer finished, result " + std::to_wstring(result));
     return int(result);
 }

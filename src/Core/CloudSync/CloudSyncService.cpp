@@ -7,7 +7,7 @@
 #include "CloudScreen.h"
 
 #include "../ConfigManager/ConfigManager.h"
-#include "../Logger/Logger.h"
+#include <QLoggingCategory>
 #include "../ProfileManager/ProfileExchange.h"
 #include "../ProfileManager/ProfileManager.h"
 #include "../Update/CurlTransfer.h"
@@ -33,6 +33,8 @@
 #include <utility>
 
 namespace {
+Q_LOGGING_CATEGORY(lcCloud, "ctx.cloud")
+
 constexpr int kInitialDelayMs = 1500;
 constexpr int kMinSyncDelayMs = 5000;
 constexpr int kMaxSyncDelayMs = 300000;
@@ -97,9 +99,8 @@ QString replyError(const CloudApi::Reply& reply)
 
 QString replyDiagnostic(const CloudApi::Reply& reply)
 {
-    if (!reply.transportDiagnostic.isEmpty()) return reply.transportDiagnostic;
-    const QString status = QStringLiteral("HTTP %1").arg(reply.status);
-    return reply.message.isEmpty() ? status : status + QStringLiteral(": ") + reply.message;
+    const QString status = QStringLiteral("HTTP status %1, network error %2").arg(reply.status).arg(reply.networkError);
+    return reply.transportDiagnostic.isEmpty() ? status : status + QStringLiteral(": ") + reply.transportDiagnostic;
 }
 
 bool validTaskId(const QString& id)
@@ -135,7 +136,7 @@ bool CloudSyncService::start(QString* error)
     if (!store_.load(state_, &corrupt, &loadError)) {
         statusError_ = loadError;
         setStatus(corrupt ? Cloud::Status::Corrupt : Cloud::Status::Error);
-        report(QStringLiteral("Could not load sync state"), loadError);
+        report(QStringLiteral("Could not load sync state"), corrupt ? QStringLiteral("invalid_state") : QStringLiteral("read_failed"));
         if (error) *error = loadError;
         emit stateChanged();
         return false;
@@ -146,7 +147,7 @@ bool CloudSyncService::start(QString* error)
     if (!store_.acquireLock(&lockError)) {
         statusError_ = lockError;
         setStatus(Cloud::Status::Locked);
-        report(QStringLiteral("Could not lock sync state"), lockError);
+        report(QStringLiteral("Could not lock sync state"));
         if (error) *error = lockError;
         emit stateChanged();
         return true;
@@ -229,11 +230,7 @@ void CloudSyncService::setStatus(Cloud::Status status)
 
 void CloudSyncService::report(const QString& message, const QString& detail)
 {
-    QString line = QStringLiteral("Cloud sync: ") + message;
-    if (!detail.isEmpty() && detail != message)
-        line += QStringLiteral(": ") + detail;
-    Logger::instance().log(Logger::Level::Warning, line);
-    Logger::instance().flush();
+    qCWarning(lcCloud).noquote() << (detail.isEmpty() ? message : message + QStringLiteral(": ") + detail);
 }
 
 bool CloudSyncService::persist(const Cloud::State& state, QString* error)
@@ -432,19 +429,20 @@ void CloudSyncService::beginCycle(bool manual)
     ++cycleToken_;
     const quint64 token = cycleToken_;
     setStatus(Cloud::Status::Syncing);
+    qCDebug(lcCloud) << "Starting sync cycle, manual" << manual;
     if (state_.cloudProfileId.isEmpty()) {
         QString profileError;
         if (!ensureCloudProfile(&profileError))
-            report(QStringLiteral("Could not create the cloud profile"), profileError);
+            report(QStringLiteral("Could not create the cloud profile"));
     }
     if (!recoverUpdate()) {
-        finishCycle(token, tr("无法保存远程更新恢复状态"), backoffMs_);
+        finishCycle(token, tr("无法保存远程更新恢复状态"), backoffMs_, QStringLiteral("Could not recover remote update state"));
         return;
     }
     QString recoveryError;
     if (!recoverOperation(&recoveryError)) {
         finishCycle(token, recoveryError, backoffMs_,
-                    QStringLiteral("Could not recover an interrupted device operation: %1").arg(recoveryError));
+                    QStringLiteral("Could not recover an interrupted device operation"));
         return;
     }
     resumeJournals(token, [this, token] {
@@ -458,10 +456,7 @@ void CloudSyncService::finishCycle(quint64 token, const QString& error, int next
     inFlight_ = false;
     if (!error.isEmpty()) {
         state_.lastError = error;
-        if (diagnostic.isEmpty())
-            report(QStringLiteral("Sync cycle failed"), error);
-        else
-            report(diagnostic);
+        report(QStringLiteral("Sync cycle failed"), diagnostic);
         if (status_ != Cloud::Status::Revoked) setStatus(Cloud::Status::Error);
         backoffMs_ = qBound(kMinBackoffMs, backoffMs_ * 2, kMaxBackoffMs);
         scheduleNext(nextDelayMs > 0 ? nextDelayMs : backoffMs_);
@@ -480,6 +475,7 @@ void CloudSyncService::finishCycle(quint64 token, const QString& error, int next
 
 void CloudSyncService::handleUnauthorized()
 {
+    report(QStringLiteral("Device authentication rejected, HTTP status 401"));
     if (updater_) updater_->finishManaged();
     screen_->stop();
     if (api_) api_->abortAll();
@@ -557,7 +553,7 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
     if (!persist(next, &saveError)) {
         pairing_ = false;
         setStatus(wasRevoked ? Cloud::Status::Revoked : Cloud::Status::Error);
-        report(QStringLiteral("Could not save the pending pairing"), saveError);
+        report(QStringLiteral("Could not save the pending pairing"));
         finishPairing(false, saveError);
         scheduleNext(kMinBackoffMs);
         return;
@@ -626,7 +622,7 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
                            finishPairing(
                                true, tr("配对成功：%1").arg(name.isEmpty() ? deviceId : name));
                            if (!profileReady) {
-                               report(QStringLiteral("Could not create the cloud profile"), profileError);
+                               report(QStringLiteral("Could not create the cloud profile"));
                            } else {
                                emit cloudProfileUpdated();
                            }
@@ -654,7 +650,7 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
                        statusError_ = message;
                        setStatus(wasRevoked ? Cloud::Status::Revoked :
                                  state_.bound() ? Cloud::Status::Error : Cloud::Status::Unbound);
-                       report(QStringLiteral("Pairing failed"), pairingCompletion_ ? message : replyDiagnostic(reply));
+                       report(QStringLiteral("Pairing failed"), replyDiagnostic(reply));
                        finishPairing(false, message);
                        emit stateChanged();
                        if (state_.bound()) scheduleNext(kMinBackoffMs);
@@ -1042,7 +1038,7 @@ bool CloudSyncService::saveUpdateJournal(const QJsonObject& journal, QString* er
     next.updateJournal = journal;
     QString saveError;
     if (persist(next, &saveError)) return true;
-    report(QStringLiteral("Could not save remote update state"), saveError);
+    report(QStringLiteral("Could not save remote update state"));
     return fail(error, saveError);
 }
 
@@ -1054,7 +1050,8 @@ bool CloudSyncService::finishUpdate(const QString& status, const QString& reason
     if (targetBuild > 0) journal.insert(QStringLiteral("target_build"), targetBuild);
     const bool saved = saveUpdateJournal(journal);
     if (updater_) updater_->finishManaged();
-    if (!reason.isEmpty()) report(QStringLiteral("Remote update: %1").arg(status), reason);
+    if (!reason.isEmpty())
+        report(QStringLiteral("Remote update status %1, build %2").arg(status).arg(targetBuild));
     if (!inFlight_) scheduleNext(0);
     return saved;
 }
@@ -1302,7 +1299,7 @@ void CloudSyncService::executeOperation(quint64 token, const QJsonObject& task)
         next.operationJournal.insert(QStringLiteral("status"), QStringLiteral("restart_accepted"));
         next.operationJournal.insert(QStringLiteral("activate_cloud"), activate);
         if (!persist(next, &error))
-            report(QStringLiteral("Could not save the device operation journal"), error);
+            report(QStringLiteral("Could not save the device operation journal"));
         return;
     }
     complete(QStringLiteral("failed"), tr("客户端不支持该操作"));
@@ -1324,7 +1321,7 @@ void CloudSyncService::sendOperationResult(quint64 token, const QString& id, con
         return;
     }
     if (status != QStringLiteral("applied") && status != QStringLiteral("accepted"))
-        report(QStringLiteral("Device operation status: %1").arg(status), reason);
+        report(QStringLiteral("Device operation status: %1").arg(status));
     const auto path = QStringLiteral("/device/operations/%1/result").arg(id);
     api_->postJson(Cloud::apiUrl(state_.origin, path), bearer(), receipt,
                    [this, token, status](const CloudApi::Reply& reply) {
@@ -1455,14 +1452,10 @@ void CloudSyncService::downloadTarget(quint64 token, const Cloud::Target& target
             handleUnauthorized();
             return;
         }
-        if (!reply.transportError.isEmpty()) {
-            failChannel(token, target, attempt, QStringLiteral("download_failed"),
-                        reply.transportError, done);
-            return;
-        }
         if (!reply.ok()) {
             failChannel(token, target, attempt, QStringLiteral("download_failed"),
-                        replyError(reply), done);
+                        reply.transportError.isEmpty() ? replyError(reply) : reply.transportError, done,
+                        replyDiagnostic(reply));
             return;
         }
         if (sha256Hex(reply.body) != target.sha256) {
@@ -1604,13 +1597,13 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
 }
 
 void CloudSyncService::failChannel(quint64 token, const Cloud::Target& target, int attempt,
-                                   const QString& result, const QString& reason, Step done)
+                                   const QString& result, const QString& reason, Step done, const QString& diagnostic)
 {
     if (token != cycleToken_) return;
     retryAfter_.insert(target.kind, QDateTime::currentDateTime().addSecs(kFailureThrottleSeconds));
     const QString label = target.kind == Cloud::profileKey() ? QStringLiteral("Schedule profile")
                                                             : QStringLiteral("Display configuration");
-    report(QStringLiteral("%1 sync failed (%2)").arg(label, result), reason.left(200));
+    report(QStringLiteral("%1 sync failed (%2), attempt %3").arg(label, result).arg(attempt), diagnostic);
     completeChannel(token, target, attempt, QStringLiteral("failed"),
                     result + QStringLiteral(": ") + reason, false, done);
 }

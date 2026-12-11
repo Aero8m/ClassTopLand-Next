@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QLoggingCategory>
 #include <QSaveFile>
 #include <QSet>
 #include <QHash>
@@ -17,6 +18,20 @@
 #include <utility>
 
 namespace {
+Q_LOGGING_CATEGORY(lcProfileExchange, "ctx.profile")
+
+void reportFailure(const char* operation, const char* stage, int code = 0)
+{
+    if (operation) qCWarning(lcProfileExchange) << operation << "failed, stage" << stage << "code" << code;
+}
+
+bool fileFailure(const char* operation, const char* stage, const QFileDevice& file, QString* error)
+{
+    reportFailure(operation, stage, file.error());
+    if (error) *error = file.errorString();
+    return false;
+}
+
 constexpr int kFormatVersion = 1;
 const QStringList kTableDays = {QStringLiteral("Mon"), QStringLiteral("Tue"), QStringLiteral("Wed"),
     QStringLiteral("Thu"), QStringLiteral("Fri"), QStringLiteral("Sat"), QStringLiteral("Sun")};
@@ -677,8 +692,10 @@ bool ProfileExchange::validateTransfer(const Profile& profile, QString* error)
     return validate(profile, error);
 }
 
-bool ProfileExchange::decode(const QByteArray& contents, Format format, Profile& result, QStringList* warnings, QString* error)
+static bool decodeProfile(const QByteArray& contents, ProfileExchange::Format format, Profile& result,
+                          QStringList* warnings, QString* error, const char* operation)
 {
+    using Format = ProfileExchange::Format;
     if (error) error->clear();
     if (warnings) warnings->clear();
     Profile loaded;
@@ -688,27 +705,56 @@ bool ProfileExchange::decode(const QByteArray& contents, Format format, Profile&
             QStringDecoder decoder(QStringDecoder::Utf8);
             const QString decoded = decoder(contents);
             Q_UNUSED(decoded);
-            if (decoder.hasError()) return fail(error, QStringLiteral("ClassTopLand 课表必须为 UTF-8 编码"));
+            if (decoder.hasError()) {
+                reportFailure(operation, "encoding");
+                return fail(error, QStringLiteral("ClassTopLand 课表必须为 UTF-8 编码"));
+            }
         }
         QJsonParseError parseError;
         const auto document = QJsonDocument::fromJson(contents, &parseError);
-        if (parseError.error != QJsonParseError::NoError || !document.isObject())
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            reportFailure(operation, document.isNull() ? "parse_json" : "json_root", parseError.error);
             return fail(error, QStringLiteral("Invalid profile JSON: %1").arg(parseError.errorString()));
-        if (format == Format::NativeJson) {
-            if (!fromJson(document.object(), loaded, error)) return false;
-        } else if (!fromTables(document.object(), loaded, messages, error)) return false;
+        }
+        const bool decoded = format == Format::NativeJson
+            ? fromJson(document.object(), loaded, error) : fromTables(document.object(), loaded, messages, error);
+        if (!decoded) {
+            reportFailure(operation, "validate");
+            return false;
+        }
     } else if (format == Format::CsesYaml) {
         QStringDecoder decoder(QStringDecoder::Utf8);
         const QString decoded = decoder(contents);
-        if (decoder.hasError()) return fail(error, QStringLiteral("CSES 文件必须为 UTF-8 编码"));
+        if (decoder.hasError()) {
+            reportFailure(operation, "encoding");
+            return fail(error, QStringLiteral("CSES 文件必须为 UTF-8 编码"));
+        }
         loaded.name = QStringLiteral("导入课表");
-        if (!fromCses(decoded.toUtf8(), loaded, error) || !validateTransfer(loaded, error)) return false;
-    } else return fail(error, QStringLiteral("不支持的交换格式"));
+        if (!fromCses(decoded.toUtf8(), loaded, error)) {
+            reportFailure(operation, "decode_yaml");
+            return false;
+        }
+        if (!ProfileExchange::validateTransfer(loaded, error)) {
+            reportFailure(operation, "validate");
+            return false;
+        }
+    } else {
+        reportFailure(operation, "format");
+        return fail(error, QStringLiteral("不支持的交换格式"));
+    }
     if (format != Format::ClassTopLandTablesJson) exchangeWarnings(loaded, messages, format == Format::CsesYaml);
-    if (format == Format::CsesYaml && !validateTransfer(loaded, error)) return false;
+    if (format == Format::CsesYaml && !ProfileExchange::validateTransfer(loaded, error)) {
+        reportFailure(operation, "validate");
+        return false;
+    }
     if (warnings) *warnings = messages;
     result = std::move(loaded);
     return true;
+}
+
+bool ProfileExchange::decode(const QByteArray& contents, Format format, Profile& result, QStringList* warnings, QString* error)
+{
+    return decodeProfile(contents, format, result, warnings, error, nullptr);
 }
 
 bool ProfileExchange::readFile(const QString& path, Format format, Profile& result, QStringList* warnings, QString* error)
@@ -716,11 +762,11 @@ bool ProfileExchange::readFile(const QString& path, Format format, Profile& resu
     if (error) error->clear();
     if (warnings) warnings->clear();
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return fail(error, file.errorString());
+    if (!file.open(QIODevice::ReadOnly)) return fileFailure("Profile load", "open", file, error);
     const QByteArray bytes = file.readAll();
-    if (file.error() != QFileDevice::NoError) return fail(error, file.errorString());
+    if (file.error() != QFileDevice::NoError) return fileFailure("Profile load", "read", file, error);
     Profile loaded;
-    if (!decode(bytes, format, loaded, warnings, error)) return false;
+    if (!decodeProfile(bytes, format, loaded, warnings, error, "Profile load")) return false;
     if (format != Format::NativeJson) loaded.name = QFileInfo(path).completeBaseName();
     result = std::move(loaded);
     return true;
@@ -735,15 +781,17 @@ bool ProfileExchange::readImportFile(const QString& path, Profile& result, Forma
     if (suffix != QStringLiteral("json") && suffix != QStringLiteral("yaml") && suffix != QStringLiteral("yml"))
         return fail(error, QStringLiteral("请选择 JSON 或 YAML 文件"));
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return fail(error, file.errorString());
+    if (!file.open(QIODevice::ReadOnly)) return fileFailure("Profile import", "open", file, error);
     const QByteArray bytes = file.readAll();
-    if (file.error() != QFileDevice::NoError) return fail(error, file.errorString());
+    if (file.error() != QFileDevice::NoError) return fileFailure("Profile import", "read", file, error);
     Format format = Format::CsesYaml;
     if (suffix == QStringLiteral("json")) {
         QJsonParseError parseError;
         const auto document = QJsonDocument::fromJson(bytes, &parseError);
-        if (parseError.error != QJsonParseError::NoError || !document.isObject())
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            reportFailure("Profile import", document.isNull() ? "parse_json" : "json_root", parseError.error);
             return fail(error, QStringLiteral("JSON 根节点必须是对象：%1").arg(parseError.errorString()));
+        }
         const auto root = document.object();
         // Native markers win even when malformed: never silently reinterpret a broken archive.
         if (root.contains(QStringLiteral("profile")) || root.contains(QStringLiteral("version"))) format = Format::NativeJson;
@@ -754,9 +802,12 @@ bool ProfileExchange::readImportFile(const QString& path, Profile& result, Forma
     }
     Profile loaded;
     QStringList messages;
-    if (!decode(bytes, format, loaded, &messages, error)) return false;
+    if (!decodeProfile(bytes, format, loaded, &messages, error, "Profile import")) return false;
     if (format != Format::NativeJson) loaded.name = QFileInfo(path).completeBaseName();
-    if (!validateTransfer(loaded, error)) return false;
+    if (!validateTransfer(loaded, error)) {
+        reportFailure("Profile import", "validate");
+        return false;
+    }
     result = std::move(loaded);
     detectedFormat = format;
     if (warnings) *warnings = messages;
@@ -821,8 +872,8 @@ bool ProfileExchange::writeFile(const QString& path, const QByteArray& contents,
     if (error) error->clear();
     if (path.trimmed().isEmpty()) return fail(error, QStringLiteral("文件路径不能为空"));
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) return fail(error, file.errorString());
-    if (file.write(contents) != contents.size()) return fail(error, file.errorString());
-    if (!file.commit()) return fail(error, file.errorString());
+    if (!file.open(QIODevice::WriteOnly)) return fileFailure("Profile save", "open", file, error);
+    if (file.write(contents) != contents.size()) return fileFailure("Profile save", "write", file, error);
+    if (!file.commit()) return fileFailure("Profile save", "commit", file, error);
     return true;
 }

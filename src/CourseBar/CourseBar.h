@@ -14,7 +14,6 @@
 #include"../Utils/GlassHelper/GlassHelper.h"
 #include"ICourseBarComponent.h"
 #include"BuiltinComponents/Date/Date.h"
-#include "../Core/Logger/Logger.h"
 #include "../Core/CourseRefreshService/CourseRefreshService.h"
 #include"BuiltinComponents/TextTip/TextTip.h"
 class CourseBarComponentRegistry;

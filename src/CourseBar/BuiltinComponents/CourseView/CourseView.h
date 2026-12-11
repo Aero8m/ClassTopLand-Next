@@ -25,7 +25,6 @@ public:
 private slots:
     void applyTable(const CourseRefreshService::TableSnapshot& table);
     void applyState(const CourseRefreshService::State& state);
-    void logError(const QString& message);
 
 private:
     CourseView(CourseRefreshService::Clock clock, CourseRefreshService* service, QWidget* parent);
