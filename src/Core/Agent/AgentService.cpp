@@ -873,9 +873,9 @@ void AgentService::requestStep()
                     u"被拒绝时如实说明。工具未出现时，说明当前权限或运行模式限制。"_s;
     instructions += u"\n根据用户需求自行用 list_plugins/open_plugin 选择插件，无需用户手动选择。open_plugin 默认 access=read，只查看不申请编辑。access=edit 或实际修改时宿主自动申请本轮插件编辑授权，YOLO 也不能跳过。"
                     u"开发前按需获取 get_plugin_sdk 的 overview/ui/services/actions/examples/widgets 主题；已获取的主题直接复用。创建和修改的都是普通 JS 插件，直接编辑 plugins 下的标准源包，支持多文件包，"
-                    u"清单使用 manifestVersion=3、apiVersion=2；有 pages 时必须声明 contributions.mainPage 引用唯一默认页面，无页面时不得声明。"
+                    u"清单使用 manifestVersion=3、apiVersion=3（兼容 2）；有 pages 时必须声明 contributions.mainPage 引用唯一默认页面，无页面时不得声明。"
                     u"一个插件只占一个侧栏入口，主页面和其余页面由宿主 ElaPivot 组织；插件不自行实现全局页签导航。ctx.ui.openPage(id) 定位内部页签。"
-                    u"API v2 使用 .ui 原生页面和 JS 控制器，不使用旧 JSON 控件树。\n"
+                    u"API v2/v3 使用 .ui 原生页面和 JS 控制器。v3 的 windows 和 quickPanelButtons 无需额外授权。通过 ctx.ui.registerWindow、openWindow、createWindow 和 ctx.quickPanel 管理，入口按钮由插件页面自行定义。详见 SDK ui。\n"
                     u"插件页面和设置页只编排内容：根 QWidget 必须有布局，普通子控件通过 layout/item 或 view.insert 管理；背景、根外边距和全页面滚动由宿主管理，不自行添加全页面滚动区域。"
                     u"新页面按用途声明 layoutPreset：设置页为 settings，功能页为 content；新组件设置页声明 settingsLayoutPreset=settings。旧页面未声明时仅兼容加载，不自动重排。"
                     u"标准设置页根 QVBoxLayout 只放 PluginSection 和一个末尾 PluginActionBar；分组声明一个 PluginContentSlot（QVBoxLayout），其中只放 PluginSettingRow。设置行直接声明一个编辑控件，title/description 由宿主排版。"

@@ -1,4 +1,5 @@
 #include "PluginNativeView.h"
+#include <ElaText.h>
 #include "../../Core/Plugins/PluginContracts.h"
 #include "../../Core/Plugins/PluginManifest.h"
 #include "PluginWidgetRegistry.h"
@@ -137,10 +138,15 @@ PluginNativeView::PluginNativeView(const QString &package, const QString &file, 
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->setSizeConstraint(QLayout::SetNoConstraint);
-    root_->layout()->setContentsMargins(0, 0, 0, 0);
+    if (kind_ != Plugins::UiKind::Window) root_->layout()->setContentsMargins(0, 0, 0, 0);
     protectedObjects_.insert(root_->objectName());
     protectedObjects_.insert(root_->layout()->objectName());
-    if (component()) layout->addWidget(root_);
+    if (kind_ == Plugins::UiKind::Window)
+    {
+        layout->addWidget(root_);
+        PluginWidgetRegistry::bindTheme(this);
+    }
+    else if (component()) layout->addWidget(root_);
     else
     {
         if (layoutPreset_ == QStringLiteral("settings")) root_->layout()->setSpacing(16);
@@ -185,7 +191,9 @@ PluginNativeView::PluginNativeView(const QString &package, const QString &file, 
         for (const auto &property : widget->dynamicPropertyNames())
         {
             const auto native = QByteArray("p") + property;
-            if (widget->metaObject()->indexOfProperty(native) >= 0)
+            const bool textProperty = qobject_cast<ElaText *>(widget) &&
+                (property == "TextPixelSize" || property == "TextPointSize" || property == "IsWrapAnywhere");
+            if (textProperty || widget->metaObject()->indexOfProperty(native) >= 0)
             {
                 const auto value = widget->property(property);
                 widget->setProperty(property, QVariant());
@@ -907,9 +915,9 @@ QJsonObject PluginNativeView::snapshot() const
     return {{QStringLiteral("nodes"), nodes},
             {QStringLiteral("dirty"), dirty_},
             {QStringLiteral("available"), available()},
-            {QStringLiteral("mode"), component() ? QStringLiteral("component") : kind_ == Plugins::UiKind::ComponentSettings ? QStringLiteral("componentSettings") : QStringLiteral("page")},
+            {QStringLiteral("mode"), kind_ == Plugins::UiKind::Window ? QStringLiteral("window") : component() ? QStringLiteral("component") : kind_ == Plugins::UiKind::ComponentSettings ? QStringLiteral("componentSettings") : QStringLiteral("page")},
             {QStringLiteral("diagnostics"), diagnostics},
-            {QStringLiteral("layoutPreset"), layoutPreset_.isEmpty() ? QStringLiteral("legacy") : layoutPreset_},
+            {QStringLiteral("layoutPreset"), kind_ == Plugins::UiKind::Window ? QStringLiteral("window") : layoutPreset_.isEmpty() ? QStringLiteral("legacy") : layoutPreset_},
             {QStringLiteral("error"), failure_}};
 }
 void PluginNativeView::showEvent(QShowEvent *event)

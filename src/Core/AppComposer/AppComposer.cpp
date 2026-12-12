@@ -117,6 +117,10 @@ bool AppComposer::initInstances()
     // init course bar
     plugins_ = std::make_unique<PluginManager>(dataDirectory_, pluginsDisabled_);
     pluginUi_ = std::make_unique<PluginUiHost>(plugins_.get());
+    connect(plugins_.get(), &PluginManager::panelVisibilityRequested, this, [this](bool visible) {
+        if (visible) showTrayMenu();
+        else if (trayMenu_) trayMenu_->hideMenu();
+    });
     pluginUi_->navigator = [this](const QString &plugin, const QString &page, const QString &component, QString *error) {
         showPluginCenter();
         if (!pluginCenter_) {
@@ -331,6 +335,16 @@ void AppComposer::showTrayMenu()
     if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
     if (!trayMenu_) {
         trayMenu_ = std::make_unique<TaskbarTrayMenu>();
+        auto refreshButtons = [this] { trayMenu_->setPluginButtons(plugins_->panelButtons()); };
+        connect(plugins_.get(), &PluginManager::panelChanged, trayMenu_.get(), refreshButtons);
+        connect(plugins_.get(), &PluginManager::contributionsChanged, trayMenu_.get(), refreshButtons);
+        refreshButtons();
+        connect(trayMenu_.get(), &TaskbarTrayMenu::pluginButtonRequested, this,
+                [this](const QString& plugin, const QString& id, quint64 generation, bool keepOpen) {
+            const auto error = plugins_->clickPanelButton(plugin, id, generation);
+            if (!error.isEmpty()) emit plugins_->notification(tr("插件快捷方式"), error.value("message").toString());
+            if (keepOpen) showTrayMenu();
+        });
         connect(trayMenu_.get(), &TaskbarTrayMenu::pluginsRequested, this, &AppComposer::showPluginCenter);
         connect(trayMenu_.get(), &TaskbarTrayMenu::settingsRequested, this, &AppComposer::showSettingsWindow);
         connect(trayMenu_.get(), &TaskbarTrayMenu::agentRequested, this, &AppComposer::showAgentWindow);

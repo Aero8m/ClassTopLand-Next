@@ -1,4 +1,6 @@
 #include "PluginUiHost.h"
+#include "PluginWindowManager.h"
+#include "PluginWindow.h"
 #include "../../Core/ConfigManager/ConfigManager.h"
 #include "../../Core/Plugins/PluginManager.h"
 #include "../UiWidgets.h"
@@ -8,6 +10,7 @@
 
 PluginUiHost::PluginUiHost(PluginManager *manager, QObject *parent) : QObject(parent), manager_(manager)
 {
+    windows_ = new PluginWindowManager(manager, this);
     manager_->preparePluginStop = [this](const QString &plugin, GuardCompletion completion) {
         prepareAll(std::move(completion), plugin);
     };
@@ -47,7 +50,7 @@ PluginUiHost::PluginUiHost(PluginManager *manager, QObject *parent) : QObject(pa
                 guardNext();
             });
     connect(manager_, &PluginManager::pluginStopped, this, [this](const QString &plugin, bool fault) {
-        if (guarding_ && views_.value(guardInstance_).plugin == plugin)
+        if (guarding_ && (!views_.contains(guardInstance_) || views_.value(guardInstance_).plugin == plugin))
             finishGuard(false);
         const auto instances = views_.keys();
         for (const auto &instance : instances)
@@ -94,6 +97,7 @@ PluginUiHost::~PluginUiHost()
     if (guarding_)
         finishGuard(false);
     closeDialogs();
+    delete windows_;
 }
 bool PluginUiHost::openPage(const QString &plugin, const QString &page, const QString &component,
                             QString *error)
@@ -185,11 +189,12 @@ PluginNativeView *PluginUiHost::create(const QString &plugin, const QString &kin
         return nullptr;
     }
     if (error) error->clear();
-    const auto definition = manager_->definition(plugin, kind == QStringLiteral("page") ? QStringLiteral("page") : QStringLiteral("component"), contribution);
+    const auto definition = manager_->definition(plugin, kind == QStringLiteral("componentSettings") ? QStringLiteral("component") : kind, contribution);
     const auto preset = kind == QStringLiteral("component") ? QString() : definition.value(kind == QStringLiteral("componentSettings")
         ? QStringLiteral("settingsLayoutPreset") : QStringLiteral("layoutPreset")).toString();
     const auto title = definition.value(QStringLiteral("name")).toString();
     auto *view = new PluginNativeView(record->manifest.directory, file, parent,
+        kind == QStringLiteral("window") ? Plugins::UiKind::Window :
         kind == QStringLiteral("component") ? Plugins::UiKind::Component :
         kind == QStringLiteral("componentSettings") ? Plugins::UiKind::ComponentSettings : Plugins::UiKind::Page, preset, title);
     if (!view->failure().isEmpty())
@@ -339,6 +344,13 @@ void PluginUiHost::request(const QString &plugin, const QString &method, const Q
     completion(error.isEmpty() ? QJsonObject() : Plugins::error(QStringLiteral("INVALID_ARGUMENT"), error),
                result);
 }
+void PluginUiHost::preparePages(GuardCompletion completion)
+{
+    QStringList ids;
+    for (auto it = views_.cbegin(); it != views_.cend(); ++it)
+        if (it->kind == "page" || it->kind == "componentSettings") ids.append(it.key());
+    prepare(ids, std::move(completion));
+}
 void PluginUiHost::prepareAll(GuardCompletion completion, const QString &plugin)
 {
     QStringList instances;
@@ -409,8 +421,10 @@ void PluginUiHost::guardReady()
         guardNext();
         return;
     }
-    emit revealRequested(entry.plugin, guardInstance_);
-    auto *prompt = new AppUi::UnsavedDialog(entry.widget, QStringLiteral("插件页面有未保存的更改"));
+    if (entry.kind == "window") windows_->reveal(guardInstance_);
+    else emit revealRequested(entry.plugin, guardInstance_);
+    auto *prompt = new AppUi::UnsavedDialog(entry.widget, entry.kind == "window"
+        ? QStringLiteral("插件窗口有未保存的更改") : QStringLiteral("插件页面有未保存的更改"));
     prompt->setWindowModality(Qt::WindowModal);
     prompt_ = prompt;
     const auto instance = guardInstance_;
@@ -468,12 +482,13 @@ void PluginUiHost::closePages()
 {
     const auto instances = views_.keys();
     for (const auto &instance : instances)
-        if (views_.value(instance).kind != QStringLiteral("component"))
+        if (views_.value(instance).kind == "page" || views_.value(instance).kind == "componentSettings")
             if (auto view = views_.value(instance).widget)
                 delete view;
 }
 void PluginUiHost::closeDialogs()
 {
+    windows_->clear();
     closePages();
 }
 QJsonArray PluginUiHost::snapshots() const
@@ -488,6 +503,7 @@ QJsonArray PluginUiHost::snapshots() const
             snapshot.insert(QStringLiteral("contribution"), it->contribution);
             snapshot.insert(QStringLiteral("kind"), it->kind);
             snapshot.insert(QStringLiteral("componentInstance"), it->component);
+            if (auto *window = windows_->window(it.key())) snapshot.insert("window", window->snapshot());
             result.append(snapshot);
         }
     return result;

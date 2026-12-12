@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <functional>
 class PluginManager;
+class PluginWindowManager;
 class PluginNativeView;
 class QWidget;
 class QDialog;
@@ -26,6 +27,8 @@ class PluginUiHost final : public QObject
     PluginNativeView *createComponentSettings(const QString &instance, QWidget *parent, QString *error = nullptr);
     QWidget *createComponent(const QString &typeId, const QString &instance, const QJsonObject &settings,
                              QWidget *parent);
+    PluginWindowManager *windows() const { return windows_; }
+    void preparePages(GuardCompletion completion);
     void prepareAll(GuardCompletion completion, const QString &plugin = {});
     void prepareComponents(const QStringList &instances, GuardCompletion completion);
     void closeDialogs();
@@ -42,6 +45,8 @@ class PluginUiHost final : public QObject
     void revealRequested(const QString &plugin, const QString &viewInstance);
 
   private:
+    friend class PluginWindowManager;
+    PluginWindowManager *windows_;
     struct View
     {
         QPointer<PluginNativeView> widget;

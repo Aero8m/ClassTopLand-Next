@@ -308,6 +308,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record, bool auto
         emit changed();
         return;
     }
+    record->panel.reset(record->manifest);
     record->generation = ++generation_;
     record->state = QStringLiteral("启动中");
     record->failure.clear();
@@ -342,7 +343,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record, bool auto
                     finishPublication({});
                     return;
                 }
-                const auto registrationError = Plugins::contributionRegistrationError(record->manifest.contributions,record->pages,record->components,record->actions);
+                const auto registrationError = record->registrationError();
                 if (!registrationError.isEmpty()) { fault(record,registrationError); return; }
                 if (!previousFault.isEmpty())
                 {
@@ -361,6 +362,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record, bool auto
                 }
                 record->runningSince.start();
                 record->state = QStringLiteral("运行中");
+                publishUi(record);
                 emit changed();
                 emit contributionsChanged();
             });
@@ -445,6 +447,9 @@ void PluginManager::finishStop(const std::shared_ptr<Record> &record)
         record->runtime.reset();
     }
     const auto id = record->manifest.id;
+    record->windows.clear();
+    record->deferred.clear();
+    record->panel = {};
     record->pages.clear();
     record->components.clear();
     record->actions.clear();
@@ -579,6 +584,7 @@ QJsonObject PluginManager::definition(const QString &plugin, const QString &kind
     const auto record = records_.value(plugin);
     if (!record || record->state != QStringLiteral("运行中"))
         return {};
+    if (kind == QStringLiteral("window")) return record->windows.value(id);
     return kind == QStringLiteral("page") ? record->pages.value(id) : record->components.value(id);
 }
 QMap<QString, QString> PluginManager::componentTypes() const
@@ -713,6 +719,8 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
         bool allowed = false;
         if (name.startsWith(QStringLiteral("course.")) || name.startsWith(QStringLiteral("courses.")))
             allowed = permissions.value(QStringLiteral("courses")).toString() == QStringLiteral("read");
+        else if (name == QStringLiteral("screens.changed"))
+            allowed = record->manifest.apiVersion == 3;
         else if (name == QStringLiteral("profile.changed"))
             allowed = permissions.contains(QStringLiteral("profiles"));
         else

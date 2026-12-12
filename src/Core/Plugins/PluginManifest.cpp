@@ -1,4 +1,6 @@
 #include "PluginManifest.h"
+#include "PluginQuickPanelRegistry.h"
+#include "PluginWindowProperties.h"
 #include "PluginContracts.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -148,6 +150,7 @@ bool isIdentifierToken(const QString &text)
     return pattern.match(text).hasMatch();
 }
 
+} // namespace
 QString resolvePackageIconImage(const QString &directory, const QString &relativePath, QString *error)
 {
     if (relativePath.isEmpty() || relativePath.size() > 256 || QDir::isAbsolutePath(relativePath) ||
@@ -218,7 +221,6 @@ QString resolvePackageIconImage(const QString &directory, const QString &relativ
     }
     return canonical;
 }
-} // namespace
 std::optional<ElaIconType::IconName> parseElaIconName(const QString &text)
 {
     if (!isIdentifierToken(text))
@@ -262,9 +264,10 @@ Manifest Manifest::read(const QString &directory)
     if (!validId(m.id) || m.name.trimmed().isEmpty() || m.name.size() > 128 ||
         !versionPattern.match(m.version).hasMatch())
         return bad(QStringLiteral("插件 ID、名称或版本无效"));
+    m.apiVersion = value.value(QStringLiteral("apiVersion")).toInt();
     if (value.value(QStringLiteral("manifestVersion")) != QJsonValue(3) ||
-        value.value(QStringLiteral("apiVersion")) != QJsonValue(2))
-        return bad(QStringLiteral("需要升级：仅支持插件 manifestVersion=3、apiVersion=2；有页面的插件必须声明 contributions.mainPage"));
+        (m.apiVersion != 2 && m.apiVersion != 3))
+        return bad(QStringLiteral("需要升级：仅支持插件 manifestVersion=3、apiVersion=2 或 3；有页面的插件必须声明 contributions.mainPage"));
     const bool hasSidebarIcon = value.contains(QStringLiteral("sidebarIcon"));
     if (hasSidebarIcon)
     {
@@ -334,9 +337,10 @@ Manifest Manifest::read(const QString &directory)
     {
         if (it.key() == QStringLiteral("mainPage"))
             continue;
-        if (!QStringList{QStringLiteral("pages"), QStringLiteral("courseBarComponents"),
-                         QStringLiteral("actions")}
-                 .contains(it.key()) ||
+        QStringList kinds{QStringLiteral("pages"), QStringLiteral("courseBarComponents"), QStringLiteral("actions")};
+        if (m.apiVersion == 3)
+            kinds << QStringLiteral("windows") << QStringLiteral("quickPanelButtons");
+        if (!kinds.contains(it.key()) ||
             !it.value().isArray() || it.value().toArray().size() > 32)
             return bad(QStringLiteral("无效的贡献列表"));
         QSet<QString> ids;
@@ -347,7 +351,27 @@ Manifest Manifest::read(const QString &directory)
             if (!item.isObject() || !localId.match(id).hasMatch() || ids.contains(id) ||
                 object.value(QStringLiteral("name")).toString().trimmed().isEmpty())
                 return bad(QStringLiteral("贡献 ID 或名称无效／重复"));
-            if (it.key() == QStringLiteral("actions")) {
+            if (it.key() == QStringLiteral("quickPanelButtons"))
+            {
+                const auto failure = PluginQuickPanelRegistry::validate(m, object);
+                if (!failure.isEmpty()) return bad(id + QStringLiteral(": ") + failure);
+            }
+            else if (it.key() == QStringLiteral("windows"))
+            {
+                for (const auto &key : object.keys())
+                    if (!QStringList{"id", "name", "ui", "options"}.contains(key))
+                        return bad(id + QStringLiteral(": 未知窗口字段 ") + key);
+                const auto file = object.value(QStringLiteral("ui")).toString();
+                if (file.isEmpty() || QDir::isAbsolutePath(file) ||
+                    (object.contains(QStringLiteral("options")) && !object.value(QStringLiteral("options")).isObject()))
+                    return bad(id + QStringLiteral(": 窗口需要包内 ui 和有效的 options"));
+                const auto failure = PluginWindowProperties::validate(object.value(QStringLiteral("options")).toObject(), directory);
+                if (!failure.isEmpty()) return bad(id + QStringLiteral(": ") + failure);
+                const auto prepared = prepareUi(QDir(directory).filePath(file), directory, UiKind::Window);
+                if (!prepared.error.isEmpty()) return bad(id + QStringLiteral(": ") + prepared.error);
+                for (const auto &diagnostic : prepared.diagnostics) m.uiDiagnostics.append(diagnostic);
+            }
+            else if (it.key() == QStringLiteral("actions")) {
                 if (object.value(QStringLiteral("description")).toString().trimmed().isEmpty()) return bad(QStringLiteral("动作缺少说明"));
                 for (const auto &schema : {QStringLiteral("inputSchema"), QStringLiteral("outputSchema")}) {
                     const auto error = validateSchema(object.value(schema).toObject());

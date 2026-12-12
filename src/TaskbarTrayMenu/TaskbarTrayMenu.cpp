@@ -1,4 +1,6 @@
 #include "TaskbarTrayMenu.h"
+#include "../Core/Plugins/PluginManifest.h"
+#include <QJsonObject>
 
 
 #include <ElaApplication.h>
@@ -28,11 +30,12 @@
 #include <QScreen>
 #include <QShortcut>
 #include <QTimer>
+#include <QTextDocument>
 #include <QVBoxLayout>
 
 namespace {
 constexpr int PanelWidth = 380;
-constexpr int PanelMaxHeight = 480;
+constexpr int PanelHeight = 480;
 constexpr int AnchorGap = 10;
 constexpr int CornerRadius = 6;
 constexpr int SlideDistance = 12;
@@ -44,11 +47,37 @@ constexpr int ScheduleCardHeight = 56;
 constexpr int ScheduleCardGap = 8;
 constexpr int VisibleScheduleRows = 2;
 
-QSize panelSize(const QRect& available, const QSize& preferred)
+ElaIconButton* shortcut(QWidget* parent, QGridLayout* cards, int index, ElaIconType::IconName icon,
+                        const QString& text, const QString& objectName, const QPixmap& pix = {})
 {
-    // Leave room for the slide even on a small screen or at a high DPI scale.
-    const int heightLimit = qMax(1, available.height() - SlideDistance);
-    return {qMin(PanelWidth, available.width()), qMin(preferred.height(), qMin(PanelMaxHeight, heightLimit))};
+    auto* cell = new QWidget(parent);
+    const int cardHeight = parent->screen() && parent->screen()->availableGeometry().height() < 630
+        ? ShortcutCardHeight - 8 : ShortcutCardHeight;
+    auto* column = new QVBoxLayout(cell);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(6);
+    auto* card = new ElaScrollPageArea(cell);
+    card->setFixedHeight(cardHeight);
+    card->setBorderRadius(8);
+    auto* cardLayout = new QHBoxLayout(card);
+    cardLayout->setContentsMargins(ShortcutCardInset, ShortcutCardInset, ShortcutCardInset, ShortcutCardInset);
+    auto* button = pix.isNull() ? new ElaIconButton(icon, 24, card) : new ElaIconButton(pix, card);
+    button->setObjectName(objectName);
+    button->setAccessibleName(text);
+    button->setBorderRadius(8);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setFixedHeight(cardHeight - 2 * ShortcutCardInset);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    cardLayout->addWidget(button);
+    auto* label = new ElaText(text, 13, cell);
+    label->setTextFormat(Qt::PlainText);
+    label->setText(label->fontMetrics().elidedText(text, Qt::ElideRight, 144));
+    label->setToolTip(text);
+    label->setAlignment(Qt::AlignCenter);
+    column->addWidget(card);
+    column->addWidget(label);
+    cards->addWidget(cell, index / 2, index % 2);
+    return button;
 }
 
 // A real button provides tab focus and accessible checked state, while custom
@@ -198,12 +227,7 @@ TaskbarTrayMenu::TaskbarTrayMenu(QWidget* parent)
     visibilityAnimation_->addAnimation(positionAnimation_);
     visibilityAnimation_->addAnimation(opacityAnimation_);
     connect(visibilityAnimation_, &QParallelAnimationGroup::finished, this, [this] {
-        if (hiding_) {
-            hide();
-        } else if (pendingPanelResize_) {
-            pendingPanelResize_ = false;
-            resizeToAvailableScreen();
-        }
+        if (hiding_) hide();
     });
 
     connect(this, &ElaWidget::closeButtonClicked, this, &TaskbarTrayMenu::hideMenu);
@@ -260,29 +284,8 @@ void TaskbarTrayMenu::initUI()
     cards->setColumnStretch(0, 1);
     cards->setColumnStretch(1, 1);
     auto addShortcut = [this, cards, index = 0](ElaIconType::IconName icon, const QString& text,
-                                     const QString& objectName) mutable -> ElaIconButton* {
-        auto* column = new QVBoxLayout;
-        column->setSpacing(6);
-        auto* card = new ElaScrollPageArea(this);
-        card->setFixedHeight(ShortcutCardHeight);
-        card->setBorderRadius(8);
-        auto* cardLayout = new QHBoxLayout(card);
-        cardLayout->setContentsMargins(ShortcutCardInset, ShortcutCardInset, ShortcutCardInset, ShortcutCardInset);
-        auto* button = new ElaIconButton(icon, 24, card);
-        button->setObjectName(objectName);
-        button->setAccessibleName(text);
-        button->setBorderRadius(8);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFixedHeight(ShortcutCardHeight - 2 * ShortcutCardInset);
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        cardLayout->addWidget(button);
-        auto* label = new ElaText(text, 13, this);
-        label->setAlignment(Qt::AlignCenter);
-        column->addWidget(card);
-        column->addWidget(label);
-        cards->addLayout(column, index / 2, index % 2);
-        ++index;
-        return button;
+                                                const QString& objectName) mutable {
+        return shortcut(bodyContent_, cards, index++, icon, text, objectName);
     };
     auto* settingsButton = addShortcut(ElaIconType::Gear, tr("设置"), QStringLiteral("settingsButton"));
     auto* profileEditorButton = addShortcut(ElaIconType::PenToSquare, tr("档案编辑"),
@@ -303,6 +306,23 @@ void TaskbarTrayMenu::initUI()
     connect(agent, &ElaIconButton::clicked, this, &TaskbarTrayMenu::agentRequested);
     shortcuts->addLayout(cards);
     bodyLayout->addLayout(shortcuts);
+
+    pluginGroup_ = new QWidget(bodyContent_);
+    auto* pluginLayout = new QVBoxLayout(pluginGroup_);
+    pluginLayout->setContentsMargins(18, 0, 18, 16);
+    pluginLayout->setSpacing(10);
+    auto* pluginHeading = new ElaText(tr("插件快捷方式"), pluginGroup_);
+    pluginHeading->setTextStyle(ElaTextType::Subtitle);
+    pluginHeading->setTextPixelSize(16);
+    pluginLayout->addWidget(pluginHeading);
+    pluginGrid_ = new QGridLayout;
+    pluginGrid_->setHorizontalSpacing(8);
+    pluginGrid_->setVerticalSpacing(12);
+    pluginGrid_->setColumnStretch(0, 1);
+    pluginGrid_->setColumnStretch(1, 1);
+    pluginLayout->addLayout(pluginGrid_);
+    bodyLayout->addWidget(pluginGroup_);
+    pluginGroup_->hide();
 
     auto* switcher = new QVBoxLayout;
     switcher->setContentsMargins(18, 0, 18, 16);
@@ -372,8 +392,47 @@ void TaskbarTrayMenu::initUI()
     mainLayout->addWidget(footer_);
     connect(restart, &ElaIconButton::clicked, this, &TaskbarTrayMenu::restartRequested);
     connect(quitButton_, &ElaIconButton::clicked, this, &TaskbarTrayMenu::quitRequested);
-    setFixedWidth(PanelWidth);
-    adjustSize();
+    setFixedSize(sizeHint());
+}
+
+void TaskbarTrayMenu::setPluginButtons(const QJsonArray& buttons)
+{
+    if (pluginButtons_ == buttons) return;
+    pluginButtons_ = buttons;
+    while (auto* item = pluginGrid_->takeAt(0)) {
+        item->widget()->hide();
+        item->widget()->deleteLater();
+        delete item;
+    }
+    int index = 0;
+    for (const auto& value : buttons) {
+        const auto item = value.toObject();
+        const auto plugin = item.value("plugin").toString();
+        const auto id = item.value("id").toString();
+        const auto name = item.value("name").toString();
+        const auto icon = Plugins::parseElaIconName(item.value("icon").toString()).value_or(ElaIconType::PuzzlePiece);
+        QPixmap image;
+        if (item.contains("image")) {
+            const int size = qRound(devicePixelRatioF() * 24);
+            image = QPixmap(item.value("image").toString()).scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            image.setDevicePixelRatio(devicePixelRatioF());
+        }
+        auto* button = shortcut(pluginGroup_, pluginGrid_, index++, icon, name, plugin + "/" + id, image);
+        auto tip = item.value("owner").toString() + QStringLiteral(" · ") + name;
+        if (item.contains("tooltip")) tip += QLatin1Char('\n') + item.value("tooltip").toString();
+        button->setToolTip(Qt::convertFromPlainText(tip));
+        button->setAccessibleDescription(tip);
+        button->setIsSelected(item.value("checked").toBool());
+        button->setEnabled(item.value("enabled").toBool(true));
+        const auto generation = item.value("generation").toString().toULongLong();
+        const bool keep = !item.value("closePanelOnClick").toBool(true);
+        connect(button, &ElaIconButton::clicked, this, [this, plugin, id, generation, keep] {
+            emit pluginButtonRequested(plugin, id, generation, keep);
+        });
+    }
+    pluginGroup_->setVisible(!buttons.isEmpty());
+    bodyContent_->layout()->invalidate();
+    bodyContent_->layout()->activate();
 }
 
 void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
@@ -390,7 +449,7 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
     if (!screen) return;
 
     const QRect available = screen->availableGeometry();
-    setFixedSize(panelSize(available, sizeHint()));
+    setFixedSize(panelSize(available));
     const QRect anchorRect = trayGeometry.isValid() ? trayGeometry : QRect(anchor, QSize(1, 1));
     QPoint position(anchorRect.right() - width(), anchorRect.top() - height() - AnchorGap);
     if (anchorRect.right() < available.left()) {
@@ -410,7 +469,6 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
     }
     visibilityAnimation_->stop();
     hiding_ = false;
-    pendingPanelResize_ = false;
     if (!isVisible()) {
         QPoint start = boundedPosition(position + animationOffset_, available, size());
         // A boundary must not collapse the slide into a zero-distance animation.
@@ -425,33 +483,16 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
     startTransition(position, 1.0, OpenDuration);
 }
 
-QSize TaskbarTrayMenu::sizeHint() const
+QSize TaskbarTrayMenu::panelSize(const QRect& available) const
 {
-    if (!bodyContent_ || !footer_) return ElaWidget::sizeHint();
-    const auto* bodyLayout = bodyContent_->layout();
-    const int bodyHeight = bodyLayout->hasHeightForWidth()
-        ? bodyLayout->totalHeightForWidth(PanelWidth) : bodyLayout->sizeHint().height();
-    return {PanelWidth, contentsMargins().top() + bodyHeight + footer_->height()};
+    const int heightLimit = qMax(1, available.height() - SlideDistance);
+    // Only the available screen bounds may shrink the panel. All dynamic content scrolls inside it.
+    return sizeHint().boundedTo(QSize(available.width(), heightLimit));
 }
 
-void TaskbarTrayMenu::resizeToAvailableScreen()
+QSize TaskbarTrayMenu::sizeHint() const
 {
-    if (!isVisible() || hiding_ || !screen()) return;
-    const QRect available = screen()->availableGeometry();
-    const QSize targetSize = panelSize(available, sizeHint());
-    if (targetSize == size()) return;
-    if (visibilityAnimation_ && visibilityAnimation_->state() == QAbstractAnimation::Running) {
-        // Changing geometry here interrupts the slide's path. Apply size changes
-        // after the opening transition, using the existing bottom anchor.
-        pendingPanelResize_ = true;
-        return;
-    }
-    const int oldHeight = height();
-    setFixedSize(targetSize);
-    // Keep the bottom edge anchored when the list grows while the panel is open.
-    QPoint position = pos() + QPoint(0, oldHeight - height());
-    position = boundedPosition(position, available, size());
-    move(position);
+    return {PanelWidth, PanelHeight};
 }
 
 void TaskbarTrayMenu::updateAutomaticCard()
@@ -520,8 +561,6 @@ void TaskbarTrayMenu::setScheduleChoices(const QList<ScheduleChoice>& choices, c
     updateAutomaticCard();
     bodyContent_->layout()->invalidate();
     bodyContent_->layout()->activate();
-    updateGeometry();
-    resizeToAvailableScreen();
     if (!sameIds) {
         scheduleScroll_->verticalScrollBar()->setValue(scrollPosition);
         if (hadListFocus) {
@@ -544,7 +583,7 @@ void TaskbarTrayMenu::showScheduleError(const QString& message)
     scheduleError_->setText(message);
     scheduleError_->show();
     bodyContent_->layout()->invalidate();
-    resizeToAvailableScreen();
+    bodyContent_->layout()->activate();
     bodyScroll_->ensureWidgetVisible(scheduleError_);
 }
 

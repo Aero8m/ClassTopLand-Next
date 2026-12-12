@@ -1,11 +1,11 @@
 ---
 name: classtopland-plugin-dev
-description: 供外部 Agent 独立开发 ClassTopLand Next JavaScript 插件，编写原生页面、课程条组件或后台动作，使用本地应用验证并打包或导入 .ctxpkg。
+description: 供外部 Agent 独立开发 ClassTopLand Next JavaScript 插件，编写独立窗口、快捷按钮、原生页面、课程条组件或后台动作，使用本地应用验证并打包或导入 .ctxpkg。
 ---
 
 # ClassTopLand Next 插件开发
 
-在本地工作区编写插件文件，用系统 ZIP 工具制作 `.ctxpkg`。实际激活与导入使用支持清单 v3 和 JS API v2 的 ClassTopLand Next，通过可执行文件或插件中心操作。插件由宿主的 Qt QJSEngine 执行，页面由 QtUiTools 加载，无需项目仓库或编译。用户要求导入且能访问应用时，打开安装窗口并核对确认后的结果。
+在本地工作区编写插件文件，用系统 ZIP 工具制作 `.ctxpkg`。实际激活与导入使用支持清单 v3 和 JS API v2/v3 的 ClassTopLand Next，通过可执行文件或插件中心操作。插件由宿主的 Qt QJSEngine 执行，页面由 QtUiTools 加载，无需项目仓库或编译。用户要求导入且能访问应用时，打开安装窗口并核对确认后的结果。
 
 ## 从这里开始
 
@@ -73,10 +73,10 @@ export function activate(ctx) {
 
 ## 宿主契约
 
-- 清单必备字段是 `manifestVersion: 3`、`apiVersion: 2`、`id`、`name`、`version`、`entry`。插件 ID 用小写反向域名，最长 128 字符。贡献 ID 以字母开头，后接字母、数字、下划线或连字符，最长 64 字符，在同类列表中唯一。版本用 `x.y.z`，可带 `-预发布标识`，标识使用 ASCII 字母、数字、点和连字符。
+- 清单必备字段是 `manifestVersion: 3`、`apiVersion: 2` 或 `apiVersion: 3`、`id`、`name`、`version`、`entry`。插件 ID 用小写反向域名，最长 128 字符。贡献 ID 以字母开头，后接字母、数字、下划线或连字符，最长 64 字符，在同类列表中唯一。版本用 `x.y.z`，可带 `-预发布标识`，标识使用 ASCII 字母、数字、点和连字符。
 - 入口、`.ui` 和资源用包内相对路径，JS 模块用相对导入（如 `import { format } from "./format.mjs"`）。`icon` 用于插件管理页面，可省略（默认显示拼图图标），支持包内图片相对路径（如 `assets/icon.png`，支持 PNG/JPG/ICO/BMP/WebP）或 Ela 图标名（如 `Clock`），写 `None` 仍显示默认图标。`sidebarIcon` 用于左侧栏导航入口，支持 Ela 图标名（`None` 可隐藏侧栏图标）；若省略 `sidebarIcon` 且 `icon` 为 Ela 图标名，则侧栏自动沿用 `icon`。
 - 有至少一个页面时，`contributions.mainPage` 必须指向已声明的页面 ID。无页面时省略 `mainPage`。宿主导航使用 `ctx.ui.openPage(id, callback)`。
-- `export function activate(ctx)` 必须同步注册清单中的每个页面、组件和动作，ID 必须一致。激活阶段可注册、订阅、设置定时器和读取配置。包含宿主写入或网络访问的业务放在后续事件里。可选的 `deactivate(ctx)` 用于主动清理。
+- `export function activate(ctx)` 必须同步注册清单中的每个页面、组件、动作、窗口模板和 callback 类型快捷按钮，ID 必须一致。激活阶段可注册、订阅、设置定时器和读取配置。包含宿主写入或网络访问的业务放在后续事件里。可选的 `deactivate(ctx)` 用于主动清理。
 - 异步 API 用错误优先回调 `(error, result)`，错误携带 `code` 和 `message`。QJSEngine 没有 DOM、Node.js、`require`、`fetch` 或 `async function`。生命周期函数通过回调报告结果，返回 Promise 不会完成宿主的保存或其他生命周期操作。单次脚本调用预算为 2 秒，Windows 优先按线程 CPU 时间计算。单条桥接消息上限为 256 KiB。
 - 旧清单显示「需要升级」，宿主不会执行或自动转换。更新到 v3 时补齐页面主入口，按当前契约核对 JS 和 UI，并继续读取已有设置。旧页面缺省版式可兼容运行并报告 `UI_LAYOUT_LEGACY`，新增页面使用对应的标准版式。
 
@@ -100,6 +100,13 @@ QWidget / QVBoxLayout
 ```
 
 - 设置工厂维护草稿。输入事件立即调用 `view.setDirty(true)`。保存按钮调用 `view.save(callback?)`，由宿主调用控制器的 `save(done)`。用 `view.config.read(callback)` 获取 `{exists, value?, revision}`，校验并调用 `view.config.commit(revision, value, callback)`，最后用 `done(error)` 报告结果。`discard(done)` 重新读取已保存值并恢复控件。在共享设置中保留其他页面负责的字段，遇到冲突要重新读取并处理差异。`view.config` 在普通页面共享插件私有设置，在课程条设置中对应各自的组件实例。切页保留草稿。关闭窗口、停用、重载或退出时，宿主也会为隐藏页处理保存／放弃。失败时保留草稿，并用 `PluginActionBar.message` 等控件展示错误。
+
+### 独立窗口和快捷面板（API v3）
+
+- 使用 `manifestVersion: 3` 和 `apiVersion: 3`，无需添加权限。独立窗口可全屏、置顶、透明及接收输入，UIAccess 下共享宿主权限，仅安装可信插件。只创建窗口时可省略 pages 和 mainPage。
+- 在 `contributions.windows` 声明 `{"id":"tool","name":"工具","ui":"tool.ui","options":{"width":400,"height":260}}`。根 QWidget 自带布局，可设置根边距，控件与 QSS 规则沿用功能页。激活时 `ctx.ui.registerWindow("tool", function(view, win) { return {}; })`。使用 `ctx.ui.openWindow("tool")` 打开或复用实例，可在激活、插件页按钮及其他事件里调用。传 `{newInstance:true}` 新开，或用 `ctx.ui.createWindow({ui:"tool.ui"}, factory, callback)` 动态创建。每插件最多 16 个实例。
+- 窗口对象提供 show、hide、close、destroy、move、resize、set、get 和 on。桌面组件可组合 frameless、transparentBackground、alwaysOnBottom、clickThrough、acceptFocus、showInTaskbar 和 anchor。用 `ctx.ui.windowCatalog(callback)` 查看完整目录，`ctx.ui.getScreens(callback)` 获取屏幕。隐藏保留实例，关闭默认销毁，hideOnClose 可改为隐藏。独立窗口关闭走与页面相同的草稿处理流程。
+- 快捷面板按需使用 `contributions.quickPanelButtons`。声明 `{"id":"go","name":"工具","icon":"Toolbox","type":"window","target":"tool"}`，或用 type=page 打开已声明页面。type=callback 不填 target，在 activate 用 `ctx.quickPanel.registerButton("go", handler)` 绑定。动态按钮用 addButton、updateButton、removeButton、getButtons，回调按钮可调用 `ctx.quickPanel.addButton({id:"go",name:"工具",type:"callback"}, handler)`。无需给窗口额外创建插件页，若有页面则自行创建按钮调用 openWindow。
 
 ### 课程条组件
 
@@ -146,6 +153,8 @@ QWidget / QVBoxLayout
 ```
 
 隔离预览使用模拟课表，禁用实际 HTTP 和系统通知。用 `logs` 读取插件日志。用 `navigate` 的 `page` 选择页面，传 `""` 定位主页面，或用 `componentInstance` 定位实例设置。检查 `tree` 的 `mode`、`layoutPreset`、`diagnostics` 与控件几何尺寸。`UI_UNATTACHED_WIDGET` 表示动态控件尚未挂入布局或页面容器，`UI_CONTENT_SLOT_EMPTY` 表示标准设置结构缺少业务内容。示例点击后应显示「你好！」。需要视觉验收时实际查看 `screenshot` 返回路径上的图片或窗口。修改源码后，重新复制最终版本进行预览。
+
+API v3 预览可用 `windows` 查询窗口、`buttons` 查询按钮，`clickButton` 传顶层 id 模拟点击，`openWindow` 传 arguments 含 id 和可选 options。用 `screenshot` 传顶层 instanceId 截取独立窗口，或传 `arguments: {"target":"quickPanel"}` 截取面板。用 closeCenter 验证关闭中心后窗口仍运行，用 suppressWindows 传 arguments.hidden 模拟统一隐藏和恢复。隔离预览不实际映射窗口，系统焦点、层级和鼠标穿透需在真实桌面单独确认。
 
 **只有文件工具时。** 检查清单、贡献注册 ID、JS 与 XML、资源相对路径和 ZIP 内容，并交付源码和安装包。宿主未运行时将激活、交互和导入标为待验证。
 

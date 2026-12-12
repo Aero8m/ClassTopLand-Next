@@ -386,7 +386,7 @@ void PluginManager::finishPublication(const QString &error)
     if (!publication_ || stopped_) return;
     const auto record = publication_->candidate;
     if (error.isEmpty()) {
-        const auto registrationError=Plugins::contributionRegistrationError(record->manifest.contributions,record->pages,record->components,record->actions);
+        const auto registrationError=record->registrationError();
         if(!registrationError.isEmpty()) { finishPublication(registrationError); return; }
         QString saveError;
         if (publication_->prepareSource && !publication_->prepareSource(&saveError)) {
@@ -411,6 +411,7 @@ void PluginManager::finishPublication(const QString &error)
         const auto transaction = std::move(publication_);
         if (preference.enabled) {
             record->state = QStringLiteral("运行中");
+            publishUi(record);
             emit contributionsChanged();
         } else {
             stopRecord(record, false);

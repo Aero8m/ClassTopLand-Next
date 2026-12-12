@@ -1,4 +1,7 @@
 #include "PluginPreview.h"
+#include "../../TaskbarTrayMenu/TaskbarTrayMenu.h"
+#include "../../Ui/Plugins/PluginWindowManager.h"
+#include "../../Ui/Plugins/PluginWindow.h"
 #include "../../PluginCenterWindow/PluginCenterWindow.h"
 #include "../../Ui/Plugins/PluginNativeView.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
@@ -277,6 +280,19 @@ int runPluginPreview(int argc, char **argv)
         if (opened) center.show();
         return opened;
     };
+    std::unique_ptr<TaskbarTrayMenu> panel;
+    auto previewPanel = [&] {
+        if (!panel)
+        {
+            panel = std::make_unique<TaskbarTrayMenu>();
+            panel->setAttribute(Qt::WA_DontShowOnScreen);
+            panel->setAttribute(Qt::WA_ShowWithoutActivating);
+        }
+        panel->setPluginButtons(manager.panelButtons());
+        panel->setFixedSize(panel->panelSize(panel->screen()->availableGeometry()));
+        panel->show();
+        return panel.get();
+    };
     manager.start();
     bool ready = false;
     auto initialized = [&] {
@@ -339,6 +355,8 @@ int runPluginPreview(int argc, char **argv)
     QObject::connect(&manager, &PluginManager::changed, &app, initialized);
     if (!manager.setEnabled(plugin, true, &error))
     {
+        if (const auto record = manager.record(plugin); record && !record->manifest.valid())
+            error = record->manifest.failure;
         output({{QStringLiteral("event"), QStringLiteral("ready")},
                 {QStringLiteral("error"), Plugins::error(QStringLiteral("PLUGIN_ERROR"), error)}});
         return 2;
@@ -363,6 +381,35 @@ int runPluginPreview(int argc, char **argv)
                     QString failure;
                     if (operation == QStringLiteral("tree"))
                         result = ui.snapshots();
+                    else if (operation == "closeCenter")
+                    {
+                        center.close();
+                        result = true;
+                    }
+                    else if (operation == "suppressWindows")
+                    {
+                        ui.windows()->setSuppressed(request.value("arguments").toObject().value("hidden").toBool());
+                        result = ui.windows()->suppressed();
+                    }
+                    else if (operation == "buttons")
+                        result = manager.record(plugin)->panel.buttons();
+                    else if (operation == "clickButton")
+                    {
+                        const auto error = manager.clickPanelButton(plugin, request.value("id").toString(), manager.record(plugin)->generation);
+                        failure = error.value("message").toString();
+                        result = error.isEmpty();
+                    }
+                    else if (operation == "windows")
+                        result = ui.windows()->instances(plugin);
+                    else if (operation == "openWindow")
+                    {
+                        auto args = request.value("arguments").toObject();
+                        if (!args.contains("options")) args["options"] = QJsonObject();
+                        manager.windowRequest(plugin, "open", args, [&](const QJsonObject &e, const QJsonValue &v) {
+                            failure = e.value("message").toString();
+                            result = v;
+                        });
+                    }
                     else if (operation == QStringLiteral("logs"))
                     {
                         const auto record = manager.record(plugin);
@@ -371,10 +418,15 @@ int runPluginPreview(int argc, char **argv)
                     else if (operation == QStringLiteral("screenshot"))
                     {
                         const auto path = QDir(directory).filePath(QStringLiteral("preview.png"));
-                        if (center.grab().save(path))
+                        const auto key = request.value("instanceId").toString();
+                        QWidget *target = &center;
+                        if (request.value("arguments").toObject().value("target") == "quickPanel")
+                            target = previewPanel();
+                        if (!key.isEmpty()) target = ui.windows()->window(key);
+                        if (target && target->grab().save(path))
                             result = QJsonObject{{QStringLiteral("path"), path},
-                                                 {QStringLiteral("width"), center.width()},
-                                                 {QStringLiteral("height"), center.height()}};
+                                                 {QStringLiteral("width"), target->width()},
+                                                 {QStringLiteral("height"), target->height()}};
                         else
                             failure = QStringLiteral("截图保存失败");
                     }

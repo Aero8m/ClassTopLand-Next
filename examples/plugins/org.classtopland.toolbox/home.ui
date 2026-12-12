@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>Content</class>
+ <widget class="QWidget" name="root">
+  <layout class="QVBoxLayout" name="content">
+   <item>
+    <widget class="ElaPushButton" name="open">
+     <property name="text"><string>随机点名</string></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="ElaPushButton" name="another">
+     <property name="text"><string>新开点名窗口</string></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="ElaPushButton" name="dynamic">
+     <property name="text"><string>分组抽签</string></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

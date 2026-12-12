@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>Content</class>
+ <widget class="QWidget" name="root">
+  <layout class="QVBoxLayout" name="content">
+   <item>
+    <widget class="ElaText" name="caption">
+     <property name="text"><string>下节课</string></property>
+     <property name="TextPixelSize"><number>16</number></property>
+     <property name="alignment"><set>Qt::AlignCenter</set></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="ElaText" name="subject">
+     <property name="text"><string>正在读取</string></property>
+     <property name="TextPixelSize"><number>34</number></property>
+     <property name="alignment"><set>Qt::AlignCenter</set></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="ElaText" name="period">
+     <property name="text"><string></string></property>
+     <property name="TextPixelSize"><number>17</number></property>
+     <property name="alignment"><set>Qt::AlignCenter</set></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

@@ -4,6 +4,7 @@
 #include "../../Core/Plugins/PluginWorkspace.h"
 #include "../../Core/ConfigManager/ConfigManager.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
+#include "../../Ui/Plugins/PluginWindowManager.h"
 #include "../../Ui/Plugins/PluginHistoryDialog.h"
 #include "../../Ui/Plugins/PluginIconCard.h"
 #include "../../Ui/UiWidgets.h"
@@ -450,6 +451,14 @@ void PluginSettingsTab::showDetails(const QString &id)
                                record->state != QStringLiteral("启动中") && record->state != QStringLiteral("停止中"));
     actionsBody->addWidget(uninstallButton, 0, Qt::AlignLeft);
     connect(uninstallButton, &ElaPushButton::clicked, this, [this, id] { uninstallPlugin(id); });
+    if (record->manifest.apiVersion == 3 && record->state == QStringLiteral("运行中"))
+    {
+        auto *windows = AppUi::button(QStringLiteral("管理运行中的窗口"), actionsBody->parentWidget());
+        actionsBody->addWidget(windows, 0, Qt::AlignLeft);
+        connect(windows, &ElaPushButton::clicked, this, [this, windows, id] {
+            ui_->windows()->popup(windows, windows->mapToGlobal(QPoint(0, windows->height())), id);
+        });
+    }
     if (!record->pages.isEmpty())
     {
         auto *pagesBody = AppUi::card(layout, QStringLiteral("插件页面"));

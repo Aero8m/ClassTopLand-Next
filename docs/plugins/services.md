@@ -1,4 +1,4 @@
-# API v2 公共服务
+# API v2 与 v3 公共服务
 
 具体参数以 [api.d.ts](api.d.ts) 为准。全部异步服务使用 `(error,result)`，返回 cancel/dispose 句柄；取消不撤销已经完成的原子提交。不要自动重试会改变业务含义的冲突操作。
 
@@ -11,7 +11,8 @@
 - view.config：页面操作私有 settings key；组件操作主配置对应实例，业务数据结构由插件定义。
 - http.request：需要 network.origins；支持 GET/POST/PUT/PATCH/DELETE/HEAD。最多 8 并发、100ms～60s、5 次重定向，重定向重新授权，跨 origin 移除认证头；非 2xx 通过 status 表达，不忽略 TLS 错误。
 - notifications.show：需要 notifications=true，每插件至少间隔 3 秒。预览中禁止 HTTP 和系统通知。
-- timers、events、log：后台 activate 中创建的资源随插件停止释放；页面 factory 中创建的资源随视图销毁释放。
+- timers、events、log：后台 activate 中创建的资源随插件停止释放；页面和独立窗口工厂中创建的资源随视图销毁释放。隐藏窗口会保留这些资源。
+- API v3 可通过 `ctx.events.on("screens.changed", handler)` 获取更新后的屏幕列表。窗口、屏幕和快捷面板接口见 [独立窗口与快捷面板](ui.md#独立窗口与快捷面板)。
 
 ## 应用设置
 

@@ -228,7 +228,7 @@ PreparedUi prepareUi(const QString &path, const QString &package, UiKind kind, c
     const QSet<QString> composites{QStringLiteral("PluginSection"), QStringLiteral("PluginContentSlot"),
         QStringLiteral("PluginSettingRow"), QStringLiteral("PluginActionBar")};
     QSet<QString> managedControls, managedLayouts, actionButtons;
-    if (!component && layoutPreset.isEmpty())
+    if (!component && kind != UiKind::Window && layoutPreset.isEmpty())
         warning(&result.diagnostics, root->name(), QStringLiteral("layoutPreset"),
                 QStringLiteral("当前按旧布局兼容加载；新页面请声明 settings/content 标准版式"), QStringLiteral("UI_LAYOUT_LEGACY"));
     auto itemWidgets = [&](Node &layout) {
@@ -454,7 +454,7 @@ PreparedUi prepareUi(const QString &path, const QString &package, UiKind kind, c
                             result.diagnostics.replace(i, entry);
                         }
                     }
-                    if (layout && &node == row && QStringList{QStringLiteral("leftMargin"), QStringLiteral("topMargin"),
+                    if (kind != UiKind::Window && layout && &node == row && QStringList{QStringLiteral("leftMargin"), QStringLiteral("topMargin"),
                         QStringLiteral("rightMargin"), QStringLiteral("bottomMargin"), QStringLiteral("margin")}.contains(name))
                         remove = true;
                 }

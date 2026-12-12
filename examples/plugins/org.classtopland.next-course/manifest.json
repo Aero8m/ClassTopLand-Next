@@ -1,0 +1,39 @@
+{
+  "manifestVersion": 3,
+  "apiVersion": 3,
+  "id": "org.classtopland.next-course",
+  "name": "下节课提醒",
+  "icon": "Book",
+  "version": "1.0.0",
+  "entry": "main.mjs",
+  "permissions": {
+    "courses": "read"
+  },
+  "contributions": {
+    "windows": [
+      {
+        "id": "display",
+        "name": "下节课提醒",
+        "ui": "window.ui",
+        "options": {
+          "frameless": true,
+          "transparentBackground": true,
+          "alwaysOnBottom": true,
+          "acceptFocus": false,
+          "clickThrough": true,
+          "showInTaskbar": false,
+          "resizable": false,
+          "shadow": false,
+          "width": 340,
+          "height": 146,
+          "anchor": "bottomRight",
+          "offsetX": -32,
+          "offsetY": -42,
+          "cornerRadius": 16,
+          "backgroundColor": "palette(window)",
+          "opacity": 0.9
+        }
+      }
+    ]
+  }
+}

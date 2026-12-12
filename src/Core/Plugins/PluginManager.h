@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginManifest.h"
+#include "PluginQuickPanelRegistry.h"
 #include "ProfileMutationService.h"
 #include "../CourseRefreshService/CourseRefreshService.h"
 #include <QThread>
@@ -27,7 +28,11 @@ class PluginManager final : public QObject
         QStringList logs;
         quint64 generation = 0;
         std::unique_ptr<PluginRuntime> runtime;
-        QMap<QString, QJsonObject> pages, components, actions;
+        QMap<QString, QJsonObject> pages, components, actions, windows;
+        PluginQuickPanelRegistry panel;
+        struct Deferred { QString id, method; QJsonObject args; };
+        QList<Deferred> deferred;
+        QString registrationError() const;
         QSet<QString> subscriptions;
         qint64 lastNotification = 0;
         bool updatePending = false;
@@ -92,6 +97,10 @@ class PluginManager final : public QObject
     std::function<void(const QString &, const QString &, const QJsonObject &, Completion)> uiRequest;
     std::function<bool(const QString &, const QJsonObject &)> guardRequest;
     std::function<QJsonObject(const QString &, const QString &)> pageNavigation;
+    std::function<void(const QString &, const QString &, const QJsonObject &, Completion)> windowRequest;
+    QJsonArray panelButtons() const;
+    QJsonObject clickPanelButton(const QString &plugin, const QString &id, quint64 generation);
+    bool previewMode() const { return previewMode_; }
     void setQuiescing(bool value) { quiescing_ = value; }
     bool acceptingWork() const { return !quiescing_ && !writesBlocked_ && !stopped_ && !publication_ && !uninstallation_; }
     PluginActionRegistry *actions() const { return actions_; }
@@ -110,6 +119,8 @@ class PluginManager final : public QObject
                  Completion callback);
   signals:
     void changed();
+    void panelChanged();
+    void panelVisibilityRequested(bool visible);
     void contributionsChanged();
     void pluginStopped(const QString &id, bool fault);
     void notification(const QString &title, const QString &message);
@@ -126,6 +137,7 @@ class PluginManager final : public QObject
     qsizetype runningPluginCount() const;
     void startRecord(const std::shared_ptr<Record> &record, bool automaticReload = false);
     void stopRecord(const std::shared_ptr<Record> &record, bool fault);
+    void publishUi(const std::shared_ptr<Record> &record);
     void finishStop(const std::shared_ptr<Record> &record);
     void scheduleAutomaticReload(const QString &id, quint64 generation);
     bool pin(const std::shared_ptr<Record> &record, bool enable, QString *error, bool approve = false);

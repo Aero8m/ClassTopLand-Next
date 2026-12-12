@@ -194,7 +194,7 @@ void PluginCenterWindow::installPackage(const QString &path, const InstallGuard 
     previewLayout->addWidget(summary, 1);
     dialog->widget(preview);
     if (reviewed.replacing) dialog->message(QStringLiteral("已授予权限\n%1").arg(Plugins::permissionDescription(reviewed.currentPermissions)));
-    dialog->message(QStringLiteral("申请权限\n%1\n仅安装可信来源的插件。插件代码与应用在同一进程运行。")
+    dialog->message(QStringLiteral("申请权限\n%1\n仅安装可信来源的插件。插件与应用同进程运行，API v3 插件可直接添加快捷按钮、创建全屏、透明、置顶及接收输入的窗口。")
                     .arg(Plugins::permissionDescription(manifest.permissions)));
     if (UiAccess::enabled()) dialog->message(QStringLiteral("当前增强置顶模式保留管理员权限，插件共享宿主进程权限。"));
     if (!AppUi::run(dialog) || !self) {
@@ -386,7 +386,7 @@ void PluginCenterWindow::closeEvent(QCloseEvent *event)
         return;
     closing_ = true;
     const QPointer<PluginCenterWindow> self(this);
-    ui_->prepareAll([self](bool allowed) {
+    ui_->preparePages([self](bool allowed) {
         if (!self)
             return;
         if (!allowed)

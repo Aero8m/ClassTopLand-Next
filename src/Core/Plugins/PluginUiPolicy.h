@@ -5,7 +5,7 @@
 
 namespace Plugins
 {
-enum class UiKind { Page, Component, ComponentSettings };
+enum class UiKind { Page, Component, ComponentSettings, Window };
 struct PreparedUi
 {
     QByteArray xml;

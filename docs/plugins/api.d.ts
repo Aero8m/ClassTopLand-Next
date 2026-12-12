@@ -1,4 +1,4 @@
-/** Plugin API v2. Qt 6.9.3 QJSEngine, callback-based; no DOM/Node/fetch/async function. */
+/** Plugin API v2 and v3. Qt 6.9.3 QJSEngine, callback-based; no DOM/Node/fetch/async function. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Values = { [key: string]: Json };
 export interface HostError { code: string; message: string; requestId?: string; }
@@ -56,14 +56,14 @@ export interface LayoutProperties {
 }
 export interface WidgetDefinition {
     kind: "widget" | "layout";
-    contexts?: ("page" | "component" | "componentSettings")[];
+    contexts?: ("page" | "component" | "componentSettings" | "window")[];
     properties?: string[]; signals?: string[]; operations?: string[];
     stylePolicy?: string;
     layoutPolicy?: string;
 }
 export interface View {
     readonly instanceId: string;
-    readonly kind: "page" | "component" | "componentSettings";
+    readonly kind: "page" | "component" | "componentSettings" | "window";
     readonly contributionId: string;
     readonly componentInstance: string;
     readonly initialSettings: Values;
@@ -209,7 +209,7 @@ export interface SettingsService {
     manage(request: CloudSettingsOperation, callback: Callback<CloudSettings>): Handle;
     manage(request: HostSettingsOperation, callback: Callback<{ revision: string; providerId?: string; restartAccepted?: boolean }>): Handle;
 }
-export interface Context {
+export interface ContextV2 {
     readonly apiVersion: 2;
     courses: { getSnapshot(callback: Callback<CourseSnapshot>): Handle };
     events: { on(name: "course.started" | "course.ended" | "course.startingSoon" | "courses.tableChanged" | "courses.stateChanged" | "profile.changed" | "theme.changed", handler: (event: any) => void): Disposable };
@@ -224,5 +224,95 @@ export interface Context {
     notifications: { show(options: { title: string; message: string }, callback?: Callback<void>): Handle };
     log: { debug(message: string): void; info(message: string): void; warn(message: string): void; error(message: string): void };
 }
+export interface WindowRect { x: number; y: number; width: number; height: number; }
+export interface PluginScreen {
+    name: string; primary: boolean; geometry: WindowRect; availableGeometry: WindowRect; dpi: number; scale: number;
+}
+export interface WindowOptions extends Partial<WindowRect> {
+    title?: string; icon?: string; enabled?: boolean; visible?: boolean; geometry?: WindowRect;
+    minimumWidth?: number; minimumHeight?: number; maximumWidth?: number; maximumHeight?: number;
+    type?: "window" | "dialog" | "tool" | "popup"; resizable?: boolean; frameless?: boolean;
+    transparentBackground?: boolean; opacity?: number; backgroundColor?: string; cornerRadius?: number; shadow?: boolean;
+    alwaysOnTop?: boolean; alwaysOnBottom?: boolean; showInTaskbar?: boolean; hideOnClose?: boolean;
+    acceptFocus?: boolean; clickThrough?: boolean; activateOnShow?: boolean; draggable?: boolean;
+    titleBarHeight?: number; titleBarVisible?: boolean; windowButtons?: string[];
+    screen?: string; offsetX?: number; offsetY?: number;
+    anchor?: "topLeft" | "top" | "topRight" | "left" | "center" | "right" | "bottomLeft" | "bottom" | "bottomRight";
+    font?: string; styleSheet?: string; palette?: Record<string, string>;
+    sizePolicy?: {horizontal: string; vertical: string};
+    baseSize?: {width: number; height: number}; sizeIncrement?: {width: number; height: number};
+    windowFlags?: string[]; attributes?: Record<string, boolean>; windowModality?: string; cursor?: string;
+    mouseTracking?: boolean; tabletTracking?: boolean; updatesEnabled?: boolean; acceptDrops?: boolean;
+    autoFillBackground?: boolean; windowModified?: boolean; windowFilePath?: string; inputMethodHints?: string[];
+    toolTip?: string; toolTipDuration?: number; statusTip?: string; whatsThis?: string; locale?: string;
+    accessibleName?: string; accessibleDescription?: string; accessibleIdentifier?: string;
+    focusPolicy?: string; contextMenuPolicy?: string; layoutDirection?: string;
+}
+export interface WindowContribution { id: string; name: string; ui: string; options?: WindowOptions; }
+export type WindowEvent = "show" | "hide" | "focusIn" | "focusOut" | "move" | "resize" | "screenChanged" |
+    "stateChanged" | "closeRequested" | "closed" | "destroyed";
+export interface PluginWindow {
+    readonly instanceId: string;
+    readonly contributionId: string;
+    on(event: WindowEvent, handler: (value: any) => void): Disposable;
+    get(property: keyof WindowOptions | "state", callback: Callback<Json>): Handle;
+    set(properties: WindowOptions, callback?: Callback<boolean>): Handle;
+    move(x: number, y: number, callback?: Callback<boolean>): Handle;
+    resize(width: number, height: number, callback?: Callback<boolean>): Handle;
+    setGeometry(rect: WindowRect, callback?: Callback<boolean>): Handle;
+    center(screen?: string, callback?: Callback<boolean>): Handle;
+    center(callback: Callback<boolean>): Handle;
+    show(callback?: Callback<boolean>): Handle;
+    hide(callback?: Callback<boolean>): Handle;
+    close(callback?: Callback<boolean>): Handle;
+    destroy(callback?: Callback<boolean>): Handle;
+    minimize(callback?: Callback<boolean>): Handle;
+    maximize(callback?: Callback<boolean>): Handle;
+    fullscreen(callback?: Callback<boolean>): Handle;
+    restore(callback?: Callback<boolean>): Handle;
+    raise(callback?: Callback<boolean>): Handle;
+    lower(callback?: Callback<boolean>): Handle;
+    activate(callback?: Callback<boolean>): Handle;
+}
+export type WindowFactory = (view: View, window: PluginWindow) => PageController | void;
+export interface WindowApi {
+    registerWindow(id: string, factory: WindowFactory): Handle;
+    openWindow(id: string, options?: WindowOptions & { newInstance?: boolean }, callback?: Callback<PluginWindow>): Handle;
+    openWindow(id: string, callback: Callback<PluginWindow>): Handle;
+    createWindow(options: WindowOptions & { ui: string }, factory: WindowFactory, callback?: Callback<PluginWindow>): Handle;
+    getWindow(instanceId: string, callback: Callback<PluginWindow>): Handle;
+    getWindows(callback: Callback<PluginWindow[]>): Handle;
+    getScreens(callback: Callback<PluginScreen[]>): Handle;
+    closeAllWindows(callback?: Callback<boolean>): Handle;
+    windowCatalog(callback: Callback<Values>): Handle;
+}
+export interface ButtonAppearance {
+    name: string; icon?: string; tooltip?: string; visible?: boolean; enabled?: boolean;
+    checked?: boolean; closePanelOnClick?: boolean;
+}
+export type QuickPanelButton = ButtonAppearance & {id: string} & (
+    {type: "window"; target: string; newInstance?: boolean} |
+    {type: "page"; target: string} | {type: "callback"}
+);
+export type QuickPanelHandler = (event: {id: string}) => void;
+export interface QuickPanel {
+    registerButton(id: string, handler: QuickPanelHandler): Handle;
+    addButton(button: QuickPanelButton & {type: "callback"}, handler: QuickPanelHandler, callback?: Callback<boolean>): Handle;
+    addButton(button: QuickPanelButton & {type: "page" | "window"}, callback?: Callback<boolean>): Handle;
+    updateButton(id: string, properties: Partial<ButtonAppearance> & {target?: string; newInstance?: boolean}, callback?: Callback<void>): Handle;
+    removeButton(id: string, callback?: Callback<boolean>): Handle;
+    getButtons(callback: Callback<QuickPanelButton[]>): Handle;
+    show(callback?: Callback<void>): Handle;
+    hide(callback?: Callback<void>): Handle;
+}
+export interface ContextV3 extends Omit<ContextV2, "apiVersion" | "ui" | "events"> {
+    readonly apiVersion: 3;
+    ui: ContextV2["ui"] & WindowApi;
+    quickPanel: QuickPanel;
+    events: ContextV2["events"] & {
+        on(name: "screens.changed", handler: (event: {screens: PluginScreen[]}) => void): Disposable;
+    };
+}
+export type Context = ContextV2 | ContextV3;
 export declare function activate(ctx: Context): void;
 export declare function deactivate(ctx: Context): void;

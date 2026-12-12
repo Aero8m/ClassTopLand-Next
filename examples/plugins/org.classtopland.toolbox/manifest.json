@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 3,
+  "apiVersion": 3,
+  "id": "org.classtopland.toolbox",
+  "name": "课堂工具箱",
+  "icon": "Toolbox",
+  "version": "1.0.0",
+  "entry": "main.mjs",
+  "permissions": {},
+  "contributions": {
+    "windows": [
+      {
+        "id": "display",
+        "name": "课堂工具箱",
+        "ui": "window.ui",
+        "options": {
+          "width": 380,
+          "height": 260
+        }
+      }
+    ],
+    "quickPanelButtons": [
+      {
+        "id": "draw",
+        "name": "随机点名",
+        "icon": "User",
+        "type": "window",
+        "target": "display"
+      },
+      {
+        "id": "home",
+        "name": "课堂工具箱",
+        "icon": "Toolbox",
+        "type": "page",
+        "target": "home"
+      }
+    ],
+    "mainPage": "home",
+    "pages": [
+      {
+        "id": "home",
+        "name": "课堂工具箱",
+        "ui": "home.ui",
+        "purpose": "function",
+        "layoutPreset": "content"
+      }
+    ]
+  }
+}

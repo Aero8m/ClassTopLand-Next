@@ -123,6 +123,14 @@ add_executable(ClassTopLand-Next
         src/Core/Plugins/PluginActionRegistry.cpp
         src/Core/Plugins/PluginActionRegistry.h
         src/Core/Plugins/PluginContributions.cpp
+        src/Core/Plugins/PluginQuickPanelRegistry.cpp
+        src/Core/Plugins/PluginQuickPanelRegistry.h
+        src/Core/Plugins/PluginWindowProperties.cpp
+        src/Core/Plugins/PluginWindowProperties.h
+        src/Ui/Plugins/PluginWindow.cpp
+        src/Ui/Plugins/PluginWindow.h
+        src/Ui/Plugins/PluginWindowManager.cpp
+        src/Ui/Plugins/PluginWindowManager.h
         src/Ui/MarkdownDocument.cpp
         src/Ui/MarkdownDocument.h
         src/Ui/SettingsLayout.cpp

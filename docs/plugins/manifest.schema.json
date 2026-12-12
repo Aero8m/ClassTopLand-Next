@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ClassTopLand Next plugin manifest v3 (JS API v2)",
+  "title": "ClassTopLand Next plugin manifest v3 (JS API v2 and v3)",
   "type": "object",
   "required": [
     "manifestVersion",
@@ -15,7 +15,10 @@
       "const": 3
     },
     "apiVersion": {
-      "const": 2
+      "enum": [
+        2,
+        3
+      ]
     },
     "id": {
       "type": "string",
@@ -129,6 +132,20 @@
           "type": "string",
           "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
           "description": "Required when pages is non-empty; must reference a declared page ID. The host validates the reference. Forbidden without pages."
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/window"
+          }
+        },
+        "quickPanelButtons": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/quickPanelButton"
+          }
         }
       },
       "allOf": [
@@ -304,6 +321,443 @@
           "type": "integer",
           "minimum": 100,
           "maximum": 60000
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "ui"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ui": {
+          "type": "string",
+          "minLength": 1
+        },
+        "options": {
+          "$ref": "#/$defs/windowOptions"
+        }
+      }
+    },
+    "windowOptions": {
+      "type": "object",
+      "properties": {
+        "visible": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "resizable": {
+          "type": "boolean"
+        },
+        "frameless": {
+          "type": "boolean"
+        },
+        "transparentBackground": {
+          "type": "boolean"
+        },
+        "alwaysOnTop": {
+          "type": "boolean"
+        },
+        "alwaysOnBottom": {
+          "type": "boolean"
+        },
+        "acceptFocus": {
+          "type": "boolean"
+        },
+        "clickThrough": {
+          "type": "boolean"
+        },
+        "showInTaskbar": {
+          "type": "boolean"
+        },
+        "activateOnShow": {
+          "type": "boolean"
+        },
+        "draggable": {
+          "type": "boolean"
+        },
+        "titleBarVisible": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean"
+        },
+        "hideOnClose": {
+          "type": "boolean"
+        },
+        "mouseTracking": {
+          "type": "boolean"
+        },
+        "tabletTracking": {
+          "type": "boolean"
+        },
+        "updatesEnabled": {
+          "type": "boolean"
+        },
+        "acceptDrops": {
+          "type": "boolean"
+        },
+        "windowModified": {
+          "type": "boolean"
+        },
+        "autoFillBackground": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "backgroundColor": {
+          "type": "string"
+        },
+        "screen": {
+          "type": "string"
+        },
+        "toolTip": {
+          "type": "string"
+        },
+        "statusTip": {
+          "type": "string"
+        },
+        "whatsThis": {
+          "type": "string"
+        },
+        "accessibleName": {
+          "type": "string"
+        },
+        "accessibleDescription": {
+          "type": "string"
+        },
+        "accessibleIdentifier": {
+          "type": "string"
+        },
+        "windowFilePath": {
+          "type": "string"
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "offsetX": {
+          "type": "integer"
+        },
+        "offsetY": {
+          "type": "integer"
+        },
+        "toolTipDuration": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minimumWidth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minimumHeight": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maximumWidth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maximumHeight": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cornerRadius": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "titleBarHeight": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "geometry": {
+          "type": "object",
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            },
+            "width": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "windowFlags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "windowButtons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inputMethodHints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "locale": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "window",
+            "tool",
+            "dialog",
+            "popup"
+          ]
+        },
+        "anchor": {
+          "enum": [
+            "topLeft",
+            "top",
+            "topRight",
+            "left",
+            "center",
+            "right",
+            "bottomLeft",
+            "bottom",
+            "bottomRight"
+          ]
+        },
+        "windowModality": {
+          "type": "string"
+        },
+        "focusPolicy": {
+          "type": "string"
+        },
+        "contextMenuPolicy": {
+          "type": "string"
+        },
+        "layoutDirection": {
+          "type": "string"
+        },
+        "font": {
+          "type": "string"
+        },
+        "styleSheet": {
+          "type": "string"
+        },
+        "palette": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "baseSize": {
+          "type": "object",
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "sizeIncrement": {
+          "type": "object",
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "sizePolicy": {
+          "type": "object",
+          "required": [
+            "horizontal",
+            "vertical"
+          ],
+          "properties": {
+            "horizontal": {
+              "type": "string"
+            },
+            "vertical": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "quickPanelButton": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "type": {
+          "enum": [
+            "page",
+            "window",
+            "callback"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tooltip": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "closePanelOnClick": {
+          "type": "boolean"
+        },
+        "newInstance": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "callback"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "target"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "target"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "newInstance"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "window"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "if": {
+    "properties": {
+      "apiVersion": {
+        "const": 2
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "contributions": {
+        "properties": {
+          "windows": false,
+          "quickPanelButtons": false
         }
       }
     }

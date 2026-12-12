@@ -23,8 +23,10 @@ struct PermissionEntry
 };
 QList<PermissionEntry> permissionEntries(const QJsonObject &permissions);
 QString permissionDescription(const QJsonObject &permissions);
+QString resolvePackageIconImage(const QString &directory, const QString &relativePath, QString *error);
 struct Manifest
 {
+    int apiVersion = 2;
     QString id, name, version, directory, entry, description, failure;
     ElaIconType::IconName sidebarIcon = ElaIconType::PuzzlePiece;
     QString iconPath;

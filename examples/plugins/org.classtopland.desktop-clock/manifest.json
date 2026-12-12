@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 3,
+  "apiVersion": 3,
+  "id": "org.classtopland.desktop-clock",
+  "name": "桌面时钟",
+  "icon": "Clock",
+  "version": "1.1.0",
+  "entry": "main.mjs",
+  "permissions": {},
+  "contributions": {
+    "windows": [
+      {
+        "id": "display",
+        "name": "桌面时钟",
+        "ui": "window.ui",
+        "options": {
+          "frameless": true,
+          "transparentBackground": true,
+          "alwaysOnBottom": true,
+          "acceptFocus": false,
+          "clickThrough": true,
+          "showInTaskbar": false,
+          "resizable": false,
+          "shadow": false,
+          "width": 310,
+          "height": 105,
+          "anchor": "topRight",
+          "offsetX": -32,
+          "offsetY": 82,
+          "cornerRadius": 18,
+          "backgroundColor": "palette(window)",
+          "opacity": 0.9
+        }
+      }
+    ],
+    "quickPanelButtons": [
+      {
+        "id": "rotate",
+        "type": "callback",
+        "name": "时钟换屏",
+        "icon": "Clock"
+      },
+      {
+        "id": "position",
+        "type": "callback",
+        "name": "调整时钟位置",
+        "icon": "ArrowsUpDownLeftRight",
+        "tooltip": "拖动桌面时钟，再点击锁定位置保存"
+      }
+    ]
+  }
+}

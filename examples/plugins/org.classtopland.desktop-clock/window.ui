@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>Content</class>
+ <widget class="QWidget" name="root">
+  <layout class="QVBoxLayout" name="content">
+   <property name="leftMargin"><number>18</number></property>
+   <property name="rightMargin"><number>18</number></property>
+   <property name="topMargin"><number>8</number></property>
+   <property name="bottomMargin"><number>8</number></property>
+   <property name="spacing"><number>4</number></property>
+   <item>
+    <widget class="ElaText" name="clock">
+     <property name="text"><string>00:00:00</string></property>
+     <property name="TextPixelSize"><number>48</number></property>
+     <property name="alignment"><set>Qt::AlignCenter</set></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="ElaPushButton" name="lock">
+     <property name="text"><string>锁定位置</string></property>
+     <property name="visible"><bool>false</bool></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

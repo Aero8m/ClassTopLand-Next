@@ -154,7 +154,7 @@ bool PluginWorkspace::create(const QString &plugin, QString *error)
     QTemporaryDir candidate(QDir(pluginsRoot).filePath(QStringLiteral(".create-XXXXXX")));
     if (!candidate.isValid()) return fail(error, candidate.errorString());
     if (!writeJson(QDir(candidate.path()).filePath(QStringLiteral("manifest.json")),
-        {{QStringLiteral("manifestVersion"), 3}, {QStringLiteral("apiVersion"), 2}, {QStringLiteral("id"), plugin},
+        {{QStringLiteral("manifestVersion"), 3}, {QStringLiteral("apiVersion"), 3}, {QStringLiteral("id"), plugin},
          {QStringLiteral("name"), plugin}, {QStringLiteral("version"), QStringLiteral("0.1.0")},
          {QStringLiteral("entry"), QStringLiteral("main.mjs")}, {QStringLiteral("permissions"), QJsonObject()},
          {QStringLiteral("contributions"), QJsonObject()}}, error)) return false;

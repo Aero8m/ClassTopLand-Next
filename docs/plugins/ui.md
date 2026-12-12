@@ -2,7 +2,7 @@
 
 ## 插件级导航
 
-清单使用 manifestVersion=3、apiVersion=2。有 pages 时必须用 contributions.mainPage 引用其中一个页面，无页面时省略 mainPage。宿主只为每个插件创建一个侧栏入口，在内部以 ElaPivot + QStackedWidget 组织页面：主页面最先，其余按清单顺序，实例设置最后；单页隐藏页签。
+清单使用 manifestVersion=3、apiVersion=2 或 3。有 pages 时必须用 contributions.mainPage 引用其中一个页面，无页面时省略 mainPage。宿主只为声明了页面的插件创建一个侧栏入口，在内部以 ElaPivot + QStackedWidget 组织页面：主页面最先，其余按清单顺序，实例设置最后；单页隐藏页签。
 
 插件可在 `manifest.json` 根节点设置 `"icon"` 和 `"sidebarIcon"`：
 - `"icon"` 用于插件管理页面列表卡片、详情页及安装确认弹窗，支持包内相对图片路径（如 `"assets/icon.png"`，支持 PNG、JPG、ICO、BMP、WebP，单文件不超过 1 MiB 且尺寸不超过 2048×2048）或 `ElaIconType::IconName` 枚举名（如 `"Clock"`、`"Toolbox"`）。省略或设为 `"None"` 时统一显示默认 `PuzzlePiece` 图标；无效路径、越界、不支持格式或未知名称会导致清单校验失败。
@@ -158,3 +158,72 @@ return {
 输入事件处理器应立即调用 setDirty(true)，再发起异步工作。宿主在关闭检查前先等待已经发出的控件事件被工作线程处理，避免快速输入后立即关闭遗漏草稿。view.save/discard 在成功回调后清除 dirty，失败保留。关闭中心、停用、重载、删除组件、退出／重启时宿主依次请求 save/discard；取消或 10 秒超时取消整个操作。页面必须向用户展示校验与保存错误。宿主暂停新业务写入，允许当前守卫及其异步回调完成必要保存，不使用阻塞式 JS 保存。
 
 与页面关联的请求、定时器和事件订阅随销毁自动解除；destroy 仍可用于显式释放自己的资源。后台 activate 中创建的订阅不受页面关闭影响。课程条使用 setAvailable 和宿主 metrics；标准展示项的字体与绘制完全由宿主管理。内容、布局或可用状态变化通知课程条重新计算尺寸。
+
+## 独立窗口与快捷面板
+
+使用清单 v3 和 JS API v3，无需声明新权限。独立窗口与快捷按钮属于插件，停用、故障和重载时回收。窗口可以全屏、置顶、透明、接收输入。开启 UIAccess 后插件与宿主共享进程权限，请仅使用可信来源。
+
+### 注册和打开窗口
+
+在 contributions 中加入以下字段，可与 pages、mainPage、courseBarComponents 和 actions 并存。
+
+```json
+{
+  "windows": [
+    {"id":"tool","name":"工具箱","ui":"tool.ui","options":{"width":420,"height":280}}
+  ],
+  "quickPanelButtons": [
+    {"id":"open","name":"工具箱","icon":"Toolbox","type":"window","target":"tool"},
+    {"id":"toggle","name":"切换置顶","icon":"Thumbtack","type":"callback"}
+  ]
+}
+```
+
+```js
+export function activate(ctx) {
+    ctx.ui.registerWindow("tool", function (view, win) {
+        view.on("closeButton", "clicked", function () { win.close(); });
+        return {};
+    });
+    ctx.quickPanel.registerButton("toggle", function () {
+        ctx.ui.openWindow("tool", function (error, win) {
+            if (error) return ctx.log.error(error.message);
+            win.get("alwaysOnTop", function (e, value) {
+                if (!e) win.set({alwaysOnTop: !value});
+            });
+        });
+    });
+}
+```
+
+- 在 activate 同步注册每个模板。工厂接收 view 和窗口对象，可返回页面控制器。窗口内容以带布局的 QWidget 为根，直接使用根布局边距，不添加页面标题和整页滚动框。沿用控件目录、包内资源校验和受限 QSS。窗口的外观通过 options 或 win.set 配置。
+- 插件页在自己的按钮回调里调用 `ctx.ui.openWindow("tool")`。窗口可调用 `ctx.ui.openPage("home")` 回到已声明的页面。仅有窗口时无需声明 pages 和 mainPage。
+- `ctx.ui.openWindow(id, options?, callback?)` 默认恢复最近使用的实例，传 `{newInstance:true}` 强制新开。选项覆盖模板默认值。直接使用 `ctx.ui.createWindow({ui:"tool.ui", title:"工具箱"}, factory, callback?)` 可动态创建，无需清单模板。激活期间的创建请求在发布成功后执行。
+- `ctx.ui.getWindow(instanceId, callback)` 与 `getWindows(callback)` 查询自有实例。包含隐藏窗口在内，每个插件最多同时持有 16 个实例。异步接口采用错误优先回调。窗口创建回调在工厂执行后取得窗口对象。
+- `win.hide()` 保留实例，`win.show()` 恢复。默认 `win.close()` 销毁，配置 `hideOnClose:true` 后只隐藏。`win.destroy()` 始终请求销毁。`ctx.ui.closeAllWindows()` 遵循各窗口关闭策略。关闭请求触发 closeRequested，未保存内容使用 view.setDirty 和控制器的 save、discard，取消或保存失败时保留实例。
+- 工厂内创建的订阅、回调和定时器随视图销毁释放。隐藏后仍可更新。窗口状态由插件自行用 ctx.storage 保存。统一隐藏优先于显示请求，恢复时仅显示仍要求显示的窗口。
+
+### 窗口配置与事件
+
+用 `ctx.ui.windowCatalog(callback)` 查询支持的属性、枚举、标志、操作和事件。详见 api.d.ts 的 WindowOptions。窗口 API 只传递 JSON 数据及 JS 包装对象，宿主管理原生句柄、预览隔离和销毁。
+
+- `win.get("geometry", callback)` 返回 x、y、width、height，单位为 Qt 逻辑像素。支持 move、resize、setGeometry、center、minimize、maximize、fullscreen、restore、raise、lower 和 activate。
+- `win.set({frameless:true, transparentBackground:true, alwaysOnBottom:true, acceptFocus:false, clickThrough:true, showInTaskbar:false})` 将窗口配置为桌面组件。背景可设为颜色或 `palette(window)`，opacity 为 0 到 1。置顶与沉底互斥。type 支持 window、tool、dialog、popup。
+- windowFlags 与 windowButtons 为符号名数组，如 `["WindowStaysOnTopHint"]` 和 `["MinimizeButtonHint","CloseButtonHint"]`。attributes 是布尔映射，如 `{"WA_ShowWithoutActivating":true}`。可用名以目录为准。Qt 内部状态及宿主生命周期标志不对脚本开放。font 使用 QFont 的序列化字符串，palette 按 QPalette 颜色角色名设置，sizePolicy 指定 horizontal 与 vertical。窗口 styleSheet 仅匹配 #window，并沿用控件的受限 QSS 规则。窗口管理器可能限制激活、层级和任务栏表现。
+- `ctx.ui.getScreens(callback)` 返回屏幕名称、主屏标识、geometry、availableGeometry、dpi 和 scale。按 screen 名称选择屏幕，用 anchor 指定九宫格位置，offsetX、offsetY 为有符号偏移。支持副屏负坐标，找不到目标屏幕时回退至主屏。用 ctx.events.on 订阅 screens.changed，事件含 screens 数组。
+- `win.on("move", handler)` 和 resize 回调收到窗口矩形。可订阅 show、hide、focusIn、focusOut、stateChanged、screenChanged、closeRequested、closed、destroyed。返回对象支持 dispose。
+
+### 快捷按钮
+
+清单 quickPanelButtons 与动态按钮共用 ID 空间，每插件最多 32 项。window 和 page 的 target 引用本插件已声明的模板或页面。callback 必须在 activate 调用 registerButton 注册。可不声明任何按钮。
+
+```js
+ctx.quickPanel.addButton({
+    id: "start", name: "开始计时", icon: "Clock",
+    type: "callback", closePanelOnClick: false
+}, function () {
+    ctx.quickPanel.updateButton("start", {name: "计时中", checked: true});
+});
+```
+
+支持 name、icon、tooltip、visible、enabled、checked、closePanelOnClick 和窗口按钮的 newInstance。图标接受 Ela 名称或包内图片。默认可见、可用，点击关闭面板，恢复已有窗口。updateButton 可以修改外观和目标，修改 ID 或类型时先 removeButton 再 addButton。getButtons 查询当前插件全部按钮，show 和 hide 请求显示及隐藏面板。

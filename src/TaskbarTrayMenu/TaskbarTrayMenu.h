@@ -2,6 +2,7 @@
 #define CLASSTOPLAND_NEXT_TASKBARTRAYMENU_H
 
 #include <ElaWidget.h>
+#include <QJsonArray>
 
 class QAbstractButton;
 class ElaIconButton;
@@ -34,10 +35,12 @@ public:
         QString name;
         QString detail;
     };
+    void setPluginButtons(const QJsonArray& buttons);
     void setScheduleChoices(const QList<ScheduleChoice>& choices, const QString& selectedId);
     void setScheduleStatus(const QString& status, bool courseViewsEnabled);
     void showScheduleError(const QString& message);
     QSize sizeHint() const override;
+    QSize panelSize(const QRect& available) const;
 
     void showMenu(const QRect& trayGeometry);
     void hideMenu();
@@ -47,6 +50,7 @@ Q_SIGNALS:
     void quitRequested();
     // The user asked for one of the AppComposer-owned windows. The panel never creates
     // or owns them, so it stays a pure presentation layer.
+    void pluginButtonRequested(const QString& plugin, const QString& id, quint64 generation, bool keepOpen);
     void settingsRequested();
     void agentRequested();
     void pluginsRequested();
@@ -65,7 +69,6 @@ protected:
 private:
     void initUI();
     void scheduleDismissal();
-    void resizeToAvailableScreen();
     void updateAutomaticCard();
     void requestWeekSchedule(const QString& id);
     void startTransition(const QPoint& position, qreal opacity, int duration);
@@ -74,6 +77,9 @@ private:
     QWidget* bodyContent_ = nullptr;
     QScrollArea* bodyScroll_ = nullptr;
     QScrollArea* scheduleScroll_ = nullptr;
+    QWidget* pluginGroup_ = nullptr;
+    QGridLayout* pluginGrid_ = nullptr;
+    QJsonArray pluginButtons_;
     QGridLayout* scheduleLayout_ = nullptr;
     QAbstractButton* automaticCard_ = nullptr;
     ElaText* scheduleEmpty_ = nullptr;
@@ -84,7 +90,6 @@ private:
     QString selectedScheduleId_;
     QString scheduleStatus_;
     bool courseViewsEnabled_ = true;
-    bool pendingPanelResize_ = false;
     QParallelAnimationGroup* visibilityAnimation_ = nullptr;
     QPropertyAnimation* positionAnimation_ = nullptr;
     QPropertyAnimation* opacityAnimation_ = nullptr;

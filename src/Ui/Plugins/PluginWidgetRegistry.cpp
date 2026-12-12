@@ -238,6 +238,12 @@ QJsonValue PluginWidgetRegistry::read(QObject *object, const QString &name, QStr
         *error = QStringLiteral("属性未开放：%1").arg(name);
         return {};
     }
+    if (auto *text = qobject_cast<ElaText *>(object))
+    {
+        if (name == "TextPixelSize") return text->getTextPixelSize();
+        if (name == "TextPointSize") return text->getTextPointSize();
+        if (name == "IsWrapAnywhere") return text->getIsWrapAnywhere();
+    }
     if (auto toggle = qobject_cast<ElaToggleSwitch *>(object); toggle && name == QStringLiteral("checked"))
         return toggle->getIsToggled();
     if (name == QStringLiteral("primary") && qobject_cast<ElaPushButton *>(object)) return object->property("primary").toBool();
@@ -271,6 +277,30 @@ bool PluginWidgetRegistry::write(QObject *object, const QString &name, const QJs
     read(object, name, error);
     if (!error->isEmpty())
         return false;
+    if (auto *text = qobject_cast<ElaText *>(object))
+    {
+        if (name == "TextPixelSize" || name == "TextPointSize")
+        {
+            const int size = value.toInt();
+            if (size < 1 || size > 512)
+            {
+                *error = QStringLiteral("文字大小必须为 1～512 的整数");
+                return false;
+            }
+            if (!validateOnly)
+            {
+                if (name == "TextPixelSize") text->setTextPixelSize(size);
+                else text->setTextPointSize(size);
+            }
+            return true;
+        }
+        if (name == "IsWrapAnywhere")
+        {
+            if (!value.isBool()) { *error = QStringLiteral("IsWrapAnywhere 必须为布尔值"); return false; }
+            if (!validateOnly) text->setIsWrapAnywhere(value.toBool());
+            return true;
+        }
+    }
     if (PluginPageWidgets::composite(object) && QStringList{QStringLiteral("title"), QStringLiteral("description"), QStringLiteral("message")}.contains(name) &&
         (!value.isString() || value.toString().size() > 32768))
     { *error = QStringLiteral("标准组件文字必须为 string，且不超过 32768 字符"); return false; }
