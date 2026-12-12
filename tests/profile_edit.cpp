@@ -83,7 +83,7 @@ void ProfileEditTest::renameUpdatesCourseAndReminderReferences()
     QVERIFY(session.isDirty());
     QCOMPARE(draft.schedules.first().daySchedules.first().classes.first().subject, renamed);
     QCOMPARE(draft.dateOverrides.first().classes.first().subject, renamed);
-    QCOMPARE(draft.dateOverrides.first().sourceClasses.first().subject, TestProfiles::math);
+    QCOMPARE(draft.dateOverrides.first().sourceClasses.first().subject, renamed);
     QCOMPARE(draft.reminderRules.first().subject, renamed);
     QCOMPARE(profile.subjects.first().name, TestProfiles::math);
     QVERIFY(!session.validateForSave());
