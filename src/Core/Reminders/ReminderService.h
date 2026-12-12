@@ -3,6 +3,8 @@
 #include "../CourseRefreshService/CourseRefreshService.h"
 #include "../Model/ReminderConfig.h"
 #include <QTimeZone>
+#include <QHash>
+#include <QSet>
 
 struct ReminderNotification
 {
@@ -43,7 +45,8 @@ private:
     QList<ReminderRule> rules_;
     bool barEnabled_ = true;
     QDateTime previous_;
-    QSet<QString> delivered_;
+    QHash<QDate, QSet<QString>> delivered_;
+    QDate newestDate_;
     quint64 revision_ = 0;
     CourseRefreshService::TableSnapshot table_;
 };

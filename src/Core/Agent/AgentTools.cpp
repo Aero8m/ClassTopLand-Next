@@ -396,7 +396,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
             const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(), true, &error);
             if (target.isEmpty()) { sendResult({}, error); return; }
             if (manager.isManagedExportPath(target)) {
-                sendResult({}, u"[PROTECTED_PATH] 不能导出覆盖受管理的档案文件，请选择其他位置"_s);
+                sendResult({}, u"[PROTECTED_PATH] 不能覆盖应用配置或受管理的档案文件，请选择其他位置"_s);
                 return;
             }
             const auto formatText = args.value(u"format"_s).toString(u"native_json"_s);
@@ -425,7 +425,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
                 [this, target, contents, formatText, warnings](bool allow) {
                     if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
                     if (ProfileManager::instance().isManagedExportPath(target)) {
-                        sendResult({}, u"[PROTECTED_PATH] 不能覆盖受管理的档案文件"_s);
+                        sendResult({}, u"[PROTECTED_PATH] 不能覆盖应用配置或受管理的档案文件，请选择其他位置"_s);
                         return;
                     }
                     QString err;

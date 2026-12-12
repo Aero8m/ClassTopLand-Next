@@ -185,6 +185,11 @@ bool SettingsWindow::hasUnsavedAgentInput() const
     return agentTab_ && agentTab_->hasUnsavedInput();
 }
 
+bool SettingsWindow::confirmAgentExit()
+{
+    return !agentTab_ || agentTab_->canLeaveProvider();
+}
+
 bool SettingsWindow::hasPendingOperations() const
 {
     if ((profileTab_ && profileTab_->busy()) ||

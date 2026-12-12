@@ -255,7 +255,8 @@ void CourseRefreshService::refresh()
         table_.revision = ++revision_;
         tableDirty_ = false;
         deliveredEvents_.clear();
-        previousTime_ = {};
+        // detectEvents still rejects long gaps, reverse jumps and time zone changes.
+        if (previousTime_.date().addDays(1) != now.date()) previousTime_ = {};
     }
     const QList<Event> events = detectEvents(now);
     const State next = calculateState(now);

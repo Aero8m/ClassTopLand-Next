@@ -9,6 +9,15 @@
 #include <utility>
 
 namespace {
+constexpr qint64 kMaximumEventGapMs = 5000;
+
+bool continuous(const QDateTime& previous, const QDateTime& now)
+{
+    if (!previous.isValid() || !now.isValid() || previous.timeZone() != now.timeZone()) return false;
+    const auto elapsed = previous.msecsTo(now);
+    return elapsed > 0 && elapsed <= kMaximumEventGapMs;
+}
+
 QString ruleKey(const ReminderRule& rule) { return QStringLiteral("rule/") + rule.id; }
 QMap<QString, QJsonObject> signatures(const ReminderConfig& config, const QList<ReminderRule>& rules)
 {
@@ -62,7 +71,10 @@ void ReminderService::tableChanged()
             [](const Subject& a, const Subject& b) { return a.name == b.name; });
     table_ = next;
     ++revision_;
-    previous_ = clock_();
+    const auto now = clock_();
+    // Preserve the unprocessed midnight boundary until both timers have advanced.
+    if (previous_.date().addDays(1) != next.date || next.date != now.date() || !continuous(previous_, now))
+        previous_ = now;
     if (changed) emit invalidated({QStringLiteral("*")}, true);
 }
 
@@ -139,16 +151,25 @@ void ReminderService::refresh()
 {
     const QDateTime now = clock_();
     const auto previous = previous_;
+    const auto date = now.date();
+    // A brief clock correction across midnight must not erase the new day's deliveries.
+    const bool nearMidnightRollback = date.addDays(1) == newestDate_ &&
+        now.addMSecs(kMaximumEventGapMs).date() == newestDate_;
+    if (date.isValid() && date != newestDate_ && !nearMidnightRollback) {
+        newestDate_ = date;
+        delivered_.removeIf([date](auto it) { return it.key() != date && it.key() != date.addDays(-1); });
+    }
+    const bool inRange = continuous(previous, now);
+    if (inRange && previous.date().addDays(1) == date && courses_->table().date != date) return;
     previous_ = now;
-    if (!now.isValid() || !previous.isValid() || previous.timeZone() != now.timeZone() ||
-        previous.msecsTo(now) <= 0 || previous.msecsTo(now) > 5000 || !barEnabled_ || courses_->table().date != now.date()) return;
+    if (!inRange || !barEnabled_ || courses_->table().date != date) return;
     const auto generation = revision_;
     const auto tableRevision = courses_->table().revision;
     const auto pending = schedule(courses_->table(), config_, rules_, now.timeZone());
     for (auto item : pending) {
         if (generation != revision_ || tableRevision != courses_->table().revision) break;
-        if (previous < item.scheduledTime && item.scheduledTime <= now && !delivered_.contains(item.occurrence)) {
-            delivered_.insert(item.occurrence);
+        if (previous < item.scheduledTime && item.scheduledTime <= now && !delivered_[date].contains(item.occurrence)) {
+            delivered_[date].insert(item.occurrence);
             item.revision = revision_;
             emit notification(item);
         }

@@ -344,7 +344,16 @@ bool AgentSettingsTab::hasUnsavedInput() const
 
 bool AgentSettingsTab::canLeaveProvider()
 {
-    return !hasUnsavedInput() || AppUi::confirm(this, u"放弃未保存的供应商配置？"_s, u"当前修改尚未保存。"_s);
+    if (!hasUnsavedInput()) return true;
+    auto *dialog = new AppUi::FormDialog(this, u"放弃未保存的供应商配置？"_s, u"放弃修改并继续"_s);
+    dialog->message(u"当前供应商配置尚未保存。"_s);
+    for (auto *button : dialog->findChildren<ElaPushButton *>()) {
+        button->setAutoDefault(false);
+        const bool cancel = button->text() == u"取消"_s;
+        button->setDefault(cancel);
+        if (cancel) button->setFocus();
+    }
+    return AppUi::run(dialog);
 }
 
 void AgentSettingsTab::reloadProviders(const QString &selected)

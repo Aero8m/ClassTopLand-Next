@@ -1,4 +1,5 @@
 #include "ProfileManager.h"
+#include "../ConfigManager/ConfigManager.h"
 #include "../ProfileValidation/ProfileOperations.h"
 #include "ProfileExchange.h"
 #include "../DateSchedule/DateSchedule.h"
@@ -332,18 +333,24 @@ bool ProfileManager::isManagedExportPath(const QString& path) const
 {
     const QFileInfo target(path);
     const QString absolute = QDir::cleanPath(target.absoluteFilePath());
-    if (absolute.compare(QDir::cleanPath(filePath_), Qt::CaseInsensitive) == 0) return true;
+    const QString canonical = target.canonicalFilePath();
+    for (const auto &protectedPath : {filePath_, ConfigManager::instance().filePath()}) {
+        if (protectedPath.isEmpty()) continue;
+        const QFileInfo file(protectedPath);
+        if (absolute.compare(QDir::cleanPath(file.absoluteFilePath()), Qt::CaseInsensitive) == 0 ||
+            (!canonical.isEmpty() && canonical.compare(file.canonicalFilePath(), Qt::CaseInsensitive) == 0))
+            return true;
+    }
     const QFileInfo parent(target.absolutePath());
     const QFileInfo managed(profilesDirectory());
     const QString parentPath = parent.canonicalFilePath().isEmpty() ? parent.absoluteFilePath() : parent.canonicalFilePath();
     const QString managedDirectory = managed.canonicalFilePath().isEmpty() ? managed.absoluteFilePath() : managed.canonicalFilePath();
     if (parentPath.compare(managedDirectory, Qt::CaseInsensitive) == 0 &&
         target.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0) return true;
-    if (!target.canonicalFilePath().isEmpty()) {
-        const QFileInfo resolved(target.canonicalFilePath());
-        return resolved.absoluteFilePath().compare(QFileInfo(filePath_).canonicalFilePath(), Qt::CaseInsensitive) == 0 ||
-            (resolved.absolutePath().compare(managedDirectory, Qt::CaseInsensitive) == 0 &&
-             resolved.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0);
+    if (!canonical.isEmpty()) {
+        const QFileInfo resolved(canonical);
+        return resolved.absolutePath().compare(managedDirectory, Qt::CaseInsensitive) == 0 &&
+               resolved.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0;
     }
     return false;
 }

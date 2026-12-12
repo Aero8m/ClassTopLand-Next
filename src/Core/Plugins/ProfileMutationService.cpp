@@ -326,6 +326,18 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                 if (collection == QStringLiteral("subjects") &&
                     current.value(QStringLiteral("name")).toString() != old)
                 {
+                    // Update the JSON in place so subsequent operations can still use snapshot refs.
+                    const auto renameClasses = [&](QJsonObject &owner, const QString &key) {
+                        auto classes = owner.value(key).toArray();
+                        for (int c = 0; c < classes.size(); ++c)
+                        {
+                            auto course = classes[c].toObject();
+                            if (course.value(QStringLiteral("subject")).toString() == old)
+                                course.insert(QStringLiteral("subject"), current.value(QStringLiteral("name")));
+                            classes[c] = course;
+                        }
+                        owner.insert(key, classes);
+                    };
                     auto weeks = data.value(QStringLiteral("schedules")).toArray();
                     for (int w = 0; w < weeks.size(); ++w)
                     {
@@ -334,16 +346,7 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                         for (int d = 0; d < days.size(); ++d)
                         {
                             auto day = days[d].toObject();
-                            auto classes = day.value(QStringLiteral("classes")).toArray();
-                            for (int c = 0; c < classes.size(); ++c)
-                            {
-                                auto course = classes[c].toObject();
-                                if (course.value(QStringLiteral("subject")).toString() == old)
-                                    course.insert(QStringLiteral("subject"),
-                                                  current.value(QStringLiteral("name")));
-                                classes[c] = course;
-                            }
-                            day.insert(QStringLiteral("classes"), classes);
+                            renameClasses(day, QStringLiteral("classes"));
                             days[d] = day;
                         }
                         weekItem.insert(QStringLiteral("daySchedules"), days);
@@ -354,15 +357,8 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                     for (int r = 0; r < records.size(); ++r)
                     {
                         auto record = records[r].toObject();
-                        auto classes = record.value(QStringLiteral("classes")).toArray();
-                        for (int c = 0; c < classes.size(); ++c)
-                        {
-                            auto course = classes[c].toObject();
-                            if (course.value(QStringLiteral("subject")).toString() == old)
-                                course.insert(QStringLiteral("subject"), current.value(QStringLiteral("name")));
-                            classes[c] = course;
-                        }
-                        record.insert(QStringLiteral("classes"), classes);
+                        renameClasses(record, QStringLiteral("classes"));
+                        renameClasses(record, QStringLiteral("sourceClasses"));
                         records[r] = record;
                     }
                     data.insert(QStringLiteral("dateOverrides"), records);

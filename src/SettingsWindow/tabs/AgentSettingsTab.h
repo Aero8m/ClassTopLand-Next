@@ -25,6 +25,7 @@ public:
     void openDraft(const QString &session);
     void openProviders();
     bool hasUnsavedInput() const;
+    bool canLeaveProvider();
     bool hasPendingOperations() const { return fetching_ || testing_ || publishing_; }
 
 protected:
@@ -38,7 +39,6 @@ private:
     void reloadProviders(const QString &selected = {});
     void selectProvider(const AgentProvider &provider);
     AgentProvider editedProvider() const;
-    bool canLeaveProvider();
     void reloadModels(const QString &selected = {});
     void editModel(bool existing);
     void showCandidates(const QList<AgentModelEntry> &models, bool catalogOnly, const QString &message);

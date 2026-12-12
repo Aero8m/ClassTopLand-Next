@@ -794,6 +794,11 @@ bool AppComposer::prepareToExit(int exitCode)
         if (updating && update_)
             update_->installationDeferred(tr("已取消退出。安装包已准备好，可以重试。"), "exit_cancelled");
     });
+    if (settingsWindow_ && settingsWindow_->hasUnsavedAgentInput()) {
+        if (silentManagedRestart_) return false;
+        showSettingsWindow();
+        if (!settingsWindow_->confirmAgentExit()) return false;
+    }
     if (profileEditorWindow_ && profileEditorWindow_->session()->isDirty()) {
         if (silentManagedRestart_) return false;
         showProfileEditorWindow();
@@ -868,6 +873,8 @@ QString AppComposer::managedExitBlockReason() const
     if (!initialized_ || exitAccepted_ || checkingExit_ || restartPreparing_ || pluginExitGuardPending_ || pluginExitGuardReady_)
         return tr("客户端正在处理另一项操作");
     if (pluginCenter_ && pluginCenter_->installingPackage()) return tr("正在安装插件");
+    if (settingsWindow_ && settingsWindow_->hasUnsavedAgentInput())
+        return tr("有未保存的 AI 模型供应商配置");
     if ((profileEditorWindow_ && profileEditorWindow_->session()->isDirty()) ||
         (plugins_ && (plugins_->publishing() || plugins_->uninstalling())))
         return tr("有未保存的档案编辑或正在发布插件");

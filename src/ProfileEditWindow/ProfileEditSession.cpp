@@ -1,5 +1,6 @@
 #include "ProfileEditSession.h"
 #include "../Core/DateSchedule/DateSchedule.h"
+#include "../Core/ProfileValidation/ProfileOperations.h"
 #include <QSet>
 #include <algorithm>
 
@@ -84,10 +85,7 @@ void ProfileEditSession::syncDateOverrides(const QList<DateScheduleOverride>& re
 {
     saved_.dateOverrides = records;
     draft_.dateOverrides = records;
-    // Apply pending draft renames once to the newly persisted effective subjects.
-    for (auto& record : draft_.dateOverrides) for (auto& course : record.classes)
-        if (subjectRenames_.contains(course.subject))
-            course.subject = subjectRenames_.value(course.subject);
+    ProfileOperations::remapDateSubjects(draft_.dateOverrides, subjectRenames_);
     notifyChanged();
 }
 
@@ -139,12 +137,8 @@ bool ProfileEditSession::updateSubject(int index, const Subject& subject, QStrin
             if (it.value() == oldName) { it.value() = name; tracked = true; }
         }
         if (!tracked) subjectRenames_.insert(oldName, name);
-        Reminders::renameSubject(draft_.reminderRules, oldName, name);
+        ProfileOperations::renameSubjectReferences(draft_, oldName, name);
         draft_.subjects[index] = updated;
-        for (auto& week : draft_.schedules) for (auto& day : week.daySchedules) for (auto& course : day.classes)
-            if (course.subject == oldName) course.subject = name;
-        for (auto& record : draft_.dateOverrides) for (auto& course : record.classes)
-            if (course.subject == oldName) course.subject = name;
     }
     notifyChanged();
     return true;

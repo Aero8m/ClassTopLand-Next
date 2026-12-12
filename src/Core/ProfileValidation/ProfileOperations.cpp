@@ -24,6 +24,26 @@ void replaceDate(Profile &candidate, const Profile &original, const QDate &date,
     candidate.dateOverrides.append(record);
 }
 } // namespace
+void ProfileOperations::remapDateSubjects(QList<DateScheduleOverride> &records, const QHash<QString, QString> &names)
+{
+    if (names.isEmpty()) return;
+    for (auto &record : records)
+        for (auto *courses : {&record.classes, &record.sourceClasses})
+            for (auto &course : *courses)
+                course.subject = names.value(course.subject, course.subject);
+}
+
+void ProfileOperations::renameSubjectReferences(Profile &profile, const QString &oldName, const QString &newName)
+{
+    if (oldName == newName) return;
+    for (auto &week : profile.schedules)
+        for (auto &day : week.daySchedules)
+            for (auto &course : day.classes)
+                if (course.subject == oldName) course.subject = newName;
+    remapDateSubjects(profile.dateOverrides, {{oldName, newName}});
+    Reminders::renameSubject(profile.reminderRules, oldName, newName);
+}
+
 bool ProfileOperations::reschedule(Profile &profile, const QDate &date, const QString &weekId, int weekday,
                                    QString *error)
 {

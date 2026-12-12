@@ -326,7 +326,7 @@ void ProfileSettingsTab::exportProfile()
             }
             auto& manager = ProfileManager::instance();
             if (manager.isManagedExportPath(path)) {
-                showError(tr("不能导出到受管理的档案文件，请选择其他位置。")); return;
+                showError(tr("不能覆盖应用配置或受管理的档案文件，请选择其他位置。")); return;
             }
             Profile candidate;
             QByteArray contents;
@@ -392,7 +392,7 @@ void ProfileSettingsTab::exportProfile()
                 if (!AppUi::confirm(this, tr("导出 CSES 课表"), message)) return;
             }
             // Recheck after the confirmation's nested event loop.
-            if (manager.isManagedExportPath(path)) { showError(tr("不能覆盖受管理的档案文件。")); return; }
+            if (manager.isManagedExportPath(path)) { showError(tr("不能覆盖应用配置或受管理的档案文件，请选择其他位置。")); return; }
             if (!ProfileExchange::writeFile(path, contents, &error)) { showError(tr("导出失败：%1").arg(error)); return; }
             ElaMessageBar::success(ElaMessageBarType::TopRight, tr("导出成功"), tr("已导出档案“%1”。").arg(candidate.name), 4000, window());
         };

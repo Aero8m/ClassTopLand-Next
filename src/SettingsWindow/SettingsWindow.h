@@ -37,6 +37,7 @@ public:
     bool hasUnsavedInput() const;
     bool hasUnsavedReminderInput() const;
     bool hasUnsavedAgentInput() const;
+    bool confirmAgentExit();
     bool hasPendingOperations() const;
     QString currentPage() const;
     void restorePage(const QString& id);
