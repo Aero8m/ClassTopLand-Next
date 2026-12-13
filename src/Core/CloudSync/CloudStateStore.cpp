@@ -274,19 +274,18 @@ bool CloudStateStore::load(Cloud::State& state, bool* corrupt, QString* error)
     const QByteArray contents = file.readAll();
     if (file.error() != QFileDevice::NoError)
         return fail(error, QStringLiteral("无法读取集控状态文件：%1").arg(file.errorString()));
+    const bool ok = decode(contents, state, error);
+    if (!ok && corrupt) *corrupt = true;
+    return ok;
+}
+
+bool CloudStateStore::decode(const QByteArray& contents, Cloud::State& state, QString* error)
+{
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(contents, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        if (corrupt) *corrupt = true;
+    if (parseError.error != QJsonParseError::NoError || !document.isObject())
         return fail(error, QStringLiteral("集控状态文件已损坏：%1").arg(parseError.errorString()));
-    }
-    Cloud::State loaded;
-    if (!fromJson(document.object(), loaded, error)) {
-        if (corrupt) *corrupt = true;
-        return false;
-    }
-    state = std::move(loaded);
-    return true;
+    return fromJson(document.object(), state, error);
 }
 
 bool CloudStateStore::save(const Cloud::State& state, QString* error)

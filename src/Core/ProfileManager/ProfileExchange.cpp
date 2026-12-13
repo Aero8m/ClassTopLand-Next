@@ -1,4 +1,5 @@
 #include "ProfileExchange.h"
+#include "../DataMigration/Converters.h"
 #include "../DateSchedule/DateSchedule.h"
 #include <QFile>
 #include <QFileInfo>
@@ -700,6 +701,8 @@ static bool decodeProfile(const QByteArray& contents, ProfileExchange::Format fo
     if (warnings) warnings->clear();
     Profile loaded;
     QStringList messages;
+    if (Migration::external(format))
+        return Migration::decode(contents, format, result, warnings, error);
     if (format == Format::NativeJson || format == Format::ClassTopLandTablesJson) {
         if (format == Format::ClassTopLandTablesJson) {
             QStringDecoder decoder(QStringDecoder::Utf8);
@@ -767,7 +770,8 @@ bool ProfileExchange::readFile(const QString& path, Format format, Profile& resu
     if (file.error() != QFileDevice::NoError) return fileFailure("Profile load", "read", file, error);
     Profile loaded;
     if (!decodeProfile(bytes, format, loaded, warnings, error, "Profile load")) return false;
-    if (format != Format::NativeJson) loaded.name = QFileInfo(path).completeBaseName();
+    if (format != Format::NativeJson && (format != Format::ClassIsland || loaded.name == QStringLiteral("未命名")))
+        loaded.name = QFileInfo(path).completeBaseName();
     result = std::move(loaded);
     return true;
 }
@@ -795,6 +799,9 @@ bool ProfileExchange::readImportFile(const QString& path, Profile& result, Forma
         const auto root = document.object();
         // Native markers win even when malformed: never silently reinterpret a broken archive.
         if (root.contains(QStringLiteral("profile")) || root.contains(QStringLiteral("version"))) format = Format::NativeJson;
+        else if (root.contains(QStringLiteral("ClassPlans"))) format = Format::ClassIsland;
+        else if (root.contains(QStringLiteral("timeline"))) format = Format::ClassWidgets1;
+        else if (root.contains(QStringLiteral("meta")) && root.contains(QStringLiteral("days"))) format = Format::ClassWidgets2;
         else if (root.contains(QStringLiteral("appendixTables")) ||
                  std::any_of(kTableDays.cbegin(), kTableDays.cend(), [&root](const QString& key) { return root.contains(key); }))
             format = Format::ClassTopLandTablesJson;
@@ -803,7 +810,8 @@ bool ProfileExchange::readImportFile(const QString& path, Profile& result, Forma
     Profile loaded;
     QStringList messages;
     if (!decodeProfile(bytes, format, loaded, &messages, error, "Profile import")) return false;
-    if (format != Format::NativeJson) loaded.name = QFileInfo(path).completeBaseName();
+    if (format != Format::NativeJson && (format != Format::ClassIsland || loaded.name == QStringLiteral("未命名")))
+        loaded.name = QFileInfo(path).completeBaseName();
     if (!validateTransfer(loaded, error)) {
         reportFailure("Profile import", "validate");
         return false;
@@ -820,6 +828,7 @@ bool ProfileExchange::serialize(const Profile& profile, Format format, QByteArra
     if (error) error->clear();
     if (warnings) warnings->clear();
     if (format == Format::ClassTopLandTablesJson) return toTables(profile, weekScheduleId, contents, warnings, error);
+    if (Migration::external(format)) return Migration::encode(profile, format, contents, warnings, error);
     if (format != Format::NativeJson && format != Format::CsesYaml)
         return fail(error, QStringLiteral("不支持的交换格式"));
     // Native persistence retains its existing, more permissive legacy validation.

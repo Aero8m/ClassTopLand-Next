@@ -34,6 +34,7 @@ SchedulesTab::SchedulesTab(ProfileEditSession* session, QWidget* parent) : ElaSc
     weeks_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     auto* weekActions = new QHBoxLayout;
     auto* create = button(tr("新增课表"), nullptr, true);
+    create->setObjectName(QStringLiteral("addWeekSchedule"));
     editWeek_ = button(tr("编辑课表")); removeWeek_ = button(tr("删除课表")); mode_ = text({});
     weekActions->addWidget(create); weekActions->addWidget(editWeek_); weekActions->addWidget(removeWeek_);
     weekActions->addStretch(); weekActions->addWidget(mode_); settings->addLayout(weekActions);

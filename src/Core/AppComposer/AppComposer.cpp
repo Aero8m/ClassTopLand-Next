@@ -5,6 +5,7 @@
 #include "../../CourseBar/CourseBarComponentRegistry.h"
 #include <QScopeGuard>
 #include "../../TaskbarTrayMenu/TaskbarTrayMenu.h"
+#include "../../Onboarding/OnboardingController.h"
 #include "../../SettingsWindow/SettingsWindow.h"
 #include "../../AgentWindow/AgentWindow.h"
 #include "../../Ui/UiWidgets.h"
@@ -275,6 +276,7 @@ bool AppComposer::initInstances()
     dateCleanupTimer_->setInterval(60000);
     connect(dateCleanupTimer_, &QTimer::timeout, this, &AppComposer::cleanupDateOverrides);
     dateCleanupTimer_->start();
+    if (createConfig) QTimer::singleShot(0, this, &AppComposer::showOnboarding);
     qCInfo(lcApp) << "Application services initialized";
     return true;
 }
@@ -285,6 +287,7 @@ void AppComposer::dropInstances()
     initialized_ = false;
     if (shutdown_) return;
     shutdown_ = true;
+    onboarding_.reset();
     if (dateCleanupTimer_) dateCleanupTimer_->stop();
     settingsReclaim_.stop();
     profileEditorReclaim_.stop();
@@ -328,6 +331,35 @@ bool AppComposer::startApp()
     if (!initInstances()) return false;
     courseBar->setVisible(ConfigManager::instance().config().courseBarConfig.enable);
     return initialized_;
+}
+
+void AppComposer::showOnboarding()
+{
+    if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
+    if (!onboarding_) {
+        onboarding_ = std::make_unique<OnboardingController>(
+            [this] { showTrayMenu(); return trayMenu_.get(); },
+            [this] { showProfileEditorWindow(); return profileEditorWindow_.get(); },
+            [this]() -> SettingsWindow* {
+                if (settingsWindow_ && (settingsWindow_->hasUnsavedInput() || settingsWindow_->hasPendingOperations()))
+                    return nullptr;
+                settingsReclaim_.stop();
+                if (!settingsWindow_) {
+                    createSettingsWindow();
+                    settingsWindow_->restorePage(settingsWindowState_.page);
+                }
+                return settingsWindow_.get();
+            });
+        connect(onboarding_.get(), &OnboardingController::finished, this, [this](bool edit) {
+            if (settingsWindow_ && !settingsWindow_->isVisible())
+                settingsReclaim_.start(WindowReclaimDelayMs);
+            if (edit) showProfileEditorWindow();
+            else if (profileEditorWindow_ && !profileEditorWindow_->isVisible())
+                profileEditorReclaim_.start(WindowReclaimDelayMs);
+        });
+    }
+    profileEditorReclaim_.stop();
+    onboarding_->start(courseBar.get(), profileEditorWindow_.get());
 }
 
 void AppComposer::showTrayMenu()
@@ -376,11 +408,13 @@ void AppComposer::showScheduleError(const QString& message)
 void AppComposer::requestExit(int exitCode)
 {
     if (!initialized_ || exitAccepted_ || checkingExit_ || pluginExitGuardPending_) return;
+    if (onboarding_) onboarding_->cancel();
     {
         const QScopedValueRollback<bool> checking(checkingExit_, true);
         if (!prepareToExit(exitCode)) return;
     }
     exitAccepted_ = true;
+    if (exitCode == TaskbarTrayMenu::RestartExitCode) acceptedRestore_ = pendingRestore_;
     for (QWidget* window : {static_cast<QWidget*>(settingsWindow_.get()),
                            static_cast<QWidget*>(profileEditorWindow_.get()),
                            static_cast<QWidget*>(swapWindow_.get()),
@@ -510,7 +544,12 @@ void AppComposer::createSettingsWindow()
         windowInterception_.get(), componentRegistry_.get(), cloud_.get(),
         [this] { return agentService(); }, update_.get());
     connect(settingsWindow_.get(), &SettingsWindow::profileEditorRequested, this, &AppComposer::showProfileEditorWindow);
+    connect(settingsWindow_.get(), &SettingsWindow::onboardingRequested, this, &AppComposer::showOnboarding);
     connect(settingsWindow_.get(), &SettingsWindow::profileSwitchRequested, this, &AppComposer::switchProfile);
+    connect(settingsWindow_.get(), &SettingsWindow::restoreRequested, this, [this](std::function<QString()> job) {
+        QScopedValueRollback<std::function<QString()>> restoring(pendingRestore_, std::move(job));
+        requestExit(TaskbarTrayMenu::RestartExitCode);
+    });
     connect(settingsWindow_.get(), &SettingsWindow::desktopCountdownConfigChanged,
             desktopCountdown_.get(), &DesktopCountdown::reloadConfig);
     connect(settingsWindow_.get(), &SettingsWindow::reminderPreviewRequested,
@@ -762,7 +801,8 @@ bool AppComposer::prepareToExit(int exitCode)
         pluginExitGuardPending_ = true;
         const auto profileRequest = pendingProfileId_;
         const auto uiAccessRequest = pendingUiAccess_;
-        pluginUi_->prepareAll([this, exitCode, profileRequest, uiAccessRequest](bool allowed) {
+        const auto restore = pendingRestore_;
+        pluginUi_->prepareAll([this, exitCode, profileRequest, uiAccessRequest, restore](bool allowed) {
             if (!allowed || !initialized_ || shutdown_) {
                 pluginExitGuardPending_ = false;
                 if (TaskbarTrayMenu::isUpdateExitCode(exitCode) && update_)
@@ -771,13 +811,14 @@ bool AppComposer::prepareToExit(int exitCode)
                 return;
             }
             if (plugins_) plugins_->setWritesBlocked(true);
-            QTimer::singleShot(0, this, [this, exitCode, profileRequest, uiAccessRequest] {
+            QTimer::singleShot(0, this, [this, exitCode, profileRequest, uiAccessRequest, restore] {
                 if (!initialized_ || shutdown_ || exitAccepted_) return;
                 // Keep other exit requests blocked until the original request is restored.
                 pluginExitGuardPending_ = false;
                 pluginExitGuardReady_ = true;
                 QScopedValueRollback<QString> selection(pendingProfileId_, profileRequest);
                 QScopedValueRollback<std::optional<bool>> request(pendingUiAccess_, uiAccessRequest);
+                QScopedValueRollback<std::function<QString()>> restoring(pendingRestore_, restore);
                 requestExit(exitCode);
                 if (uiAccessRequest && !restartAccepted_ && settingsWindow_) settingsWindow_->setUiAccessSwitching(false);
             });
@@ -852,7 +893,8 @@ bool AppComposer::prepareToExit(int exitCode)
             report(tr("重启失败，档案保存失败：%1").arg(error));
             return false;
         }
-        if (!prepareRestart_(candidate, dataDirectory_, &error)) {
+        // A restore may change UIAccess and must finish before the successor reads configuration.
+        if (!pendingRestore_ && !prepareRestart_(candidate, dataDirectory_, &error)) {
             if (cancelRestart_) cancelRestart_();
             report(error);
             return false;

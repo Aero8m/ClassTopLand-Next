@@ -44,6 +44,7 @@ public:
 
     void showMenu(const QRect& trayGeometry);
     void hideMenu();
+    void setOnboardingActive(bool active);
 
 Q_SIGNALS:
     void restartRequested();
@@ -95,6 +96,7 @@ private:
     QPropertyAnimation* opacityAnimation_ = nullptr;
     QPoint animationOffset_{0, 12};
     bool hiding_ = false;
+    bool onboardingActive_ = false;
     quint64 presentationRevision_ = 0;
 };
 

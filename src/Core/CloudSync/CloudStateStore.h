@@ -27,6 +27,7 @@ public:
     // A missing file yields defaults. A damaged file returns false and sets
     // corrupt; it is never overwritten by this call.
     bool load(Cloud::State& state, bool* corrupt, QString* error = nullptr);
+    static bool decode(const QByteArray& contents, Cloud::State& state, QString* error = nullptr);
     bool save(const Cloud::State& state, QString* error = nullptr);
 
     bool writePending(const QString& kind, const QByteArray& contents, QString* error = nullptr);

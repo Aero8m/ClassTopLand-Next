@@ -12,6 +12,7 @@
 #include <optional>
 
 class TaskbarTrayMenu;
+class OnboardingController;
 class SettingsWindow;
 class AgentWindow;
 class PluginCenterWindow;
@@ -56,10 +57,12 @@ public:
     // event loop returns, so cleanup no longer depends on scope-exit timing.
     // Safe to call more than once.
     void shutdown();
+    std::function<QString()> takeRestoreJob() { return std::move(acceptedRestore_); }
     void setUpdateHandler(std::function<bool(const UpdateInstaller&, bool, QString*)> prepare);
 
 private slots:
     void showTrayMenu();
+    void showOnboarding();
     void requestExit(int exitCode);
     void showSettingsWindow();
     void showAgentWindow();
@@ -75,6 +78,7 @@ private slots:
     void cleanupDateOverrides();
 
 private:
+    std::function<QString()> pendingRestore_, acceptedRestore_;
     bool initInstances();
     void dropInstances();
     void showScheduleError(const QString& message);
@@ -124,6 +128,7 @@ private:
     std::unique_ptr<WindowInterceptionService> windowInterception_;
     std::unique_ptr<QSystemTrayIcon> trayIcon_;
     std::unique_ptr<TaskbarTrayMenu> trayMenu_;
+    std::unique_ptr<OnboardingController> onboarding_;
     QString pendingScheduleError_;
     std::unique_ptr<UpdateService> update_;
     std::unique_ptr<SettingsWindow> settingsWindow_;

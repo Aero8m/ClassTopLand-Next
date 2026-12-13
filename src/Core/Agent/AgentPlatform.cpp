@@ -181,12 +181,16 @@ bool canExecute()
 #endif
 }
 
-QString readKey(const QString &id, const QString &endpoint)
+QString readKey(const QString &id, const QString &endpoint, bool* failed)
 {
+    if (failed) *failed = false;
 #ifdef Q_OS_WIN
     const auto target = credentialTarget(id, endpoint).toStdWString();
     PCREDENTIALW credential = nullptr;
-    if (!CredReadW(target.c_str(), CRED_TYPE_GENERIC, 0, &credential)) return {};
+    if (!CredReadW(target.c_str(), CRED_TYPE_GENERIC, 0, &credential)) {
+        if (failed) *failed = GetLastError() != ERROR_NOT_FOUND;
+        return {};
+    }
     const auto key = QString::fromUtf8(reinterpret_cast<const char *>(credential->CredentialBlob),
                                        credential->CredentialBlobSize);
     CredFree(credential);

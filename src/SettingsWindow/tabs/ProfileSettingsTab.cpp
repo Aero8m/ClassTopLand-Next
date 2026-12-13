@@ -69,7 +69,7 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     auto* exchangeActions = new QHBoxLayout;
     import_ = button(tr("导入档案"), this);
     export_ = button(tr("导出档案"), this);
-    import_->setToolTip(tr("支持原生 JSON、ClassTopLand tables.json 和 CSES；导入为新档案"));
+    import_->setToolTip(tr("支持原生 JSON、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES；导入为新档案"));
     export_->setToolTip(tr("导出选中档案已保存的内容"));
     import_->setObjectName(QStringLiteral("importProfile"));
     export_->setObjectName(QStringLiteral("exportProfile"));
@@ -259,7 +259,10 @@ void ProfileSettingsTab::importProfile()
             auto* name = dialog->line(tr("档案名称"), candidate.name);
             name->setObjectName(QStringLiteral("importProfileName"));
             const QString formatName = format == ProfileExchange::Format::NativeJson ? tr("原生 JSON 完整档案")
-                : format == ProfileExchange::Format::ClassTopLandTablesJson ? tr("ClassTopLand tables.json 常规课表") : tr("CSES 课表");
+                : format == ProfileExchange::Format::ClassTopLandTablesJson ? tr("ClassTopLand tables.json 常规课表")
+                : format == ProfileExchange::Format::ClassIsland ? tr("ClassIsland")
+                : format == ProfileExchange::Format::ClassWidgets1 ? tr("Class Widgets 1")
+                : format == ProfileExchange::Format::ClassWidgets2 ? tr("Class Widgets 2") : tr("CSES 课表");
             QString message = tr("识别格式：%1。\n导入后创建新档案，不会自动切换或覆盖已有档案。").arg(formatName);
             if (format == ProfileExchange::Format::ClassTopLandTablesJson)
                 message += tr("\n常规课表按全部周次导入；缺失星期补为空课表，科目自动生成，教师为空，不生成时间线。暂不支持非空附加课表。");

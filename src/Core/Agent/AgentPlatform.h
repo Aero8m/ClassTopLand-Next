@@ -9,7 +9,7 @@
 namespace AgentPlatform
 {
 bool canExecute();
-QString readKey(const QString &id, const QString &endpoint);
+QString readKey(const QString &id, const QString &endpoint, bool* failed = nullptr);
 bool saveKey(const QString &id, const QString &endpoint, const QString &key);
 bool removeKey(const QString &id, const QString &endpoint);
 QString readText(const QString &root, const QString &relative, QString *error);

@@ -619,12 +619,23 @@ void TaskbarTrayMenu::startTransition(const QPoint& position, qreal opacity, int
     visibilityAnimation_->start();
 }
 
+void TaskbarTrayMenu::setOnboardingActive(bool active)
+{
+    onboardingActive_ = active;
+    if (active) {
+        if (auto* button = findChild<ElaIconButton*>(QStringLiteral("courseEditorButton")))
+            bodyScroll_->ensureWidgetVisible(button);
+    } else {
+        scheduleDismissal();
+    }
+}
+
 void TaskbarTrayMenu::scheduleDismissal()
 {
     if (!isVisible()) return;
     const quint64 revision = presentationRevision_;
     QTimer::singleShot(0, this, [this, revision] {
-        if (revision == presentationRevision_ && isVisible() && !isActiveWindow()) hideMenu();
+        if (!onboardingActive_ && revision == presentationRevision_ && isVisible() && !isActiveWindow()) hideMenu();
     });
 }
 

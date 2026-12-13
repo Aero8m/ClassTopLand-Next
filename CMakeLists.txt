@@ -20,6 +20,7 @@ if (NOT CMAKE_PREFIX_PATH)
 endif ()
 
 find_package(Qt6 COMPONENTS
+        Concurrent
         Core
         Gui
         Widgets
@@ -70,6 +71,11 @@ add_library(classtopland_core STATIC
         src/Core/CourseRefreshService/CourseRefreshService.cpp
         src/Core/CourseRefreshService/CourseRefreshService.h
         src/Core/ProfileManager/ProfileExchange.cpp
+        src/Core/DataMigration/Converters.h
+        src/Core/DataMigration/Converters.cpp
+        src/Core/DataMigration/ClassIslandConverter.cpp
+        src/Core/DataMigration/ClassWidgets1Converter.cpp
+        src/Core/DataMigration/ClassWidgets2Converter.cpp
         src/Core/ProfileManager/ProfileExchange.h
         src/Core/ProfileManager/ProfileManager.cpp
         src/Core/ProfileManager/ProfileManager.h
@@ -89,6 +95,13 @@ endif ()
 
 add_executable(ClassTopLand-Next
         main.cpp
+        src/Core/DataMigration/BackupArchive.h
+        src/Core/DataMigration/BackupArchive.cpp
+        src/Core/DataMigration/BackupRestoreService.cpp
+        src/Core/DataMigration/DataMigrationService.cpp
+        src/Core/DataMigration/DataMigrationService.h
+        src/SettingsWindow/tabs/DataMigrationSettingsTab.cpp
+        src/SettingsWindow/tabs/DataMigrationSettingsTab.h
         src/AgentWindow/AgentWindow.cpp
         src/AgentWindow/AgentWindow.h
         src/Core/Agent/AgentModel.cpp
@@ -194,6 +207,10 @@ add_executable(ClassTopLand-Next
 
         src/Core/AppComposer/AppComposer.cpp
         src/Core/AppComposer/AppComposer.h
+        src/Onboarding/OnboardingController.cpp
+        src/Onboarding/OnboardingController.h
+        src/Onboarding/OnboardingOverlay.cpp
+        src/Onboarding/OnboardingOverlay.h
         src/Core/AppComposer/PluginSettingsHost.cpp
         src/Core/CloudSync/CloudApi.cpp
         src/Core/CloudSync/CloudApi.h
@@ -347,6 +364,8 @@ endif ()
 target_include_directories(ClassTopLand-Next PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ClassTopLand-Next PRIVATE CTX_BUILD_TYPE="$<CONFIG>")
 target_link_libraries(ClassTopLand-Next
+        Qt6::Concurrent
+        $<$<PLATFORM_ID:Windows>:bcrypt>
         classtopland_core
         classtopland_windows
         ${CTX_PLUGIN_ZLIB}

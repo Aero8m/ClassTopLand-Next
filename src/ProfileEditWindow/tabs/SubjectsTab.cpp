@@ -16,6 +16,7 @@ SubjectsTab::SubjectsTab(ProfileEditSession* session, QWidget* parent) : ElaScro
     auto* body = card(layout);
     auto* actions = new QHBoxLayout;
     auto* add = button(tr("新增科目"), nullptr, true);
+    add->setObjectName(QStringLiteral("addSubject"));
     edit_ = button(tr("编辑")); remove_ = button(tr("删除"));
     actions->addWidget(add); actions->addWidget(edit_); actions->addWidget(remove_); actions->addStretch(); body->addLayout(actions);
     empty_ = text(tr("暂无科目")); body->addWidget(empty_);

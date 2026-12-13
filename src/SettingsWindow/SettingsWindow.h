@@ -5,6 +5,7 @@
 #include <memory>
 
 class ProfileSettingsTab;
+class DataMigrationSettingsTab;
 class ReminderSettingsTab;
 namespace AppUi { class LazyPages; }
 class CourseBarComponentRegistry;
@@ -44,7 +45,9 @@ public:
 signals:
     void closed();
     void profileEditorRequested();
+    void onboardingRequested();
     void profileSwitchRequested(const QString& id);
+    void restoreRequested(std::function<QString()> job);
     void courseBarConfigChanged();
     void desktopCountdownConfigChanged();
     void reminderPreviewRequested(const QString& text);
@@ -52,6 +55,7 @@ signals:
 protected:
     void closeEvent(QCloseEvent* event) override;
 private:
+    DataMigrationSettingsTab* migrationTab_ = nullptr;
     std::unique_ptr<AppUi::LazyPages> pages_;
     CourseBarComponentRegistry* registry_ = nullptr;
     CloudSyncService* cloud_ = nullptr;
@@ -61,6 +65,7 @@ private:
     WindowInterceptionService* interception_ = nullptr;
     void showAboutDialog();
     QString aboutNodeKey_;
+    QString onboardingNodeKey_;
     AboutDialog* aboutDialog_ = nullptr;
     QString pendingProfileError_;
     ProfileSettingsTab* profileTab_ = nullptr;

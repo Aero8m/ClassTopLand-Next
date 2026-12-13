@@ -7,6 +7,10 @@
 #include <QScopeGuard>
 #include <QTimer>
 #include <ElaApplication.h>
+#include <ElaLineEdit.h>
+#include <ElaWindow.h>
+#include "src/Ui/UiWidgets.h"
+#include "src/Core/DataMigration/BackupArchive.h"
 #include "BuildInfo.h"
 #include "src/Core/AppComposer/AppComposer.h"
 #include "src/Core/Logger/Logger.h"
@@ -121,7 +125,7 @@ int main(int argc, char* argv[])
     const QString configPath = QDir(startup.dataDirectory).filePath(QStringLiteral("MainConfig.json"));
     // Bootstrap before Qt creates native windows. Malformed config is reported
     // by AppComposer's existing startup path, without prompting for elevation.
-    if (UiAccess::supported() && !startup.handshake &&
+    if (UiAccess::supported() && !startup.handshake && !QFileInfo::exists(Migration::journal(QDir(startup.dataDirectory))) &&
         ConfigManager::instance().load(configPath, nullptr, ConfigManager::LoadDiagnostics::Deferred)) {
         const bool requested = ConfigManager::instance().config().courseBarConfig.uiAccessEnabled;
         if (requested != UiAccess::enabled()) {
@@ -152,6 +156,16 @@ int main(int argc, char* argv[])
         if (const auto result = acquireInstance(instance, startup.dataDirectory, package, argc, argv)) return *result;
 
     const QString workingDirectory = QDir::currentPath();
+    if (QFileInfo::exists(Migration::journal(QDir(startup.dataDirectory)))) {
+        ElaWindow owner;
+        owner.show();
+        auto* dialog = new AppUi::FormDialog(&owner, QStringLiteral("上次恢复中断"), QStringLiteral("回滚"));
+        dialog->message(QStringLiteral("输入上次恢复使用的备份密码，回滚后继续启动。取消将退出应用。"));
+        auto* password = dialog->line(QStringLiteral("备份密码"));
+        password->setEchoMode(QLineEdit::Password);
+        dialog->submit = [&] { return Migration::recover(QDir(startup.dataDirectory), password->text()); };
+        if (!AppUi::run(dialog)) return 1;
+    }
     std::unique_ptr<UiAccess::Restart> preparedRestart;
 #ifdef Q_OS_WIN
     UpdatePlatform::Handoff preparedUpdate;
@@ -199,6 +213,10 @@ int main(int argc, char* argv[])
         // Tear down windows and persist state while the application object is
         // still alive, instead of relying on scope-exit destructor ordering.
         app.shutdown();
+        if (auto restore = app.takeRestoreJob()) {
+            const auto error = restore();
+            if (!error.isEmpty()) QMessageBox::critical(nullptr, QStringLiteral("恢复失败"), error);
+        }
     }
 #ifdef Q_OS_WIN
     if (TaskbarTrayMenu::isUpdateExitCode(exitCode)) {

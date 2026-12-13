@@ -5,7 +5,7 @@
 #include <QStringList>
 
 namespace ProfileExchange {
-enum class Format { NativeJson, CsesYaml, ClassTopLandTablesJson };
+enum class Format { NativeJson, CsesYaml, ClassTopLandTablesJson, ClassIsland, ClassWidgets1, ClassWidgets2 };
 
 // Failure leaves the caller's result unchanged. Native JSON accepts legacy files;
 // exchange callers additionally apply validateTransfer before import/export.

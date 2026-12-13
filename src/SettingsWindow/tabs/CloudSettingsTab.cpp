@@ -84,6 +84,7 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     statusCard->addLayout(profileLine);
     auto* syncLine = new QHBoxLayout;
     syncNow_ = button(tr("立即同步"), this, true);
+    syncNow_->setObjectName(QStringLiteral("cloudSyncNow"));
     syncLine->addWidget(syncNow_);
     syncLine->addStretch();
     statusCard->addLayout(syncLine);

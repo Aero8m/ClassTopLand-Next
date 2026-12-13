@@ -10,6 +10,7 @@
 #include "tabs/DesktopCountdownSettingsTab.h"
 #include "tabs/ReminderSettingsTab.h"
 #include "tabs/ProfileSettingsTab.h"
+#include "tabs/DataMigrationSettingsTab.h"
 #include "tabs/UpdateSettingsTab.h"
 #include "tabs/WindowInterceptionSettingsTab.h"
 
@@ -94,10 +95,20 @@ void SettingsWindow::initUI()
             return new UpdateSettingsTab(update_, host);
         });
     }
+    pages_->add(QStringLiteral("migration"), tr("数据迁移"), ElaIconType::ArrowRightArrowLeft, [this](QWidget* host) {
+        migrationTab_ = new DataMigrationSettingsTab(host);
+        connect(migrationTab_, &DataMigrationSettingsTab::profilesChanged, this, &SettingsWindow::refreshProfiles);
+        connect(migrationTab_, &DataMigrationSettingsTab::openProfiles, this, [this] { pages_->showPage(QStringLiteral("profiles")); });
+        connect(migrationTab_, &DataMigrationSettingsTab::profileSwitchRequested, this, &SettingsWindow::profileSwitchRequested);
+        connect(migrationTab_, &DataMigrationSettingsTab::restoreRequested, this, &SettingsWindow::restoreRequested);
+        return migrationTab_;
+    });
+    addFooterNode(tr("新手引导"), onboardingNodeKey_, 0, ElaIconType::Compass);
     addFooterNode(QStringLiteral("关于"), aboutNodeKey_, 0, ElaIconType::CircleInfo);
     connect(this, &ElaWindow::navigationNodeClicked, this,
             [this](ElaNavigationType::NavigationNodeType, const QString& nodeKey) {
         if (nodeKey == aboutNodeKey_) showAboutDialog();
+        if (nodeKey == onboardingNodeKey_) emit onboardingRequested();
     });
 }
 
@@ -192,7 +203,7 @@ bool SettingsWindow::confirmAgentExit()
 
 bool SettingsWindow::hasPendingOperations() const
 {
-    if ((profileTab_ && profileTab_->busy()) ||
+    if ((migrationTab_ && migrationTab_->busy()) || (profileTab_ && profileTab_->busy()) ||
         (courseBarTab_ && courseBarTab_->hasPendingOperations()) ||
         (cloudTab_ && cloudTab_->hasPendingOperations()) ||
         (agentTab_ && agentTab_->hasPendingOperations()))
