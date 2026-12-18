@@ -12,11 +12,13 @@
 #include"../Core/Model/Config.h"
 #include"../Core/Model/Profile.h"
 #include"../Utils/GlassHelper/GlassHelper.h"
+#include "../Utils/GlassHelper/RoundedBackdrop.h"
 #include"ICourseBarComponent.h"
 #include"BuiltinComponents/Date/Date.h"
 #include "../Core/CourseRefreshService/CourseRefreshService.h"
 #include"BuiltinComponents/TextTip/TextTip.h"
 class CourseBarComponentRegistry;
+class CourseBarCornerClip;
 class QLabel;
 class QPropertyAnimation;
 class QTimer;
@@ -36,6 +38,7 @@ signals:
 
 public slots:
     void reloadConfig();
+    void reloadAppearance();
     void reloadProfile();
     void showNotification(const QString& message);
     // The first alternative that fits is used, as in the original course bar.
@@ -54,10 +57,17 @@ private:
     enum class NotificationPhase { Hidden, Entering, Holding, Leaving };
 
     bool event(QEvent* event) override;
+    RoundedBackdrop backdrop_;
+    void syncBackdrop();
+    bool acrylic_ = false;
+    CourseBarCornerClip* cornerClip_ = nullptr;
+    void updateShape();
+    void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent* event) override;
     void initUI();
     void initComponents();
     void initNotifications();
+    void updateNotificationMetrics();
     void updateMetrics();
     void refreshThemeColor();
     void enqueueNotification(const Notification& notification);
@@ -77,6 +87,7 @@ private:
     QPoint barPosition(bool collapsed, int width) const;
     bool geometryUpdatePending_ = false;
     bool collapsed_ = false;
+    bool dockedRight_ = false;
     bool transitioning_ = false;
     int transitionWidth_ = 0;
     QPropertyAnimation* hideAnimation_ = nullptr;

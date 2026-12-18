@@ -6,7 +6,6 @@ TextTip::TextTip(QWidget* parent) : ICourseBarComponent(parent)
     textLabel = new CourseBarLabel(this);
     textLabel->setObjectName(QStringLiteral("tipText"));
     textLabel->setTextFormat(Qt::PlainText);
-    textLabel->setStyleSheet("color:black;");
     textLabel->setAlignment(Qt::AlignCenter);
     textLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
 
@@ -35,6 +34,7 @@ QSize TextTip::sizeHint() const
 
 void TextTip::updateMetrics()
 {
+    static_cast<CourseBarLabel*>(textLabel)->setTextColor(metrics().appearance.text.color);
     textLabel->setFont(metrics().font());
     textLabel->setContentsMargins(metrics().textGuard(), 0, metrics().textGuard(), 0);
 }

@@ -42,7 +42,6 @@
         "ui": "component.ui",
         "settingsUi": "component-settings.ui",
         "previewText": "课程状态",
-        "displayPolicy": "whenAvailable",
         "settingsLayoutPreset": "settings"
       }
     ],

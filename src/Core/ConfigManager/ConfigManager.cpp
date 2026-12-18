@@ -90,6 +90,7 @@ bool validate(const Config& config, QString* error)
         return fail(error, QStringLiteral("config.appearanceConfig.themeMode must be system, light or dark"));
     if (windowEffectText(config.appearanceConfig.windowEffect).isEmpty())
         return fail(error, QStringLiteral("config.appearanceConfig.windowEffect must be normal, elaMica, mica, micaAlt, acrylic or dwmBlur"));
+    if (!config.courseBarConfig.validateAppearance(error)) return false;
     if (config.courseBarConfig.height <= 0)
         return fail(error, QStringLiteral("config.courseBarConfig.height must be a positive integer"));
     if (config.courseBarConfig.componentSpacing < 0 || config.courseBarConfig.componentSpacing > CourseBarConfig::MaximumSpacing)
@@ -130,6 +131,7 @@ QJsonObject toJson(const Config& config)
         item.insert(QStringLiteral("typeId"), component.type == CourseBarComponentType::Plugin ? component.typeId : QStringLiteral("builtin/") + componentTypeText(component.type));
         item.insert(QStringLiteral("instanceId"), component.instanceId);
         item.insert(QStringLiteral("enabled"), component.enabled);
+        item.insert(QStringLiteral("keepVisibleWhenCollapsed"), component.keepVisibleWhenCollapsed);
         item.insert(QStringLiteral("settings"), component.settings);
         if (component.type == CourseBarComponentType::TextTip)
             item.insert(QStringLiteral("text"), component.text);
@@ -137,7 +139,10 @@ QJsonObject toJson(const Config& config)
             item.insert(QStringLiteral("courseSpacing"), component.courseSpacing);
         components.append(item);
     }
-    const QJsonObject courseBar{{QStringLiteral("enable"), config.courseBarConfig.enable},
+    const QJsonObject courseBar{{QStringLiteral("appearance"), config.courseBarConfig.appearance.toJson()},
+                                {QStringLiteral("appearanceSource"), config.courseBarConfig.appearanceSource},
+                                {QStringLiteral("customAppearancePresets"), config.courseBarConfig.presetsJson()},
+                                {QStringLiteral("enable"), config.courseBarConfig.enable},
                                 {QStringLiteral("uiAccessEnabled"), config.courseBarConfig.uiAccessEnabled},
                                 {QStringLiteral("height"), config.courseBarConfig.height},
                                 {QStringLiteral("componentSpacing"), config.courseBarConfig.componentSpacing},
@@ -343,6 +348,7 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
     if (!courseBarValue.isUndefined() && !courseBarValue.isObject())
         return fail(error, QStringLiteral("config.courseBarConfig must be an object"));
     const QJsonObject courseBar = courseBarValue.toObject();
+    if (!config.courseBarConfig.readAppearance(courseBar, config.appearanceConfig.themeColor, error)) return false;
     const QJsonValue uiAccess = courseBar.value(QStringLiteral("uiAccessEnabled"));
     if (!uiAccess.isUndefined()) {
         if (!uiAccess.isBool())
@@ -406,6 +412,8 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
             else if (version == 2) parsedType = CourseBarComponentType::Plugin;
             else return fail(error, path + QStringLiteral(".type is invalid"));
             CourseBarComponentConfig component{parsedType};
+            component.keepVisibleWhenCollapsed =
+                CourseBarComponentConfig::defaultKeepVisibleWhenCollapsed(parsedType);
             if (version == 2) {
                 if (!item.value(QStringLiteral("typeId")).isString() || !item.value(QStringLiteral("instanceId")).isString() || !item.value(QStringLiteral("settings")).isObject())
                     return fail(error, path + QStringLiteral(" requires typeId, instanceId and settings"));
@@ -430,6 +438,12 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
             if (!enabled.isUndefined()) {
                 if (!enabled.isBool()) return fail(error, path + QStringLiteral(".enabled must be a boolean"));
                 component.enabled = enabled.toBool();
+            }
+            const QJsonValue keepVisible = item.value(QStringLiteral("keepVisibleWhenCollapsed"));
+            if (!keepVisible.isUndefined()) {
+                if (!keepVisible.isBool())
+                    return fail(error, path + QStringLiteral(".keepVisibleWhenCollapsed must be a boolean"));
+                component.keepVisibleWhenCollapsed = keepVisible.toBool();
             }
             if (parsedType == CourseBarComponentType::TextTip) {
                 const QJsonValue text = item.value(QStringLiteral("text"));
@@ -526,10 +540,21 @@ bool ConfigManager::commit(const Config& candidate, QString* error)
         if (!rule.exePath.trimmed().isEmpty()) rule.exePath = normalizedWindowPath(rule.exePath);
     committed.appearanceConfig.themeColor = committed.appearanceConfig.themeColor.toLower();
     if (!writeConfig(committed, error)) return false;
-    const bool courseBarChanged = toJson(config_).value(QStringLiteral("config")).toObject().value(QStringLiteral("courseBarConfig")) != toJson(committed).value(QStringLiteral("config")).toObject().value(QStringLiteral("courseBarConfig"));
+    auto barLayout = [](const Config& value) {
+        auto bar = toJson(value).value("config").toObject().value("courseBarConfig").toObject();
+        bar.remove("appearance");
+        bar.remove("appearanceSource");
+        bar.remove("customAppearancePresets");
+        return bar;
+    };
+    const bool layoutChanged = barLayout(config_) != barLayout(committed);
+    const bool appearanceChanged = config_.courseBarConfig.appearance.toJson() != committed.courseBarConfig.appearance.toJson()
+        || config_.courseBarConfig.appearanceSource != committed.courseBarConfig.appearanceSource
+        || config_.courseBarConfig.presetsJson() != committed.courseBarConfig.presetsJson();
     config_ = std::move(committed);
     emit this->committed(++revision_);
-    if (courseBarChanged) emit this->courseBarChanged();
+    if (layoutChanged) emit courseBarChanged();
+    else if (appearanceChanged) emit courseBarAppearanceChanged();
     return true;
 }
 

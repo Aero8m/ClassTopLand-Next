@@ -120,7 +120,8 @@ QJsonObject courseBarJson(const CourseBarConfig &bar, const std::function<QMap<Q
     for (const auto &component : bar.components) {
         QJsonObject item{{u"typeId"_s, componentTypeId(component)},
                          {u"instanceId"_s, component.instanceId},
-                         {u"enabled"_s, component.enabled}};
+                         {u"enabled"_s, component.enabled},
+                         {u"keepVisibleWhenCollapsed"_s, component.keepVisibleWhenCollapsed}};
         if (component.type == CourseBarComponentType::TextTip)
             item.insert(u"text"_s, component.text);
         if (component.type == CourseBarComponentType::CourseView)
@@ -343,7 +344,7 @@ bool applyCourseBarPatch(const QJsonObject &patch, CourseBarConfig &target,
             return fail(error, u"[INVALID_ARGUMENT] courseBar.resetToDefault 必须为布尔值"_s);
         if (patch.value(u"resetToDefault"_s).toBool()) {
             const bool keepUiAccess = target.uiAccessEnabled;
-            target = CourseBarConfig{};
+            target.resetPreservingPresets();
             target.uiAccessEnabled = keepUiAccess;
         }
     }
@@ -379,7 +380,9 @@ bool applyCourseBarPatch(const QJsonObject &patch, CourseBarConfig &target,
             if (!array.at(i).isObject())
                 return fail(error, u"[INVALID_ARGUMENT] %1 必须为对象"_s.arg(itemPath));
             const auto obj = array.at(i).toObject();
-            const QSet<QString> compKeys{u"typeId"_s, u"instanceId"_s, u"enabled"_s, u"text"_s, u"courseSpacing"_s, u"settings"_s};
+            const QSet<QString> compKeys{u"typeId"_s, u"instanceId"_s, u"enabled"_s,
+                                         u"keepVisibleWhenCollapsed"_s, u"text"_s,
+                                         u"courseSpacing"_s, u"settings"_s};
             for (auto it = obj.constBegin(); it != obj.constEnd(); ++it)
                 if (!compKeys.contains(it.key()))
                     return fail(error, u"[INVALID_ARGUMENT] %1 包含未知字段：%2"_s.arg(itemPath, it.key()));
@@ -417,6 +420,8 @@ bool applyCourseBarPatch(const QJsonObject &patch, CourseBarConfig &target,
             component.instanceId = instanceId;
             if (component.type != CourseBarComponentType::Plugin)
                 component.typeId = typeId;
+            component.keepVisibleWhenCollapsed =
+                CourseBarComponentConfig::defaultKeepVisibleWhenCollapsed(component.type);
 
             if (existingById.contains(instanceId)) {
                 const auto &old = existingById.value(instanceId);
@@ -425,12 +430,18 @@ bool applyCourseBarPatch(const QJsonObject &patch, CourseBarConfig &target,
                     component.extra = old.extra;
                     component.text = old.text;
                     component.courseSpacing = old.courseSpacing;
+                    component.keepVisibleWhenCollapsed = old.keepVisibleWhenCollapsed;
                 }
             }
             if (obj.contains(u"enabled"_s)) {
                 if (!obj.value(u"enabled"_s).isBool())
                     return fail(error, u"[INVALID_ARGUMENT] %1.enabled 必须为布尔值"_s.arg(itemPath));
                 component.enabled = obj.value(u"enabled"_s).toBool();
+            }
+            if (obj.contains(u"keepVisibleWhenCollapsed"_s)) {
+                if (!obj.value(u"keepVisibleWhenCollapsed"_s).isBool())
+                    return fail(error, u"[INVALID_ARGUMENT] %1.keepVisibleWhenCollapsed 必须为布尔值"_s.arg(itemPath));
+                component.keepVisibleWhenCollapsed = obj.value(u"keepVisibleWhenCollapsed"_s).toBool();
             }
             if (obj.contains(u"text"_s)) {
                 if (!obj.value(u"text"_s).isString())

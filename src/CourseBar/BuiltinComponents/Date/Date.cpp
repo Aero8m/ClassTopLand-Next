@@ -5,7 +5,6 @@ Date::Date(QWidget* parent) : ICourseBarComponent(parent)
     // init ui
     dateLabel = new CourseBarLabel(this);
     dateLabel->setObjectName(QStringLiteral("dateText"));
-    dateLabel->setStyleSheet("color:black;");
     dateLabel->setAlignment(Qt::AlignCenter);
     dateLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
 
@@ -49,6 +48,7 @@ QSize Date::sizeHint() const
 
 void Date::updateMetrics()
 {
+    static_cast<CourseBarLabel*>(dateLabel)->setTextColor(metrics().appearance.text.color);
     dateLabel->setFont(metrics().font());
     dateLabel->setContentsMargins(metrics().textGuard(), 0, metrics().textGuard(), 0);
 }

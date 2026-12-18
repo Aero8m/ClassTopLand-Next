@@ -1,6 +1,7 @@
 #ifndef CLASSTOPLAND_NEXT_COURSEBARCONFIG_H
 #define CLASSTOPLAND_NEXT_COURSEBARCONFIG_H
 #include<QString>
+#include "CourseBarAppearanceConfig.h"
 #include<QList>
 #include <QJsonObject>
 #include <QUuid>
@@ -19,16 +20,42 @@ struct CourseBarComponentConfig
     static constexpr int DefaultCourseSpacing = 28;
     CourseBarComponentType type = CourseBarComponentType::Date;
     bool enabled = true;
+    bool keepVisibleWhenCollapsed = false;
     QString text = QStringLiteral("文本提示");
     int courseSpacing = DefaultCourseSpacing;
     QString instanceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QString typeId;
     QJsonObject settings;
     QJsonObject extra;
+
+    static constexpr bool defaultKeepVisibleWhenCollapsed(CourseBarComponentType value)
+    {
+        return value == CourseBarComponentType::Countdown;
+    }
 };
 
-struct CourseBarConfig
+struct CourseBarConfig : CourseBarAppearanceSettings
 {
+    static QList<CourseBarComponentConfig> defaultComponents()
+    {
+        QList<CourseBarComponentConfig> result{
+            {CourseBarComponentType::Date, true},
+            {CourseBarComponentType::CourseView, true},
+            {CourseBarComponentType::Countdown, true}
+        };
+        for (auto& component : result)
+            component.keepVisibleWhenCollapsed =
+                CourseBarComponentConfig::defaultKeepVisibleWhenCollapsed(component.type);
+        return result;
+    }
+
+    void resetPreservingPresets()
+    {
+        auto presets = customAppearancePresets;
+        *this = CourseBarConfig{};
+        customAppearancePresets = presets;
+    }
+
     static constexpr int DefaultSpacing = CourseBarComponentConfig::DefaultCourseSpacing;
     static constexpr int DefaultComponentSpacing = 14;
     static constexpr int MaximumSpacing = 100;
@@ -37,10 +64,6 @@ struct CourseBarConfig
     int height = 49;
     // Logical pixels at the standard 49px bar height.
     int componentSpacing = DefaultComponentSpacing;
-    QList<CourseBarComponentConfig> components{
-        {CourseBarComponentType::Date, true},
-        {CourseBarComponentType::CourseView, true},
-        {CourseBarComponentType::Countdown, true}
-    };
+    QList<CourseBarComponentConfig> components = defaultComponents();
 };
 #endif //CLASSTOPLAND_NEXT_COURSEBARCONFIG_H

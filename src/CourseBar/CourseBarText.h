@@ -25,11 +25,11 @@ inline qreal courseBarTextRatio()
 // Cache the actual painted glyph bounds. Font advance and outline metrics can
 // differ from the Windows rasterizer by a few pixels, especially for digits.
 inline CourseBarTextImage courseBarTextImage(const QFont& font, const QString& text,
-                                           qreal ratio = courseBarTextRatio())
+                                           qreal ratio = courseBarTextRatio(), const QColor& color = Qt::black)
 {
     constexpr int cacheBytes = 4 * 1024 * 1024;
     static QCache<QString, CourseBarTextImage> cache(cacheBytes);
-    const QString key = font.key() + QChar(0x1f) + QString::number(ratio, 'g', 12) + QChar(0x1f) + text;
+    const QString key = color.name(QColor::HexArgb) + font.key() + QChar(0x1f) + QString::number(ratio, 'g', 12) + QChar(0x1f) + text;
     if (const auto* cached = cache.object(key)) return *cached;
     const QFontMetrics metrics(font);
     const QStringList lines = text.split(QLatin1Char('\n'));
@@ -50,7 +50,7 @@ inline CourseBarTextImage courseBarTextImage(const QFont& font, const QString& t
     canvas.fill(Qt::transparent);
     QPainter painter(&canvas);
     painter.setFont(font);
-    painter.setPen(Qt::black);
+    painter.setPen(color);
     int baseline = padding + metrics.ascent();
     for (const QString& line : lines) {
         const int offset = lines.size() > 1 ? (right - left - metrics.horizontalAdvance(line)) / 2 : 0;

@@ -102,24 +102,32 @@ SystemType getWindowsVersion() {
 }
 #ifdef _WIN32
 typedef BOOL(WINAPI* pSetWindowCompositionAttribute)(HWND, WindowCompositionAttributeData*);
-pSetWindowCompositionAttribute SetWindowCompositionAttribute = nullptr;
-void GlassHelper::enableBlurBehindWin32(QWidget* widget,int alpha) {
-    if (getWindowsVersion() == Windows10p) {
-        if (!SetWindowCompositionAttribute) {
-            HMODULE hModule = GetModuleHandle(TEXT("user32.dll"));
-            if (hModule) {
-                SetWindowCompositionAttribute =
-                    (pSetWindowCompositionAttribute)GetProcAddress(hModule, "SetWindowCompositionAttribute");
-            }
-        }
-        HWND hWnd = HWND(widget->winId());
-        AccentPolicy policy = { ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, int(0x00FFFFFF + alpha), 0 };
-        WindowCompositionAttributeData data = { 19, &policy, sizeof(AccentPolicy) };
-        SetWindowCompositionAttribute(hWnd, &data);
-    }
-    else {
-        widget->setStyleSheet("background: rgba(255,255,255,0.7)");
-    }
+#endif
 
+bool GlassHelper::setAcrylic(QWidget* widget, bool enabled, const QColor& tint)
+{
+#ifdef _WIN32
+    if (getWindowsVersion() != Windows10p) return false;
+    static const auto setAttribute = reinterpret_cast<pSetWindowCompositionAttribute>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    if (!setAttribute) return false;
+    // ACCENT_POLICY accepts ABGR, whereas QColor stores ARGB.
+    AccentPolicy policy{enabled ? ACCENT_ENABLE_ACRYLICBLURBEHIND : ACCENT_DISABLED,
+                        0, int(qRgba(tint.blue(), tint.green(), tint.red(), tint.alpha())), 0};
+    WindowCompositionAttributeData data{19, &policy, sizeof(AccentPolicy)};
+    return setAttribute(reinterpret_cast<HWND>(widget->winId()), &data);
+#else
+    Q_UNUSED(widget)
+    Q_UNUSED(enabled)
+    Q_UNUSED(tint)
+    return false;
+#endif
+}
+
+#ifdef _WIN32
+void GlassHelper::enableBlurBehindWin32(QWidget* widget, int alpha)
+{
+    if (!setAcrylic(widget, true, QColor::fromRgba(0x00ffffffu | unsigned(alpha))))
+        widget->setStyleSheet("background: rgba(255,255,255,0.7)");
 }
 #endif

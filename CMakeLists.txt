@@ -56,6 +56,8 @@ add_subdirectory(third_party/ElaWidgetTools-Plus/ElaWidgetTools)
 include(cmake/Curl.cmake)
 
 add_library(classtopland_core STATIC
+        src/Core/Model/CourseBarAppearanceConfig.cpp
+        src/Core/Model/CourseBarAppearanceConfig.h
         src/Core/Model/ReminderConfig.cpp
         src/Core/Model/ReminderConfig.h
         src/Core/Reminders/ReminderService.cpp
@@ -243,6 +245,13 @@ add_executable(ClassTopLand-Next
         src/CourseBar/CourseBarItem.h
         src/Core/Plugins/PluginUiPolicy.cpp
         src/Core/Plugins/PluginUiPolicy.h
+        src/CourseBar/CourseBarStylePainter.h
+        src/CourseBar/CourseBarPresetRegistry.cpp
+        src/CourseBar/CourseBarPresetRegistry.h
+        src/SettingsWindow/tabs/CourseBarAppearanceEditor.h
+        src/SettingsWindow/tabs/CourseBarAppearanceEditor.cpp
+        src/SettingsWindow/tabs/CourseBarPreview.h
+        src/SettingsWindow/tabs/CourseBarPreview.cpp
         src/CourseBar/CourseBarMetrics.h
         src/CourseBar/CourseBarLabel.h
         src/CourseBar/CourseBarText.h
@@ -296,6 +305,8 @@ add_executable(ClassTopLand-Next
         src/TaskbarTrayMenu/TaskbarTrayMenu.cpp
         src/TaskbarTrayMenu/TaskbarTrayMenu.h
 
+        src/Utils/GlassHelper/RoundedBackdrop.cpp
+        src/Utils/GlassHelper/RoundedBackdrop.h
         src/Utils/GlassHelper/GlassHelper.cpp
         src/Utils/GlassHelper/GlassHelper.h
         src/Utils/SupportFunctions.h
@@ -311,10 +322,11 @@ if (MSVC)
 endif ()
 
 if (WIN32)
+    target_link_libraries(ClassTopLand-Next windowsapp dwmapi coremessaging)
     option(CTX_ENABLE_SCREEN_PREVIEW "Build Windows screen preview support" ON)
     if (CTX_ENABLE_SCREEN_PREVIEW)
         target_compile_definitions(ClassTopLand-Next PRIVATE CTX_SCREEN_PREVIEW)
-        target_link_libraries(ClassTopLand-Next d3d11 windowsapp)
+        target_link_libraries(ClassTopLand-Next d3d11)
     endif ()
     set_target_properties(ClassTopLand-Next PROPERTIES
             WIN32_EXECUTABLE "$<CONFIG:Release>")

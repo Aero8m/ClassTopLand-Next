@@ -56,7 +56,6 @@ CourseView::CourseView(CourseRefreshService::Clock clock, CourseRefreshService* 
     status_->setAlignment(Qt::AlignCenter);
     status_->setTextFormat(Qt::PlainText);
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    status_->setStyleSheet(QStringLiteral("color: black; background: transparent;"));
     pages_->addWidget(status_);
     pages_->setCurrentWidget(status_);
     breakBlock_ = new CourseBlock(content_);
@@ -175,6 +174,7 @@ void CourseView::applyState(const CourseRefreshService::State& state)
 
 void CourseView::updateMetrics()
 {
+    static_cast<CourseBarLabel*>(status_)->setTextColor(metrics().appearance.text.color);
     status_->setFont(metrics().font());
     status_->setContentsMargins(metrics().textGuard(), 0, metrics().textGuard(), 0);
     for (CourseBlock* block : blocks_) block->setMetrics(metrics());

@@ -33,6 +33,7 @@ class BackgroundEventFilter : public QObject {
 
 class GlassHelper {
 public:
+    static bool setAcrylic(QWidget* widget, bool enabled, const QColor& tint);
     static void enableBlurBehind(QWidget *widget,int alpha=0x66000000);
     #ifdef __linux__
     static void enableBlurBehindX11(QWidget *widget);

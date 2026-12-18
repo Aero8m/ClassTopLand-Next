@@ -15,6 +15,24 @@
 
 插件中心的「插件市场」使用云同步设置中的 CTX 服务地址，未配对也可以浏览。市场显示 GitHub 仓库所有者和 Release 标签。选择版本下载后，客户端核对包大小和 SHA-256，再打开相同的权限确认窗口。维护者把 `.ctxpkg` 附加到 GitHub Release，在 CTX 网页填写仓库即可投稿。更新时可在市场选择已上架的新版本，确认替换。
 
+## 课程条外观预设
+
+使用清单 v3、API v3，在 `contributions.courseBarPresets` 数组中声明最多 32 个 `{id, name, appearance}`，ID 遵循贡献 ID 规则，同一插件内唯一。参见[海洋系列示例](../../examples/plugins/ocean-presets/manifest.json)。纯预设插件保留入口 `export function activate(ctx) {}`，无需 JS 注册或额外权限。旧版宿主可能拒绝未知贡献类型。
+
+插件运行时，用户在「设置 → 课程条 → 自定义外观 → 插件」选择预设。宿主按 `插件 ID/预设 ID` 区分来源，应用后在本地保存完整参数。插件更新、卸载不会修改已有外观。用户可以重新选择以获取新版。值为 `theme` 的颜色仍随应用主题色变化。
+
+`appearance` 必须为对象，以下分组及组内字段均可省略，缺省项继承经典原版。`text.color`、`text.activeColor`、`notification.textColor` 仅支持固定颜色 `#RRGGBB`。其他颜色可使用 `#RRGGBB` 或 `theme`，不透明度为 0～100 的整数，0 表示完全透明。尺寸为 49 px 基准栏高下的整数，随栏高缩放。开关使用 JSON 布尔值。未知字段、非法类型和越界值会导致清单校验失败。
+
+| 分组 | 字段 |
+| --- | --- |
+| `background` | `mode` 取 `solid`、`acrylic` 或 `transparent`，另有 `color`、`opacity`、`radius`（0～25，最多半栏高）。透明模式忽略底色和不透明度。系统不支持模糊时按底色和不透明度绘制。 |
+| `border` | `enabled`、`color`、`opacity`、`width`（0～5） |
+| `text` | `fontFamily`（1～128 字符）、`fontSize`（12～32）、`fontWeight`（100～900）、`color`、`activeColor` |
+| `highlight` | `color`、`opacity`、`radius`（0～25） |
+| `progress` | `enabled`、`color`、`trackColor`、`trackOpacity`、`height`（1～12）、`radius`（0～6） |
+| `handle` | `color`、`opacity` |
+| `notification` | `showIcon`（默认开启）、`iconSize`（12～45，默认 35）、`fontSize`（12～38，省略时取普通字号的 1.2 倍并四舍五入）、`color`（背景）、`textColor`（文字和铃铛） |
+
 ## 打包和分发
 
 在插件中心打开插件详情并点击「打包插件」，即可将当前源文件打包为 `.ctxpkg`。导出前会静态校验清单与资源。也可以用常见 ZIP 工具压缩插件目录，例如在 PowerShell 中运行以下命令。
@@ -56,7 +74,7 @@ org.example.tools/
 }
 ```
 
-页面 purpose 为 `function` 或 `settings`，新页面分别声明 `layoutPreset:"content"` 或 `"settings"`；组件声明 `ui`、可选 `settingsUi/previewText/displayPolicy`，新组件设置页还声明 `settingsLayoutPreset:"settings"`；动作声明输入／输出 schema 和 requiredPermissions。清单见 [manifest.schema.json](manifest.schema.json)，类型见 [api.d.ts](api.d.ts)，控件能力目录见 [widgets.json](widgets.json)。控件目录同时供静态校验、宿主桥接与 Agent SDK 使用。标准设置页通过 PluginSection、PluginContentSlot、PluginSettingRow 和 PluginActionBar 编排业务内容，共用应用原生布局；功能页在统一页面容器中保留业务布局能力。旧页面缺省版式时兼容加载并提示，不改写源文件。课程条仅允许标准横向 `CourseBarItem`，开放展示项 `leftMargin` / `rightMargin`，其他字体、布局和样式沿用宿主，详见 UI 文档。
+页面 purpose 为 `function` 或 `settings`，新页面分别声明 `layoutPreset:"content"` 或 `"settings"`；组件声明 `ui`、可选 `settingsUi/previewText`，新组件设置页还声明 `settingsLayoutPreset:"settings"`；动作声明输入／输出 schema 和 requiredPermissions。清单见 [manifest.schema.json](manifest.schema.json)，类型见 [api.d.ts](api.d.ts)，控件能力目录见 [widgets.json](widgets.json)。控件目录同时供静态校验、宿主桥接与 Agent SDK 使用。标准设置页通过 PluginSection、PluginContentSlot、PluginSettingRow 和 PluginActionBar 编排业务内容，共用应用原生布局；功能页在统一页面容器中保留业务布局能力。旧页面缺省版式时兼容加载并提示，不改写源文件。课程条仅允许标准横向 `CourseBarItem`，开放展示项 `leftMargin` / `rightMargin`，其他字体、布局和样式沿用宿主，详见 UI 文档；旧清单的 `displayPolicy` 仍可加载，但不再影响收起后的显示。
 
 支持 manifestVersion=3 和 apiVersion=2 或 3。其他版本显示「需要升级」，不执行或自动转换。迁移时将清单版本改为 3，并在有 pages 时声明 contributions.mainPage，引用其中一个页面 ID；没有页面时不得声明 mainPage。旧插件数据、历史、启用偏好和课程条配置保留。v2 的页面工厂与既有服务保持兼容，插件应自行读取旧 settings 结构，不得静默覆盖无法识别的数据。无需修改主配置版本。回滚到不兼容的旧清单会在替换源文件前失败。
 

@@ -16,9 +16,8 @@
 class ScriptCourseBarComponent final : public ICourseBarComponent
 {
   public:
-    ScriptCourseBarComponent(const CourseBarComponentConfig &config, PluginUiHost *ui, bool collapsed,
-                             QWidget *parent)
-        : ICourseBarComponent(parent), name_(config.typeId), collapsed_(collapsed)
+    ScriptCourseBarComponent(const CourseBarComponentConfig &config, PluginUiHost *ui, QWidget *parent)
+        : ICourseBarComponent(parent), name_(config.typeId)
     {
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -46,10 +45,6 @@ class ScriptCourseBarComponent final : public ICourseBarComponent
     {
         return QSize(view_ ? qMax(0, view_->sizeHint().width()) : 0, metrics().height);
     }
-    bool visibleWhenCollapsed() const override
-    {
-        return collapsed_;
-    }
     bool isAvailable() const override
     {
         const auto *view = qobject_cast<PluginNativeView *>(view_.data());
@@ -62,7 +57,6 @@ class ScriptCourseBarComponent final : public ICourseBarComponent
         setFixedHeight(metrics().height);
         if (auto *native = qobject_cast<PluginNativeView *>(view_.data())) native->applyMetrics(metrics());
         else if (auto *item = qobject_cast<CourseBarItem *>(view_.data())) item->setMetrics(metrics());
-        notifyPreferredSizeChanged();
     }
     bool eventFilter(QObject *watched, QEvent *event) override
     {
@@ -75,14 +69,69 @@ class ScriptCourseBarComponent final : public ICourseBarComponent
   private:
     QString name_;
     QPointer<QWidget> view_;
-    bool collapsed_ = false;
 };
 CourseBarComponentRegistry::CourseBarComponentRegistry(PluginManager *manager, PluginUiHost *ui,
                                                        QObject *parent)
     : QObject(parent), manager_(manager), ui_(ui)
 {
-    connect(manager, &PluginManager::contributionsChanged, this, &CourseBarComponentRegistry::changed);
+    // A preset-only plugin must not recreate live component views. A new runtime
+    // generation, even with identical component IDs, still needs fresh views.
+    auto generations = [manager] {
+        QMap<QString, quint64> result;
+        for (const auto& record : manager->records())
+            if (record->state == QStringLiteral("运行中") && !record->components.isEmpty())
+                result.insert(record->manifest.id, record->generation);
+        return result;
+    };
+    connect(manager, &PluginManager::contributionsChanged, this,
+            [this, generations, previous = generations()]() mutable {
+        const auto current = generations();
+        if (previous != current) {
+            previous = current;
+            emit changed();
+        }
+        emit presetsChanged();
+    });
 }
+void CourseBarComponentRegistry::previewAppearance(QObject* editor, const CourseBarAppearanceConfig& appearance)
+{
+    if (previewOwner_ != editor) {
+        disconnect(previewCleanup_);
+        previewOwner_ = editor;
+        previewCleanup_ = connect(editor, &QObject::destroyed, this, &CourseBarComponentRegistry::endAppearancePreview);
+    }
+    preview_ = appearance;
+    emit appearancePreviewChanged();
+}
+
+void CourseBarComponentRegistry::endAppearancePreview(QObject* editor)
+{
+    if (previewOwner_ != editor) return;
+    disconnect(previewCleanup_);
+    previewOwner_ = nullptr;
+    preview_.reset();
+    emit appearancePreviewChanged();
+}
+
+QList<CourseBarPreset> CourseBarComponentRegistry::pluginPresets() const
+{
+    QList<CourseBarPreset> result;
+    for (const auto& record : manager_->records()) {
+        if (record->state != QStringLiteral("运行中")) continue;
+        const auto& manifest = record->manifest;
+        for (const auto& value : manifest.contributions.value("courseBarPresets").toArray()) {
+            const auto entry = value.toObject();
+            CourseBarPreset preset{manifest.id + '/' + entry.value("id").toString(),
+                                   entry.value("name").toString(), {}, manifest.name};
+            QString error;
+            if (CourseBarAppearanceConfig::parse(entry.value("appearance"), preset.appearance, &error))
+                result.append(preset);
+            else qWarning() << preset.id << error;
+        }
+    }
+    return result;
+}
+
 QMap<QString, QString> CourseBarComponentRegistry::types() const
 {
     QMap<QString, QString> result{{QStringLiteral("builtin/date"), QStringLiteral("内置 · 日期")},
@@ -125,6 +174,8 @@ CourseBarComponentConfig CourseBarComponentRegistry::configuration(const QString
         config.type = CourseBarComponentType::TextTip;
     else
         config.type = CourseBarComponentType::Plugin;
+    config.keepVisibleWhenCollapsed =
+        CourseBarComponentConfig::defaultKeepVisibleWhenCollapsed(config.type);
     return config;
 }
 QString CourseBarComponentRegistry::name(const CourseBarComponentConfig &config) const
@@ -160,14 +211,7 @@ ICourseBarComponent *CourseBarComponentRegistry::create(const CourseBarComponent
     }
     case CourseBarComponentType::Plugin:
     {
-        const auto parts = config.typeId.split('/');
-        const auto definition = parts.size() == 2
-                                    ? manager_->definition(parts[0], QStringLiteral("component"), parts[1])
-                                    : QJsonObject();
-        return new ScriptCourseBarComponent(config, ui_,
-                                            definition.value(QStringLiteral("displayPolicy")).toString() ==
-                                                QStringLiteral("whenAvailable"),
-                                            parent);
+        return new ScriptCourseBarComponent(config, ui_, parent);
     }
     }
     return nullptr;

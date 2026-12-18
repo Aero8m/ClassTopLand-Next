@@ -108,6 +108,10 @@ QWidget / QVBoxLayout
 - 窗口对象提供 show、hide、close、destroy、move、resize、set、get 和 on。桌面组件可组合 frameless、transparentBackground、alwaysOnBottom、clickThrough、acceptFocus、showInTaskbar 和 anchor。用 `ctx.ui.windowCatalog(callback)` 查看完整目录，`ctx.ui.getScreens(callback)` 获取屏幕。隐藏保留实例，关闭默认销毁，hideOnClose 可改为隐藏。独立窗口关闭走与页面相同的草稿处理流程。
 - 快捷面板按需使用 `contributions.quickPanelButtons`。声明 `{"id":"go","name":"工具","icon":"Toolbox","type":"window","target":"tool"}`，或用 type=page 打开已声明页面。type=callback 不填 target，在 activate 用 `ctx.quickPanel.registerButton("go", handler)` 绑定。动态按钮用 addButton、updateButton、removeButton、getButtons，回调按钮可调用 `ctx.quickPanel.addButton({id:"go",name:"工具",type:"callback"}, handler)`。无需给窗口额外创建插件页，若有页面则自行创建按钮调用 openWindow。
 
+### 课程条外观预设
+
+API v3 的 `contributions.courseBarPresets` 可声明最多 32 个 `{id,name,appearance}`，无需注册回调或权限。纯预设入口使用 `export function activate(ctx) {}`。示例 `{"id":"sky","name":"天蓝","appearance":{"background":{"mode":"solid","color":"#D8ECFF","opacity":95,"radius":15},"progress":{"color":"theme"}}}`。未填字段继承经典原版，文字颜色（`text.color`、`text.activeColor`、`notification.textColor`）只用 `#RRGGBB`，其他颜色可用 `#RRGGBB` 或 `theme`，不透明度 0～100。可配置 background、border、text、highlight、progress、handle、notification，详见[字段表](../../docs/plugins/README.md#课程条外观预设)。只接受声明式参数。启用后在「设置 → 课程条 → 自定义外观 → 插件」验证，应用后保存本地副本，更新插件后需重新选择才会使用新参数。
+
 ### 课程条组件
 
 在 `contributions.courseBarComponents` 添加 `{"id":"display","name":"状态","ui":"component.ui"}`。将 `component.ui` 写成根 `QWidget`、一个直接的 `QHBoxLayout` 和若干直接的 `CourseBarItem`。用下面这一项作为布局内的模板。
@@ -120,7 +124,7 @@ QWidget / QVBoxLayout
 </item>
 ```
 
-在 `activate` 中调用 `ctx.ui.registerComponent("display", { create: factory })`。工厂接收 `view` 并返回控制器，和页面相同。通过 `view.set("status", {text: "显示内容", active: true, progressValue: 5000})` 更新展示，文字为单行纯文本，进度为 0～10000 的整数。其它开放属性为 `toolTip`、`visible`、`leftMargin`、`rightMargin`。边距取 `-1`（宿主默认）或 0～100。字体、尺寸、间距和高亮由宿主管理，展示布局中省略嵌套布局、spacer、stretch 和 QSS。组件可在清单声明 `previewText` 和 `displayPolicy`（`expandedOnly` 或 `whenAvailable`），运行时用 `view.setAvailable(available, callback?)` 更新可用状态。需要组件设置时添加 `settingsUi` 和 `settingsLayoutPreset: "settings"`，并在注册对象中提供 `createSettings` 工厂。
+在 `activate` 中调用 `ctx.ui.registerComponent("display", { create: factory })`。工厂接收 `view` 并返回控制器，和页面相同。通过 `view.set("status", {text: "显示内容", active: true, progressValue: 5000})` 更新展示，文字为单行纯文本，进度为 0～10000 的整数。其它开放属性为 `toolTip`、`visible`、`leftMargin`、`rightMargin`。边距取 `-1`（宿主默认）或 0～100。字体、尺寸、间距和高亮由宿主管理，展示布局中省略嵌套布局、spacer、stretch 和 QSS。组件可在清单声明 `previewText`，运行时用 `view.setAvailable(available, callback?)` 更新可用状态；课程条收起后是否保留由用户在宿主中逐项设置，插件默认收起。`displayPolicy` 仅为兼容旧清单保留，不再影响显示。需要组件设置时添加 `settingsUi` 和 `settingsLayoutPreset: "settings"`，并在注册对象中提供 `createSettings` 工厂。
 
 ### 后台任务与动作
 

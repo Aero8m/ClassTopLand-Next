@@ -113,6 +113,10 @@ bool parseComponents(const QJsonArray& components, bool allowPlugins, QList<Cour
         component.typeId = typeText;
         component.instanceId = instanceId.toString();
         if (!readBool(item, QStringLiteral("enabled"), true, component.enabled, error, path)) return false;
+        if (!readBool(item, QStringLiteral("keepVisibleWhenCollapsed"),
+                      CourseBarComponentConfig::defaultKeepVisibleWhenCollapsed(type),
+                      component.keepVisibleWhenCollapsed, error, path))
+            return false;
         const QJsonValue settings = item.value(QStringLiteral("settings"));
         if (!settings.isUndefined()) {
             if (!settings.isObject()) return fail(error, path + QStringLiteral(".settings 必须为对象"));

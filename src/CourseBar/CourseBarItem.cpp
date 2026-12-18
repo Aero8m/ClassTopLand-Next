@@ -15,22 +15,15 @@ class CenteredProgressBar final : public QProgressBar
         setAttribute(Qt::WA_OpaquePaintEvent, false);
         setAutoFillBackground(false);
     }
-    void setThemeColor(const QColor &color) { color_ = color; update(); }
+    void setMetrics(const CourseBarMetrics& metrics) { metrics_ = metrics; update(); }
   protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        QColor track = color_;
-        track.setAlpha(115);
-        painter.fillRect(rect(), track);
-        if (maximum() <= minimum() || value() <= minimum()) return;
-        const double remaining = qBound(0.0, (double(value()) - minimum()) /
-                                                   (double(maximum()) - minimum()), 1.0);
-        const int span = qRound(width() * remaining);
-        painter.fillRect(QRect((width() - span) / 2, 0, span, height()), color_);
+        CourseBarStyle::progress(painter, rect(), metrics_, value() / 10000.);
     }
   private:
-    QColor color_;
+    CourseBarMetrics metrics_;
 };
 }
 
@@ -38,7 +31,6 @@ CourseBarItem::CourseBarItem(QWidget *parent) : QWidget(parent)
 {
     label_ = new CourseBarLabel(this);
     label_->setAlignment(Qt::AlignCenter);
-    label_->setStyleSheet(QStringLiteral("color: black; background: transparent;"));
     label_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     progress_ = new CenteredProgressBar(this);
     progress_->setRange(0, 10000);
@@ -46,7 +38,6 @@ CourseBarItem::CourseBarItem(QWidget *parent) : QWidget(parent)
     progress_->setTextVisible(false);
     progress_->hide();
     setMetrics(metrics_);
-    refreshThemeColor();
     connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged,
             this, &CourseBarItem::refreshThemeColor);
 }
@@ -63,7 +54,7 @@ void CourseBarItem::setActive(bool active)
 {
     if (active_ == active) return;
     active_ = active;
-    progress_->setVisible(active);
+    refreshThemeColor();
     update();
     updateGeometry();
     if (parentWidget() && parentWidget()->layout()) parentWidget()->layout()->invalidate();
@@ -94,15 +85,24 @@ void CourseBarItem::setPresentation(const QString &text, bool active)
 }
 void CourseBarItem::refreshThemeColor()
 {
-    static_cast<CenteredProgressBar *>(progress_)->setThemeColor(ThemeManager::instance().themeColor());
+    const auto& style = metrics_.appearance;
+    label_->setTextColor(active_ ? style.text.activeColor : style.text.color);
+    static_cast<CenteredProgressBar *>(progress_)->setMetrics(metrics_);
+    progress_->setVisible(active_ && style.progress.enabled);
     update();
 }
 void CourseBarItem::setMetrics(const CourseBarMetrics &metrics)
 {
+    const bool resized = !metrics_.sameLayout(metrics) || minimumHeight() != metrics.height;
     metrics_ = metrics;
+    progress_->setFixedHeight(metrics.progressHeight());
+    refreshThemeColor();
+    if (!resized) {
+        layoutText();
+        return;
+    }
     setFixedHeight(metrics.height);
     label_->setFont(metrics.font());
-    progress_->setFixedHeight(metrics.progressHeight());
     updateWidth();
 }
 int CourseBarItem::textWidth() const { return metrics_.textWidth(text(), label_->font()); }
@@ -132,7 +132,7 @@ void CourseBarItem::paintEvent(QPaintEvent *)
 {
     if (!active_) return;
     QPainter painter(this);
-    painter.fillRect(rect(), QColor(200, 200, 200, 77));
+    CourseBarStyle::highlight(painter, rect(), metrics_);
 }
 namespace
 {

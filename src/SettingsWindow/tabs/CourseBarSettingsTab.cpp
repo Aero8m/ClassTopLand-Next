@@ -1,4 +1,5 @@
 #include "CourseBarSettingsTab.h"
+#include "CourseBarAppearanceEditor.h"
 #include "../../CourseBar/CourseBarComponentRegistry.h"
 
 #include "../../Core/ConfigManager/ConfigManager.h"
@@ -236,6 +237,8 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     basics->addLayout(componentSpacingRow);
 
     const QString scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    CourseBarAppearanceEditor::addSection(layout, this, registry_);
+
     auto* previewBody = section(layout, tr("布局预览"));
     previewStatus_ = text({}, this, 12);
     previewStatus_->setObjectName(QStringLiteral("courseBarPreviewStatus"));
@@ -254,6 +257,32 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     preview_->setFixedHeight(92);
     previewRow->addWidget(preview_, 1);
     previewBody->addLayout(previewRow);
+
+    auto* retainedHeader = new QHBoxLayout;
+    retainedHeader->setSpacing(8);
+    retainedSummary_ = text({}, this, 12);
+    retainedSummary_->setObjectName(QStringLiteral("courseBarRetainedSummary"));
+    retainedHeader->addWidget(retainedSummary_, 1);
+    retainedToggle_ = smallButton(tr("管理 ▾"), tr("展开“收起后仍显示”组件清单"), this);
+    retainedToggle_->setObjectName(QStringLiteral("courseBarRetainedToggle"));
+    retainedHeader->addWidget(retainedToggle_);
+    previewBody->addLayout(retainedHeader);
+    retainedContent_ = new QWidget(this);
+    retainedContent_->setObjectName(QStringLiteral("courseBarRetainedContent"));
+    auto* retainedLayout = new QVBoxLayout(retainedContent_);
+    retainedLayout->setContentsMargins(0, 0, 0, 0);
+    retainedLayout->setSpacing(8);
+    retainedLayout->addWidget(text(tr("只影响点击左侧“收起”后的显示；关闭“启用课程条”仍会隐藏全部。"),
+                                   retainedContent_, 12));
+    retainedListLayout_ = new QVBoxLayout;
+    retainedListLayout_->setSpacing(6);
+    retainedLayout->addLayout(retainedListLayout_);
+    retainedContent_->hide();
+    previewBody->addWidget(retainedContent_);
+    connect(retainedToggle_, &ElaPushButton::clicked, this, [this] {
+        setRetainedExpanded(!retainedExpanded_);
+    });
+    setRetainedExpanded(false);
 
     auto* body = section(layout, tr("组件管理"));
     auto* addRow = new QHBoxLayout;
@@ -315,7 +344,11 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     });
     connect(add, &ElaPushButton::clicked, this, [this] {
         auto candidate = config_;
-        candidate.components.append(registry_ ? CourseBarComponentRegistry::configuration(typeCombo_->currentData().toString()) : CourseBarComponentConfig{static_cast<CourseBarComponentType>(typeCombo_->currentData().toInt()), true});
+        auto added = registry_ ? CourseBarComponentRegistry::configuration(typeCombo_->currentData().toString())
+                               : CourseBarComponentConfig{static_cast<CourseBarComponentType>(typeCombo_->currentData().toInt()), true};
+        added.keepVisibleWhenCollapsed =
+            CourseBarComponentConfig::defaultKeepVisibleWhenCollapsed(added.type);
+        candidate.components.append(added);
         save(candidate, candidate.components.size() - 1);
     });
     connect(reset, &ElaPushButton::clicked, this, [this] {
@@ -363,6 +396,65 @@ int CourseBarSettingsTab::componentIndex(const QString& id) const
     for (int i = 0; i < config_.components.size(); ++i)
         if (config_.components.at(i).instanceId == id) return i;
     return -1;
+}
+
+void CourseBarSettingsTab::setRetainedExpanded(bool expanded)
+{
+    retainedExpanded_ = expanded;
+    retainedContent_->setVisible(expanded);
+    retainedToggle_->setText(expanded ? tr("收起 ▴") : tr("管理 ▾"));
+    const QString accessible = expanded ? tr("收起“收起后仍显示”组件清单")
+                                        : tr("展开“收起后仍显示”组件清单");
+    retainedToggle_->setAccessibleName(accessible);
+    retainedToggle_->setToolTip(accessible);
+}
+
+void CourseBarSettingsTab::refreshRetained()
+{
+    using namespace AppUi;
+    while (auto* item = retainedListLayout_->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+
+    QStringList retained;
+    for (int i = 0; i < config_.components.size(); ++i) {
+        const auto& component = config_.components.at(i);
+        const QString name = registry_ ? registry_->name(component) : componentName(component.type);
+        if (component.enabled && component.keepVisibleWhenCollapsed) retained.append(name);
+
+        auto* row = new QWidget(retainedContent_);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(8);
+        auto* label = text(tr("%1. %2%3").arg(i + 1).arg(name, component.enabled ? QString() : tr("（已关闭）")), row);
+        rowLayout->addWidget(label, 1);
+        auto* toggle = new ElaToggleSwitch(row);
+        toggle->setObjectName(QStringLiteral("courseBarComponentKeepVisible_%1").arg(i));
+        toggle->setAccessibleName(tr("第 %1 个组件“%2”：收起后仍显示").arg(i + 1).arg(name));
+        toggle->setToolTip(tr("只影响点击“收起”后的显示；关闭“启用课程条”时仍会全部隐藏"));
+        toggle->setIsToggled(component.keepVisibleWhenCollapsed);
+        rowLayout->addWidget(toggle);
+        retainedListLayout_->addWidget(row);
+
+        const QString id = component.instanceId;
+        connect(toggle, &ElaToggleSwitch::toggled, this, [this, toggle, id](bool keepVisible) {
+            const int index = componentIndex(id);
+            if (index < 0) return;
+            auto candidate = config_;
+            candidate.components[index].keepVisibleWhenCollapsed = keepVisible;
+            if (!save(candidate, selected_)) {
+                const QSignalBlocker blocker(toggle);
+                toggle->setIsToggled(config_.components.at(index).keepVisibleWhenCollapsed);
+            }
+        });
+    }
+    if (config_.components.isEmpty())
+        retainedListLayout_->addWidget(text(tr("尚未添加组件"), retainedContent_, 12));
+    retainedSummary_->setText(retained.isEmpty()
+        ? tr("收起后仅保留收起按钮")
+        : tr("收起后仍显示：%1").arg(retained.join(tr("、"))));
+    setRetainedExpanded(retainedExpanded_);
 }
 
 void CourseBarSettingsTab::refresh()
@@ -497,6 +589,7 @@ void CourseBarSettingsTab::refresh()
     previewStatus_->setVisible(!previewStatus_->text().isEmpty());
     selected_ = config_.components.isEmpty() ? -1 : qBound(0, selected_, static_cast<int>(config_.components.size()) - 1);
     selectComponent(selected_);
+    refreshRetained();
     refreshTheme();
 }
 
@@ -638,6 +731,8 @@ bool CourseBarSettingsTab::save(const CourseBarConfig& candidate, int selection,
     }
     Config latest = ConfigManager::instance().config();
     auto merged = candidate;
+    if (resetAll) merged.customAppearancePresets = latest.courseBarConfig.customAppearancePresets;
+    else static_cast<CourseBarAppearanceSettings&>(merged) = latest.courseBarConfig;
     if (!resetAll) {
         if (candidate.enable == config_.enable) merged.enable = latest.courseBarConfig.enable;
         if (candidate.height == config_.height) merged.height = latest.courseBarConfig.height;
@@ -649,6 +744,8 @@ bool CourseBarSettingsTab::save(const CourseBarConfig& candidate, int selection,
                 for (const auto& base : config_.components) if (base.instanceId == item.instanceId) {
                     if (item.text == base.text) item.text = current.text;
                     if (item.courseSpacing == base.courseSpacing) item.courseSpacing = current.courseSpacing;
+                    if (item.keepVisibleWhenCollapsed == base.keepVisibleWhenCollapsed)
+                        item.keepVisibleWhenCollapsed = current.keepVisibleWhenCollapsed;
                     break;
                 }
             }

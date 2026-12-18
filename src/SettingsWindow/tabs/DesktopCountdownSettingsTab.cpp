@@ -67,7 +67,6 @@ DesktopCountdownSettingsTab::DesktopCountdownSettingsTab(QWidget* parent) : ElaS
     bottom_ = spin(tr("底部边距"), QStringLiteral("desktopCountdownBottomMargin"), 0,
                    DesktopCountdownConfig::MaximumMargin, QStringLiteral(" px"));
     scale_ = spin(tr("整体缩放"), QStringLiteral("desktopCountdownScale"), 50, 200, QStringLiteral("%"));
-    placement->addWidget(text(tr("默认沿用原版 ClassTopLand 的整体留白和右下角位置。选择自定义可见边距后，可按逻辑像素设置内容到屏幕可用区域的距离。屏幕断开时临时使用主屏。"), this, 12));
     layout->addStretch();
     refresh();
     connect(enable_, &ElaToggleSwitch::toggled, this, &DesktopCountdownSettingsTab::save);

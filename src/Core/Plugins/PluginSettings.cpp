@@ -24,6 +24,10 @@ QJsonObject ordinarySettings(const QJsonObject &data, const QString &plugin)
         result.insert(name, data.value(name));
     auto bar = result.value(courseBar).toObject();
     bar.remove(u"uiAccessEnabled"_s);
+    // Preset contributions do not grant access to the user's local copies.
+    bar.remove(u"appearance"_s);
+    bar.remove(u"appearanceSource"_s);
+    bar.remove(u"customAppearancePresets"_s);
     QJsonArray exposed;
     for (const auto &value : bar.value(components).toArray()) {
         const auto item = value.toObject();

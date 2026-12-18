@@ -266,6 +266,7 @@
           "type": "string"
         },
         "displayPolicy": {
+          "description": "已废弃：仅为兼容旧清单而接受，不再影响课程条收起后的显示；是否保留由用户在宿主设置中决定",
           "enum": [
             "expandedOnly",
             "whenAvailable"

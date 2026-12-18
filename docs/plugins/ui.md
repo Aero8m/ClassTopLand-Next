@@ -92,6 +92,8 @@ export function activate(ctx) {
 
 `courseBarComponents[].ui` 使用专用规则，`settingsUi` 继续使用普通页面规则；同一文件被不同用途引用时分别校验。课程条只允许根 QWidget、一个直接的 QHBoxLayout 和若干直接 CourseBarItem，不允许其他控件、嵌套布局、spacer、stretch、自定义 QSS 或布局／尺寸参数。
 
+课程条收起后是否保留某个组件由用户在宿主的「收起后仍显示」清单中逐项决定。插件默认随课程条收起；`displayPolicy` 仅为兼容旧清单而保留，不再影响显示。
+
 ```xml
 <ui version="4.0">
   <class>CourseStatus</class>

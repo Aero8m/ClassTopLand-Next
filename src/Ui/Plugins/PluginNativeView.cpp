@@ -430,6 +430,7 @@ QSize PluginNativeView::minimumSizeHint() const
 }
 void PluginNativeView::applyMetrics(const CourseBarMetrics &metrics)
 {
+    const bool layoutChanged = !metrics_.sameLayout(metrics);
     metrics_ = metrics;
     if (!component()) return;
     setFixedHeight(metrics.height);
@@ -438,7 +439,7 @@ void PluginNativeView::applyMetrics(const CourseBarMetrics &metrics)
         root_->setFixedHeight(metrics.height);
         if (auto *row = qobject_cast<CourseBarRowLayout *>(root_->layout())) row->setMetrics(metrics);
     }
-    refreshComponent();
+    if (layoutChanged) refreshComponent();
 }
 void PluginNativeView::refreshComponent()
 {

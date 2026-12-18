@@ -33,6 +33,7 @@ public:
 signals:
     void committed(quint64 revision);
     void courseBarChanged();
+    void courseBarAppearanceChanged();
 
 private:
     ConfigManager() = default;

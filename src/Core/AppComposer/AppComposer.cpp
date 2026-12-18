@@ -137,6 +137,7 @@ bool AppComposer::initInstances()
     connect(reminders_.get(), &ReminderService::notification, courseBar.get(), &CourseBar::showReminder);
     connect(reminders_.get(), &ReminderService::invalidated, courseBar.get(), &CourseBar::invalidateReminders);
     connect(componentRegistry_.get(), &CourseBarComponentRegistry::changed, courseBar.get(), &CourseBar::reloadConfig);
+    connect(&ConfigManager::instance(), &ConfigManager::courseBarAppearanceChanged, courseBar.get(), &CourseBar::reloadAppearance);
     connect(&ConfigManager::instance(), &ConfigManager::courseBarChanged, courseBar.get(), &CourseBar::reloadConfig);
     connect(plugins_.get(), &PluginManager::notification, this, [this](const QString& title, const QString& message) {
         if (courseBar) courseBar->showNotification(title + QStringLiteral(": ") + message);
@@ -884,7 +885,7 @@ bool AppComposer::prepareToExit(int exitCode)
     }
     if (pendingUiAccess_) {
         if (!silentManagedRestart_ && settingsWindow_ && settingsWindow_->courseBarDefaultsResetPending())
-            candidate.courseBarConfig = CourseBarConfig{};
+            candidate.courseBarConfig.resetPreservingPresets();
         candidate.courseBarConfig.uiAccessEnabled = *pendingUiAccess_;
     }
     if (pendingPluginRecovery_) candidate.pluginConfig.recoveryNextStart = true;

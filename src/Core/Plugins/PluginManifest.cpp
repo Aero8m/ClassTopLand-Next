@@ -1,4 +1,5 @@
 #include "PluginManifest.h"
+#include "../Model/CourseBarAppearanceConfig.h"
 #include "PluginQuickPanelRegistry.h"
 #include "PluginWindowProperties.h"
 #include "PluginContracts.h"
@@ -339,7 +340,7 @@ Manifest Manifest::read(const QString &directory)
             continue;
         QStringList kinds{QStringLiteral("pages"), QStringLiteral("courseBarComponents"), QStringLiteral("actions")};
         if (m.apiVersion == 3)
-            kinds << QStringLiteral("windows") << QStringLiteral("quickPanelButtons");
+            kinds << QStringLiteral("courseBarPresets") << QStringLiteral("windows") << QStringLiteral("quickPanelButtons");
         if (!kinds.contains(it.key()) ||
             !it.value().isArray() || it.value().toArray().size() > 32)
             return bad(QStringLiteral("无效的贡献列表"));
@@ -351,7 +352,17 @@ Manifest Manifest::read(const QString &directory)
             if (!item.isObject() || !localId.match(id).hasMatch() || ids.contains(id) ||
                 object.value(QStringLiteral("name")).toString().trimmed().isEmpty())
                 return bad(QStringLiteral("贡献 ID 或名称无效／重复"));
-            if (it.key() == QStringLiteral("quickPanelButtons"))
+            if (it.key() == QStringLiteral("courseBarPresets"))
+            {
+                for (const auto& key : object.keys())
+                    if (!QStringList{"id", "name", "appearance"}.contains(key))
+                        return bad(id + QStringLiteral(": 未知预设字段 ") + key);
+                CourseBarAppearanceConfig style;
+                QString reason;
+                if (!CourseBarAppearanceConfig::parse(object.value("appearance"), style, &reason))
+                    return bad(id + QStringLiteral(": ") + reason);
+            }
+            else if (it.key() == QStringLiteral("quickPanelButtons"))
             {
                 const auto failure = PluginQuickPanelRegistry::validate(m, object);
                 if (!failure.isEmpty()) return bad(id + QStringLiteral(": ") + failure);

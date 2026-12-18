@@ -11,11 +11,11 @@ ICourseBarComponent::ICourseBarComponent(QWidget* parent)
 
 void ICourseBarComponent::applyMetrics(const CourseBarMetrics& metrics)
 {
-    if (metrics_.height == metrics.height && metrics_.baseCourseSpacing == metrics.baseCourseSpacing &&
-        metrics_.baseComponentSpacing == metrics.baseComponentSpacing) return;
+    const bool resized = !metrics_.sameLayout(metrics);
+    if (!resized && metrics_.appearance.toJson() == metrics.appearance.toJson()) return;
     metrics_ = metrics;
     updateMetrics();
-    notifyPreferredSizeChanged();
+    if (resized) notifyPreferredSizeChanged();
 }
 
 void ICourseBarComponent::notifyPreferredSizeChanged()
@@ -27,6 +27,9 @@ void ICourseBarComponent::notifyPreferredSizeChanged()
 void ICourseBarComponent::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    if (height() > 0)
-        applyMetrics(CourseBarMetrics(height(), metrics_.baseCourseSpacing, metrics_.baseComponentSpacing));
+    if (height() > 0 && height() != metrics_.height) {
+        auto updated = metrics_;
+        updated.height = height();
+        applyMetrics(updated);
+    }
 }

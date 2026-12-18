@@ -10,9 +10,11 @@ class CourseBarComponentRegistry;
 class CourseBarComponentList;
 class ElaComboBox;
 class ElaDialog;
+class ElaPushButton;
 class ElaSpinBox;
 class ElaText;
 class ElaToggleSwitch;
+class QVBoxLayout;
 
 class CourseBarSettingsTab final : public ElaScrollPage
 {
@@ -34,6 +36,8 @@ private:
     void selectComponent(int index);
     void moveComponent(int from, int to);
     void showComponentSettings(int index);
+    void refreshRetained();
+    void setRetainedExpanded(bool expanded);
     bool save(const CourseBarConfig& candidate, int selection, bool resetAll = false, bool prepared = false);
     void scheduleRefresh();
     CourseBarComponentRegistry* registry_ = nullptr;
@@ -45,6 +49,7 @@ private:
     bool uiAccessSwitching_ = false;
     bool resetPending_ = false;
     bool preparingRemoval_ = false;
+    bool retainedExpanded_ = false;
     ElaToggleSwitch* enableSwitch_;
     ElaToggleSwitch* uiAccessSwitch_;
     ElaText* uiAccessStatus_;
@@ -52,6 +57,10 @@ private:
     ElaSpinBox* componentSpacingSpin_;
     ElaComboBox* typeCombo_;
     ElaText* previewStatus_;
+    ElaText* retainedSummary_;
+    ElaPushButton* retainedToggle_;
+    QWidget* retainedContent_;
+    QVBoxLayout* retainedListLayout_;
     ElaText* emptyLabel_;
     CourseBarComponentList* preview_;
     CourseBarComponentList* components_;

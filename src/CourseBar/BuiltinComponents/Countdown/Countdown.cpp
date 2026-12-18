@@ -20,7 +20,6 @@ Countdown::Countdown(CourseRefreshService::Clock clock, CourseRefreshService* se
     label_->setObjectName(QStringLiteral("remainingTime"));
     label_->setTextFormat(Qt::PlainText);
     label_->setAlignment(Qt::AlignCenter);
-    label_->setStyleSheet(QStringLiteral("color: black; background: transparent;"));
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -62,6 +61,7 @@ void Countdown::applyState(const CourseRefreshService::State& state)
 
 void Countdown::updateMetrics()
 {
+    static_cast<CourseBarLabel*>(label_)->setTextColor(metrics().appearance.text.color);
     label_->setFont(metrics().font());
     label_->setContentsMargins(metrics().textGuard(), 0, metrics().textGuard(), 0);
     // Reserve the widest visible numeric edges, without counting invisible

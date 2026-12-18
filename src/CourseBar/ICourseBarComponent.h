@@ -10,7 +10,8 @@ public:
     explicit ICourseBarComponent(QWidget* parent = nullptr);
     virtual QString getName() = 0;
     virtual bool isAvailable() const { return true; }
-    virtual bool visibleWhenCollapsed() const { return false; }
+    bool keepVisibleWhenCollapsed() const { return keepVisibleWhenCollapsed_; }
+    void setKeepVisibleWhenCollapsed(bool keepVisible) { keepVisibleWhenCollapsed_ = keepVisible; }
     const CourseBarMetrics& metrics() const { return metrics_; }
     void applyMetrics(const CourseBarMetrics& metrics);
 
@@ -25,5 +26,6 @@ protected:
 
 private:
     CourseBarMetrics metrics_;
+    bool keepVisibleWhenCollapsed_ = false;
 };
 #endif //CLASSTOPLAND_NEXT_ICOURSEBARCOMPONENT_H

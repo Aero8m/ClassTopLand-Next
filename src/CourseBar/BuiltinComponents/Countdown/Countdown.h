@@ -18,7 +18,6 @@ public:
     CourseRefreshService* refreshService() const noexcept { return service_; }
     bool hasCountdown() const noexcept { return hasCountdown_; }
     bool isAvailable() const override { return hasCountdown_; }
-    bool visibleWhenCollapsed() const override { return true; }
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 

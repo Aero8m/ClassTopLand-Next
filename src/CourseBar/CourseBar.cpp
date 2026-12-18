@@ -1,4 +1,5 @@
 #include "CourseBar.h"
+#include "CourseBarStylePainter.h"
 #include "CourseBarComponentRegistry.h"
 #include <QSet>
 
@@ -7,6 +8,7 @@
 #include "../Core/ThemeManager/ThemeManager.h"
 #include "../Core/Reminders/ReminderService.h"
 
+#include <ElaScrollPageArea.h>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QFontMetrics>
@@ -18,6 +20,61 @@
 #include <QScreen>
 #include <QTimer>
 #include <utility>
+
+// Paint last on the translucent backing store. A native window mask is
+// binary and would discard partially covered edge pixels at high DPI.
+class CourseBarCornerClip final : public ElaScrollPageArea
+{
+public:
+    explicit CourseBarCornerClip(QWidget* parent) : ElaScrollPageArea(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+        hide();
+    }
+
+    // The backing store rounds to whole device pixels at fractional scales.
+    // Keep straight edges on that same grid as the antialiased corner arcs.
+    static QRectF pixelBounds(QSize size, qreal scale)
+    {
+        return QRectF(0, 0, qRound(size.width() * scale) / scale, qRound(size.height() * scale) / scale);
+    }
+
+    void setCorners(const QRect& bounds, qreal radius, bool dockedRight)
+    {
+        if (radius <= 0 || bounds.isEmpty()) {
+            hide();
+            return;
+        }
+
+        setFixedSize(bounds.size());
+        const int extent = qCeil(radius) + 1;
+        QRegion edges(0, 0, extent, height());
+        if (!dockedRight) edges += QRect(width() - extent, 0, extent, height());
+        setMask(edges.intersected(rect()));
+
+        const auto aligned = pixelBounds(bounds.size(), devicePixelRatioF());
+        outside_ = QPainterPath();
+        outside_.addRect(aligned.adjusted(-1, -1, 1, 1));
+        outside_.addPath(CourseBarStyle::shape(aligned, radius, dockedRight));
+        outside_.setFillRule(Qt::OddEvenFill);
+        show();
+        raise();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+        p.fillPath(outside_, Qt::black);
+    }
+
+private:
+    QPainterPath outside_;
+};
 
 namespace {
 Q_LOGGING_CATEGORY(lcCourseBar, "ctx.coursebar")
@@ -31,7 +88,7 @@ CourseRefreshService* componentService(const ICourseBarComponent* component)
 
 bool componentVisible(const ICourseBarComponent* component, bool collapsed)
 {
-    return component->isAvailable() && (!collapsed || component->visibleWhenCollapsed());
+    return component->isAvailable() && (!collapsed || component->keepVisibleWhenCollapsed());
 }
 } // namespace
 
@@ -40,11 +97,14 @@ CourseBar::CourseBar(QWidget* parent, CourseBarComponentRegistry* registry, Cour
     qCInfo(lcCourseBar) << "Initializing the course bar";
     // set config variable and profile variable
     config = ConfigManager::instance().config().courseBarConfig;
+    if (registry_) config.appearance = registry_->displayAppearance(config.appearance);
     metrics_ = CourseBarMetrics(config);
     profile = ProfileManager::instance().profile();
 
     initUI();
     initNotifications();
+    if (registry_) connect(registry_, &CourseBarComponentRegistry::appearancePreviewChanged,
+                           this, &CourseBar::reloadAppearance);
     connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged,
             this, &CourseBar::refreshThemeColor);
     if (config.enable) initComponents();
@@ -76,7 +136,8 @@ void CourseBar::initUI()
     setAttribute(Qt::WidgetAttribute::WA_ShowWithoutActivating,true);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     setFixedHeight(metrics_.height);
-    GlassHelper::enableBlurBehind(this);
+
+    cornerClip_ = new CourseBarCornerClip(this);
 
     // init window layout
     mainLayout = new QHBoxLayout(this);
@@ -88,7 +149,6 @@ void CourseBar::initUI()
     // init hide button
     hideButton = new QPushButton(this);
     hideButton->setObjectName(QStringLiteral("hideButton"));
-    hideButton->setStyleSheet("background: rgba(200,200,200,0.5); border:none;");
     hideButton->setFixedSize(metrics_.handleWidth(), metrics_.height);
     mainLayout->addWidget(hideButton);
     // Account for the handle in the left inset, while retaining the normal
@@ -163,6 +223,7 @@ void CourseBar::initComponents()
         }
         if (addedComponent)
         {
+            components.last()->setKeepVisibleWhenCollapsed(component.keepVisibleWhenCollapsed);
             auto componentMetrics = metrics_;
             if (component.type == CourseBarComponentType::CourseView)
                 componentMetrics.baseCourseSpacing = component.courseSpacing;
@@ -195,6 +256,7 @@ void CourseBar::initComponents()
 void CourseBar::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+    updateShape();
     centerOnScreen();
     updateNotificationGeometry();
 }
@@ -228,6 +290,56 @@ QString CourseBar::scheduleStatus() const
     return tr("课程栏未启用");
 }
 
+void CourseBar::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    const auto bounds = CourseBarCornerClip::pixelBounds(size(), devicePixelRatioF());
+    CourseBarStyle::frame(painter, bounds, metrics_, acrylic_, dockedRight_);
+}
+
+void CourseBar::syncBackdrop()
+{
+    const auto& bg = metrics_.appearance.background;
+    backdrop_.sync(this, bg.mode == QStringLiteral("acrylic") && bg.opacity > 0
+        ? metrics_.radius(bg.radius) : 0, dockedRight_);
+}
+
+void CourseBar::updateShape()
+{
+    if (cornerClip_)
+        cornerClip_->setCorners(rect(), metrics_.radius(metrics_.appearance.background.radius), dockedRight_);
+}
+
+void CourseBar::reloadAppearance()
+{
+    const auto& saved = ConfigManager::instance().config().courseBarConfig.appearance;
+    const auto& appearance = registry_ ? registry_->displayAppearance(saved) : saved;
+    if (config.appearance.toJson() == appearance.toJson()) return;
+    const auto& previous = config.appearance.notification;
+    const auto& next = appearance.notification;
+    const bool notificationResized = previous.showIcon != next.showIcon ||
+        previous.iconSize != next.iconSize || previous.fontSize != next.fontSize;
+    config.appearance = appearance;
+    if (metrics_.sameLayout(CourseBarMetrics(config))) {
+        metrics_.appearance = config.appearance;
+        if (notificationResized) {
+            updateNotificationMetrics();
+            updateNotificationGeometry();
+            if (currentNotification_) scheduleGeometryUpdate();
+        }
+        for (auto* component : std::as_const(components)) {
+            auto updated = component->metrics();
+            updated.appearance = config.appearance;
+            component->applyMetrics(updated);
+        }
+    } else {
+        updateMetrics();
+        updateNotificationGeometry();
+        scheduleGeometryUpdate();
+    }
+    refreshThemeColor();
+}
+
 void CourseBar::reloadConfig()
 {
     hideAnimation_->stop();
@@ -248,7 +360,9 @@ void CourseBar::reloadConfig()
     }
     components.clear();
     config = ConfigManager::instance().config().courseBarConfig;
+    if (registry_) config.appearance = registry_->displayAppearance(config.appearance);
     updateMetrics();
+    refreshThemeColor();
     // A disabled bar has no running component services or queued notifications.
     if (config.enable) initComponents();
     updateBarGeometry();
@@ -270,6 +384,23 @@ bool CourseBar::event(QEvent* event)
 {
     const bool result = QWidget::event(event);
     if (event->type() == QEvent::LayoutRequest) scheduleGeometryUpdate();
+    switch (event->type()) {
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::Show:
+    case QEvent::Hide:
+    case QEvent::WindowStateChange:
+    case QEvent::ZOrderChange:
+        syncBackdrop();
+        break;
+    case QEvent::DevicePixelRatioChange:
+        if (notificationIcon_) notificationIcon_->setPixmap(CourseBarStyle::notificationBell(metrics_, devicePixelRatioF()));
+        updateShape();
+        syncBackdrop();
+        break;
+    default:
+        break;
+    }
     return result;
 }
 
@@ -333,6 +464,13 @@ int CourseBar::barWidth(bool collapsed) const
 
 void CourseBar::applyPresentation()
 {
+    // Switch corners with the displayed content, even when both widths match.
+    if (dockedRight_ != collapsed_) {
+        dockedRight_ = collapsed_;
+        updateShape();
+        syncBackdrop();
+        update();
+    }
     bool hasContent = false;
     for (ICourseBarComponent* component : components) {
         const bool visible = componentVisible(component, collapsed_);
@@ -343,6 +481,7 @@ void CourseBar::applyPresentation()
     hideButton->raise();
     if (notificationLayer_ && notificationPhase_ != NotificationPhase::Hidden)
         notificationLayer_->raise();
+    cornerClip_->raise();
 }
 
 void CourseBar::toggleCollapsed()
@@ -360,8 +499,24 @@ void CourseBar::toggleCollapsed()
 
 void CourseBar::refreshThemeColor()
 {
+    const auto& style = metrics_.appearance;
+    const QColor tint = CourseBarStyle::background(metrics_);
+    const bool blur = style.background.mode == QStringLiteral("acrylic") && tint.alpha() > 0 && style.background.radius == 0;
+    if (blur || acrylic_) {
+        const bool applied = GlassHelper::setAcrylic(this, blur, tint);
+        if (!applied && acrylic_) GlassHelper::setAcrylic(this, false, {});
+        acrylic_ = blur && applied;
+    }
+    updateShape();
+    syncBackdrop();
+    const auto handle = CourseBarStyle::color(style.handle.color, style.handle.opacity);
+    hideButton->setStyleSheet(QStringLiteral("background: %1; border:none;").arg(handle.name(QColor::HexArgb)));
+    notificationIcon_->setPixmap(CourseBarStyle::notificationBell(metrics_, devicePixelRatioF()));
     notificationLayer_->setStyleSheet(QStringLiteral("QWidget#notificationLayer { background: %1; }")
-        .arg(ThemeManager::instance().themeColor().name(QColor::HexRgb)));
+        .arg(CourseBarStyle::color(style.notification.color).name()));
+    notificationText_->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+        .arg(CourseBarStyle::color(style.notification.textColor).name()));
+    update();
 }
 
 void CourseBar::initNotifications()
@@ -369,7 +524,6 @@ void CourseBar::initNotifications()
     // This is a sibling of all components, deliberately outside mainLayout.
     notificationLayer_ = new QWidget(this);
     notificationLayer_->setObjectName(QStringLiteral("notificationLayer"));
-    refreshThemeColor();
     notificationLayer_->setFocusPolicy(Qt::NoFocus);
     notificationLayout_ = new QHBoxLayout(notificationLayer_);
     notificationLayout_->setSizeConstraint(QLayout::SetNoConstraint);
@@ -385,7 +539,7 @@ void CourseBar::initNotifications()
     notificationText_->setAlignment(Qt::AlignCenter);
     notificationText_->setTextFormat(Qt::PlainText);
     notificationText_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    notificationText_->setStyleSheet(QStringLiteral("color: white; background: transparent;"));
+    refreshThemeColor();
     notificationLayout_->addWidget(notificationIcon_);
     notificationLayout_->addWidget(notificationText_, 1);
     notificationLayer_->hide();
@@ -478,6 +632,7 @@ void CourseBar::showNextNotification()
         notificationLayer_->setGeometry(notificationHiddenRect());
         notificationLayer_->show();
         notificationLayer_->raise();
+        cornerClip_->raise();
         notificationAnimation_->start();
         return;
     }
@@ -511,15 +666,7 @@ void CourseBar::updateMetrics()
     hideButton->setFixedSize(metrics_.handleWidth(), metrics_.height);
     mainLayout->setSpacing(metrics_.leadingSpacing());
     componentLayout_->setSpacing(metrics_.componentSpacing());
-    const int inset = metrics_.notificationInset();
-    notificationLayout_->setContentsMargins(inset, 0, inset, 0);
-    notificationLayout_->setSpacing(inset);
-    const int iconSize = metrics_.notificationIconSize();
-    notificationIcon_->setFixedSize(iconSize, iconSize);
-    const QPixmap bell(QStringLiteral(":/res/images/ring.png"));
-    notificationIcon_->setPixmap(bell.scaled(iconSize, iconSize, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-    notificationText_->setFont(metrics_.font(true));
-    notificationText_->setContentsMargins(metrics_.textGuard(), 0, metrics_.textGuard(), 0);
+    updateNotificationMetrics();
     for (auto* component : std::as_const(components)) {
         auto componentMetrics = metrics_;
         componentMetrics.baseCourseSpacing = component->metrics().baseCourseSpacing;
@@ -527,16 +674,26 @@ void CourseBar::updateMetrics()
     }
 }
 
+void CourseBar::updateNotificationMetrics()
+{
+    const int inset = metrics_.notificationInset();
+    notificationLayout_->setContentsMargins(inset, 0, inset, 0);
+    notificationLayout_->setSpacing(inset);
+    const int iconSize = metrics_.notificationIconSize();
+    notificationIcon_->setVisible(iconSize > 0);
+    notificationIcon_->setFixedSize(iconSize, iconSize);
+    notificationText_->setFont(metrics_.font(true));
+    notificationText_->setContentsMargins(metrics_.textGuard(), 0, metrics_.textGuard(), 0);
+}
+
 int CourseBar::notificationMinimumWidth() const
 {
     if (!currentNotification_) return 0;
-    const QMargins margins = notificationLayout_->contentsMargins();
     const QFontMetrics metrics(notificationText_->font());
     int textWidth = metrics.horizontalAdvance(currentNotification_->messages.first());
     for (const QString& message : currentNotification_->messages)
         textWidth = qMin(textWidth, metrics.horizontalAdvance(message));
-    const int desired = margins.left() + margins.right() + notificationIcon_->width() +
-        notificationLayout_->spacing() + textWidth + 2 * metrics_.textGuard();
+    const int desired = metrics_.notificationPadding() + textWidth;
     const auto* targetScreen = QGuiApplication::primaryScreen();
     return targetScreen ? qMin(desired, targetScreen->availableGeometry().width()) : desired;
 }
@@ -544,9 +701,7 @@ int CourseBar::notificationMinimumWidth() const
 void CourseBar::selectNotificationText()
 {
     if (!currentNotification_) return;
-    const QMargins margins = notificationLayout_->contentsMargins();
-    const int available = width() - margins.left() - margins.right() -
-                          notificationIcon_->width() - notificationLayout_->spacing() - 2 * metrics_.textGuard();
+    const int available = width() - metrics_.notificationPadding();
     const QFontMetrics metrics(notificationText_->font());
     QString text = currentNotification_->messages.last();
     for (const QString& message : currentNotification_->messages) {
@@ -577,4 +732,5 @@ void CourseBar::updateNotificationGeometry()
         notificationAnimation_->setCurrentTime(time);
     }
     notificationLayer_->raise();
+    cornerClip_->raise();
 }
