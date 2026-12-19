@@ -25,6 +25,7 @@ class WindowInterceptionService;
 class DesktopCountdown;
 class ReminderService;
 class AutomationService;
+class AudioService;
 class PluginManager;
 class PluginUiHost;
 class CourseBarComponentRegistry;
@@ -120,6 +121,7 @@ private:
     bool checkingExit_ = false;
     bool pluginExitGuardReady_ = false;
     bool pluginExitGuardPending_ = false;
+    std::unique_ptr<AudioService> audio_;
     std::unique_ptr<PluginManager> plugins_;
     std::unique_ptr<PluginUiHost> pluginUi_;
     std::unique_ptr<CourseBarComponentRegistry> componentRegistry_;

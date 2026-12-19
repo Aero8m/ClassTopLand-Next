@@ -1,5 +1,6 @@
 #include "AppComposer.h"
 #include "../Plugins/PluginManager.h"
+#include "../Audio/AudioService.h"
 #include "../../Ui/Plugins/PluginUiHost.h"
 #include "../../PluginCenterWindow/PluginCenterWindow.h"
 #include "../../CourseBar/CourseBarComponentRegistry.h"
@@ -117,7 +118,10 @@ bool AppComposer::initInstances()
     });
     if (windowInterception_->supported()) windowInterception_->start();
     // init course bar
+    audio_ = std::make_unique<AudioService>();
     plugins_ = std::make_unique<PluginManager>(dataDirectory_, pluginsDisabled_);
+    plugins_->setAudioService(audio_.get());
+    audio_->initializeCache(dataDirectory_, plugins_->courses());
     pluginUi_ = std::make_unique<PluginUiHost>(plugins_.get());
     connect(plugins_.get(), &PluginManager::panelVisibilityRequested, this, [this](bool visible) {
         if (visible) showTrayMenu();
@@ -136,6 +140,12 @@ bool AppComposer::initInstances()
     courseBar = std::make_unique<CourseBar>(nullptr, componentRegistry_.get(), plugins_->courses());
     reminders_ = std::make_unique<ReminderService>(plugins_->courses());
     connect(reminders_.get(), &ReminderService::notification, courseBar.get(), &CourseBar::showReminder);
+    connect(reminders_.get(), &ReminderService::notification, audio_.get(), [this](const ReminderNotification& item) {
+        if (item.soundIndex >= 0)
+            audio_->reminder(item.key, ConfigManager::instance().config().reminderConfig.audio,
+                             item.soundIndex, item.speechText);
+    });
+    connect(reminders_.get(), &ReminderService::invalidated, audio_.get(), &AudioService::invalidate);
     connect(reminders_.get(), &ReminderService::invalidated, courseBar.get(), &CourseBar::invalidateReminders);
     connect(componentRegistry_.get(), &CourseBarComponentRegistry::changed, courseBar.get(), &CourseBar::reloadConfig);
     connect(&ConfigManager::instance(), &ConfigManager::courseBarAppearanceChanged, courseBar.get(), &CourseBar::reloadAppearance);
@@ -358,6 +368,7 @@ void AppComposer::dropInstances()
     componentRegistry_.reset();
     pluginUi_.reset();
     plugins_.reset();
+    audio_.reset();
     desktopCountdown_.reset();
     ConfigManager::instance().save();
     ProfileManager::instance().save();
@@ -585,7 +596,7 @@ void AppComposer::createSettingsWindow()
 {
     settingsWindow_ = std::make_unique<SettingsWindow>(
         windowInterception_.get(), componentRegistry_.get(), cloud_.get(),
-        [this] { return agentService(); }, update_.get(), automation_.get());
+        [this] { return agentService(); }, update_.get(), automation_.get(), audio_.get());
     connect(settingsWindow_.get(), &SettingsWindow::profileEditorRequested, this, &AppComposer::showProfileEditorWindow);
     connect(settingsWindow_.get(), &SettingsWindow::onboardingRequested, this, &AppComposer::showOnboarding);
     connect(settingsWindow_.get(), &SettingsWindow::profileSwitchRequested, this, &AppComposer::switchProfile);
@@ -598,6 +609,7 @@ void AppComposer::createSettingsWindow()
     connect(settingsWindow_.get(), &SettingsWindow::reminderPreviewRequested,
             courseBar.get(), qOverload<const QString&>(&CourseBar::showNotification));
     connect(settingsWindow_.get(), &SettingsWindow::uiAccessChangeRequested, this, &AppComposer::changeUiAccess);
+    connect(settingsWindow_.get(), &SettingsWindow::closed, audio_.get(), &AudioService::stopPreview);
     connect(settingsWindow_.get(), &SettingsWindow::closed, this, [this] {
         settingsReclaimWaiting_ = settingsWindow_->hasPendingOperations() || pluginExitGuardPending_ ||
                                   (pluginUi_ && pluginUi_->guarding());

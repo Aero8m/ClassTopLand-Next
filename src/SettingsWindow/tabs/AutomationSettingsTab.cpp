@@ -396,9 +396,9 @@ void AutomationSettingsTab::ensureEditor()
     editor_ = new AutomationEditor::RuleEditor(plugins_, editorHost_);
     editor_->setMaximumWidth(840);
     editor_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    hostLayout->addStretch(1);
+    hostLayout->addStretch();
     hostLayout->addWidget(editor_, 1);
-    hostLayout->addStretch(1);
+    hostLayout->addStretch();
     detailLayout_->addWidget(editorHost_, 1);
     editor_->onSave = [this](const ReminderRule& value) { return saveCurrent(value); };
     editor_->onDiscard = [this] { discardCurrent(); };

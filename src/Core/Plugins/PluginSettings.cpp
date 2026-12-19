@@ -22,6 +22,9 @@ QJsonObject ordinarySettings(const QJsonObject &data, const QString &plugin)
     QJsonObject result;
     for (const auto &name : sectionNames)
         result.insert(name, data.value(name));
+    auto reminder = result.value(u"reminderConfig"_s).toObject();
+    reminder.remove(u"audio"_s);
+    result.insert(u"reminderConfig"_s, reminder);
     auto bar = result.value(courseBar).toObject();
     bar.remove(u"uiAccessEnabled"_s);
     // Preset contributions do not grant access to the user's local copies.

@@ -21,6 +21,9 @@ endif ()
 
 find_package(Qt6 COMPONENTS
         Concurrent
+        Multimedia
+        WebSockets
+        TextToSpeech
         Core
         Gui
         Widgets
@@ -129,6 +132,15 @@ add_executable(ClassTopLand-Next
         src/SettingsWindow/tabs/AutomationSettingsTab.cpp
         src/SettingsWindow/tabs/ReminderSettingsTab.cpp
         src/SettingsWindow/tabs/ReminderSettingsTab.h
+        src/Core/Audio/EdgeSpeech.cpp
+        src/Core/Audio/EdgeSpeech.h
+        src/Core/Audio/EdgeSpeechAuth.cpp
+        src/Core/Audio/EdgeSpeechAuth.h
+        src/Core/Audio/SpeechCache.cpp
+        src/Core/Audio/SpeechCache.h
+        src/Core/Audio/AudioService.cpp
+        src/Core/Audio/AudioService.h
+        src/Core/Plugins/PluginAudio.cpp
         src/Core/Plugins/PluginIo.cpp
         src/Core/Plugins/PluginIo.h
         src/Core/Plugins/PluginManager.cpp
@@ -389,6 +401,9 @@ target_include_directories(ClassTopLand-Next PRIVATE "${CMAKE_CURRENT_BINARY_DIR
 target_compile_definitions(ClassTopLand-Next PRIVATE CTX_BUILD_TYPE="$<CONFIG>")
 target_link_libraries(ClassTopLand-Next
         Qt6::Concurrent
+        Qt6::Multimedia
+        Qt6::WebSockets
+        Qt6::TextToSpeech
         $<$<PLATFORM_ID:Windows>:bcrypt>
         classtopland_core
         classtopland_windows

@@ -16,6 +16,8 @@ struct ReminderNotification
     quint64 revision = 0;
     int classIndex = -1;
     int durationMs = 5000;
+    int soundIndex = -1;
+    QString speechText;
 };
 Q_DECLARE_METATYPE(ReminderNotification)
 

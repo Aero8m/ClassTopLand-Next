@@ -58,6 +58,8 @@
     },
     "permissions": {
       "type": "object",
+      "if": { "required": ["onlineTts"], "properties": { "onlineTts": { "const": true } } },
+      "then": { "required": ["audio"], "properties": { "audio": { "const": true } } },
       "additionalProperties": false,
       "properties": {
         "courses": {
@@ -82,6 +84,12 @@
             "read",
             "write"
           ]
+        },
+        "onlineTts": {
+          "type": "boolean"
+        },
+        "audio": {
+          "type": "boolean"
         },
         "notifications": {
           "type": "boolean"

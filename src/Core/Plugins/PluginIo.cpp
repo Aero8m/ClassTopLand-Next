@@ -47,16 +47,33 @@ void PluginIo::cancel(const QString &id, quint64 generation, const QString &requ
         transfer->reply->abort();
         transfer->reply->deleteLater();
     }
+    // Audio cancellation is acknowledged by the host, even if download just completed.
+    if (transfer->audio) {
+        transfer->body.clear();
+        return;
+    }
     emit completed(id, generation, requestId,
                    Plugins::error(QStringLiteral("CANCELED"), QStringLiteral("请求已取消")), {});
 }
 void PluginIo::request(const QString &id, quint64 generation, const QString &requestId, const QString &method,
-                       const QJsonObject &args)
+                       const QJsonObject &args, bool audio)
 {
     if (!sessions_.contains(id) || sessions_[id].generation != generation)
         return;
     auto finish = [&](const QJsonObject &error, const QJsonValue &value = QJsonValue())
     { emit completed(id, generation, requestId, error, value); };
+    if (audio && method == QStringLiteral("audio.file"))
+    {
+        QFile file(args.value(QStringLiteral("file")).toString());
+        constexpr int limit = 16 * 1024 * 1024;
+        if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > limit)
+            return finish(Plugins::error(QStringLiteral("AUDIO_ERROR"), QStringLiteral("无法读取包内音频")));
+        const auto bytes = file.read(limit + 1);
+        if (bytes.size() != file.size() || bytes.size() > limit)
+            return finish(Plugins::error(QStringLiteral("AUDIO_ERROR"), QStringLiteral("音频文件读取失败")));
+        emit audioReady(id, generation, requestId, bytes);
+        return;
+    }
     if (method == QStringLiteral("http.request"))
     {
         const auto timeoutValue = args.value(QStringLiteral("timeoutMs"));
@@ -85,11 +102,14 @@ void PluginIo::request(const QString &id, quint64 generation, const QString &req
         transfer->generation = generation;
         transfer->requestId = requestId;
         transfer->options = args;
+        transfer->audio = audio;
         transfers_.insert(key(id, generation, requestId), transfer);
         const int timeout = qBound(100, args.value(QStringLiteral("timeoutMs")).toInt(10000), 60000);
         QTimer::singleShot(timeout, this,
-                           [this, transfer]
+                           [this, weak = std::weak_ptr<Transfer>(transfer)]
                            {
+                               const auto transfer = weak.lock();
+                               if (!transfer) return;
                                const auto k = key(transfer->id, transfer->generation, transfer->requestId);
                                if (!transfers_.contains(k))
                                    return;
@@ -223,7 +243,11 @@ void PluginIo::http(const std::shared_ptr<Transfer> &transfer)
             transfer->reply->abort();
             transfer->reply->deleteLater();
         }
-        emit completed(transfer->id, transfer->generation, transfer->requestId, error, result);
+        if (transfer->audio && error.isEmpty())
+            emit audioReady(transfer->id, transfer->generation, transfer->requestId, transfer->body);
+        else
+            emit completed(transfer->id, transfer->generation, transfer->requestId, error, result);
+        transfer->body.clear();
     };
     const auto &session = sessions_[transfer->id];
     const QUrl url(transfer->options.value(QStringLiteral("url")).toString());
@@ -280,25 +304,26 @@ void PluginIo::http(const std::shared_ptr<Transfer> &transfer)
     auto *reply = session.network->sendCustomRequest(request, verb, body);
     transfer->reply = reply;
     transfer->body.clear();
-    reply->setReadBufferSize(Plugins::MaxMessageBytes + 1);
+    const int limit = transfer->audio ? 16 * 1024 * 1024 : Plugins::MaxMessageBytes;
+    reply->setReadBufferSize(limit + 1);
     connect(reply, &QNetworkReply::readyRead, this,
-            [transfer, reply, finish]
+            [transfer, reply, finish, limit]
             {
                 transfer->body += reply->readAll();
-                if (transfer->body.size() > Plugins::MaxMessageBytes)
+                if (transfer->body.size() > limit)
                     finish(
-                        Plugins::error(QStringLiteral("RATE_LIMITED"), QStringLiteral("响应超过 256 KiB")));
+                        Plugins::error(QStringLiteral("RATE_LIMITED"), QStringLiteral("响应超过 %1 KiB").arg(limit / 1024)));
             });
     connect(reply, &QNetworkReply::finished, this,
-            [this, transfer, reply, finish, k, url, verb]
+            [this, transfer, reply, finish, k, url, verb, limit]
             {
                 if (!transfers_.contains(k))
                     return;
                 transfer->body += reply->readAll();
-                if (transfer->body.size() > Plugins::MaxMessageBytes)
+                if (transfer->body.size() > limit)
                 {
                     finish(
-                        Plugins::error(QStringLiteral("RATE_LIMITED"), QStringLiteral("响应超过 256 KiB")));
+                        Plugins::error(QStringLiteral("RATE_LIMITED"), QStringLiteral("响应超过 %1 KiB").arg(limit / 1024)));
                     return;
                 }
                 const auto redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
@@ -337,6 +362,14 @@ void PluginIo::http(const std::shared_ptr<Transfer> &transfer)
                 if (reply->error() != QNetworkReply::NoError && !status)
                 {
                     finish(Plugins::error(QStringLiteral("NETWORK_ERROR"), reply->errorString()));
+                    return;
+                }
+                if (transfer->audio)
+                {
+                    if (reply->error() != QNetworkReply::NoError || status < 200 || status >= 300)
+                        finish(Plugins::error(QStringLiteral("NETWORK_ERROR"), QStringLiteral("音频下载失败")));
+                    else
+                        finish({});
                     return;
                 }
                 QJsonObject headers;

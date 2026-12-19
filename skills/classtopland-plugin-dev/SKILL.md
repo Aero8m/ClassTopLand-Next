@@ -147,6 +147,7 @@ API v3 的 `contributions.courseBarPresets` 可声明最多 32 个 `{id,name,app
 | HTTP | `"network":{"origins":["https://example.com"]}`，origin 只含协议、主机和必要的端口。调用 `ctx.http.request({url, method, headers, body, timeoutMs}, callback)`，结果含 `status`、`headers`、`body`。自行检查 HTTP 状态码，需要时调用返回句柄的 `cancel()`。 |
 | 档案 | `"profiles":"read-current"` 或 `"profiles":"write-current"`。读取用 `ctx.profiles.getCurrent(callback)`。写入用 `ctx.profiles.applyChanges({session, expectedRevision, operations}, callback)`，会话和版本取自读取结果，实体更新用该快照提供的 `ref`。例如更新档案名称的操作是 `{op:"profile.updateInfo", value:{name:"新名称"}}`。 |
 | 宿主设置 | `"settings":"read-config"` 或 `"settings":"write-config"`。用 `ctx.settings.getConfig("ordinary", callback)` 读取，用 `ctx.settings.updateConfig({expectedRevision, changes}, callback)` 提交。插件管理等受限设置使用独立的 `restrictedSettings` 权限与 `getConfig("restricted", callback)` / `manage` 接口。 |
+| 声音与朗读 | `"audio":true`。在事件或定时回调中调用 `ctx.audio.play({builtin:"bell"}, callback?)`，也可传 `{file:"assets/bell.wav"}` 或 `{url:"https://example.com/bell.mp3"}`，网络来源还需 `network.origins` 授权。用 `ctx.audio.speak({text:"准备上课",volume:80}, callback?)` 进行离线朗读。可选 `strategy` 为 `offline`（默认）、`preferOnline`（最多等 3 秒，失败回退）或 `cacheOnly`（缺失返回 CACHE_MISS）。使用在线语音及缓存需额外申请 `"onlineTts":true` 并由用户在宿主中开启 Edge TTS。两次请求至少间隔 500 ms。可调用 getSounds、getVoices、getState、stop。隔离预览仅模拟播放。详见[声音接口](../../docs/plugins/services.md#声音与语音朗读)。 |
 | 系统通知 | `"notifications":true`。调用 `ctx.notifications.show({title, message}, callback?)`，两次之间至少间隔 3 秒。 |
 | 诊断 | `ctx.log.debug/info/warn/error(message)`。记录错误上下文和代码，避免写入凭据、完整档案或认证头。 |
 

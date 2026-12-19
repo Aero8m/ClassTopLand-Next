@@ -1,5 +1,8 @@
 <RCC>
     <qresource prefix="/">
+        <file>res/audio/bell.wav</file>
+        <file>res/audio/soft.wav</file>
+        <file>res/audio/double.wav</file>
         <file>res/images/icon.png</file>
         <file>res/images/ring.png</file>
         <file>res/logo.txt</file>

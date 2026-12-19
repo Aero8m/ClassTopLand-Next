@@ -39,6 +39,7 @@ PluginManager::PluginManager(const QString &directory, bool recovery, QObject *p
     io_->moveToThread(&ioThread_);
     connect(&ioThread_, &QThread::finished, io_, &QObject::deleteLater);
     ioThread_.start();
+    connect(io_, &PluginIo::audioReady, this, &PluginManager::downloaded);
     connect(io_, &PluginIo::completed, this,
             [this](const QString &plugin, quint64 generation, const QString &id, const QJsonObject &error,
                    const QJsonValue &result)
@@ -46,6 +47,14 @@ PluginManager::PluginManager(const QString &directory, bool recovery, QObject *p
                 auto record = records_.value(plugin);
                 if (!record || record->generation != generation)
                     return;
+                if (id.startsWith(QStringLiteral("audio/"))) {
+                    const auto requestId = id.mid(6);
+                    if (!record->downloading || record->audioRequest != requestId) return;
+                    record->audioRequest.clear();
+                    record->downloading = false;
+                    if (record->runtime) record->runtime->deliver(requestId, error, result);
+                    return;
+                }
                 const auto token = plugin + QLatin1Char('/') + id;
                 if (internal_.contains(token))
                 {
@@ -310,6 +319,7 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record, bool auto
     }
     record->panel.reset(record->manifest);
     record->generation = ++generation_;
+    record->lastAudio.invalidate();
     record->state = QStringLiteral("启动中");
     record->failure.clear();
     const auto id = record->manifest.id;
@@ -329,6 +339,9 @@ void PluginManager::startRecord(const std::shared_ptr<Record> &record, bool auto
     connect(record->runtime.get(), &PluginRuntime::cancelRequest, this,
             [this, id, generation](const QString &requestId)
             {
+                auto current = records_.value(id);
+                if (current && current->generation == generation && current->audioRequest == requestId)
+                    return stopAudio(current);
                 QMetaObject::invokeMethod(
                     io_, [=] { io_->cancel(id, generation, requestId); }, Qt::QueuedConnection);
                 actions_->cancel(actionRequests_.take(id + QLatin1Char('/') + requestId));
@@ -407,6 +420,7 @@ void PluginManager::stopRecord(const std::shared_ptr<Record> &record, bool fault
         record->automaticReload = Record::AutomaticReload::Available;
     if (record->state == QStringLiteral("停止中"))
         return;
+    stopAudio(record);
     actions_->cancelPlugin(record->manifest.id);
     record->stopFault = fault;
     record->state = QStringLiteral("停止中");
@@ -700,6 +714,16 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
     }
     if(previewMode_ && (method==QStringLiteral("http.request") || method==QStringLiteral("notifications.show"))) {
         reply(Plugins::error(QStringLiteral("PERMISSION_DENIED"),QStringLiteral("隔离预览禁止外部网络和系统通知")));return;
+    }
+    if (method.startsWith(QStringLiteral("audio."))) {
+        if (!permissions.value(QStringLiteral("audio")).toBool() ||
+            !record->manifest.permissions.value(QStringLiteral("audio")).toBool()) return denied();
+        if ((starting || writesBlocked_ || quiescing_) &&
+            (method == QStringLiteral("audio.play") || method == QStringLiteral("audio.speak"))) {
+            reply(Plugins::error(QStringLiteral("CANCELED"), QStringLiteral("当前不可播放声音")));
+            return;
+        }
+        return requestAudio(record, id, method, args, permissions, reply);
     }
     if (contributionRequest(record,id,method,args)) return;
     if (method == QStringLiteral("log"))

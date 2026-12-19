@@ -15,9 +15,10 @@ class PluginIo final : public QObject
     void attach(const QString &id, quint64 generation, const QJsonObject &permissions);
     void detach(const QString &id, quint64 generation);
     void request(const QString &id, quint64 generation, const QString &requestId, const QString &method,
-                 const QJsonObject &args);
+                 const QJsonObject &args, bool audio = false);
     void cancel(const QString &id, quint64 generation, const QString &requestId);
   signals:
+    void audioReady(const QString &id, quint64 generation, const QString &requestId, const QByteArray &data);
     void completed(const QString &id, quint64 generation, const QString &requestId, const QJsonObject &error,
                    const QJsonValue &result);
 
@@ -33,6 +34,7 @@ class PluginIo final : public QObject
         QString id, requestId;
         quint64 generation;
         QJsonObject options;
+        bool audio = false;
         int redirects = 0;
         QByteArray body;
         QPointer<QNetworkReply> reply;

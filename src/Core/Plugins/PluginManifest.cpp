@@ -59,6 +59,12 @@ QList<PermissionEntry> permissionEntries(const QJsonObject &permissions)
     else if (!restricted.isEmpty())
         entries.append({QStringLiteral("受限设置权限：%1").arg(restricted), {}});
 
+    if (permissions.value(QStringLiteral("audio")).toBool())
+        entries.append({QStringLiteral("播放声音及语音朗读"), {}});
+
+    if (permissions.value(QStringLiteral("onlineTts")).toBool())
+        entries.append({QStringLiteral("使用在线语音及缓存，允许将朗读文字发给微软"), {}});
+
     if (permissions.value(QStringLiteral("notifications")).toBool())
         entries.append({QStringLiteral("发送桌面系统通知"), {}});
 
@@ -79,7 +85,7 @@ QList<PermissionEntry> permissionEntries(const QJsonObject &permissions)
 
     static const QSet<QString> knownKeys{
         QStringLiteral("courses"), QStringLiteral("profiles"), QStringLiteral("settings"),
-        QStringLiteral("restrictedSettings"), QStringLiteral("notifications"), QStringLiteral("network")};
+        QStringLiteral("restrictedSettings"), QStringLiteral("notifications"), QStringLiteral("audio"), QStringLiteral("onlineTts"), QStringLiteral("network")};
     for (auto it = permissions.constBegin(); it != permissions.constEnd(); ++it)
     {
         if (knownKeys.contains(it.key()))
@@ -319,7 +325,12 @@ Manifest Manifest::read(const QString &directory)
         if (key == QStringLiteral("restrictedSettings") && (it.value() == QJsonValue(QStringLiteral("read")) ||
                                                            it.value() == QJsonValue(QStringLiteral("write"))))
             continue;
-        if (key == QStringLiteral("notifications") && it.value().isBool())
+        if (key == QStringLiteral("onlineTts") && it.value().isBool()) {
+            if (it.value().toBool() && !m.permissions.value(QStringLiteral("audio")).toBool())
+                return bad(QStringLiteral("onlineTts 需要同时声明 audio 权限"));
+            continue;
+        }
+        if ((key == QStringLiteral("notifications") || key == QStringLiteral("audio")) && it.value().isBool())
             continue;
         if (key == QStringLiteral("network") && it.value().isObject())
         {

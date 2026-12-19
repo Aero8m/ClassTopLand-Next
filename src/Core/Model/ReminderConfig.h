@@ -1,11 +1,33 @@
 #pragma once
 
+#include <array>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QString>
 #include <QTime>
 #include <QUuid>
+
+struct ReminderSound
+{
+    bool soundEnabled = false;
+    QString sound = QStringLiteral("bell");
+    QString customFile;
+    bool ttsEnabled = false;
+    QString ttsText;
+};
+
+struct ReminderAudio
+{
+    int soundVolume = 80;
+    int ttsVolume = 80;
+    QString voice;
+    bool edgeEnabled = true;
+    QString edgeVoice = QStringLiteral("zh-CN-XiaoxiaoNeural");
+    double rate = 0;
+    double pitch = 0;
+    std::array<ReminderSound, 3> types; // start, end, soon
+};
 
 struct ReminderConfig
 {
@@ -17,6 +39,7 @@ struct ReminderConfig
     QString startedText = QStringLiteral("{科目} 已经上课，请回到座位");
     QString endedText = QStringLiteral("{科目} 已经下课，请做好下节课上课准备");
     QString soonText = QStringLiteral("{科目} 即将上课，请做好上课准备");
+    ReminderAudio audio;
 };
 
 struct ReminderRule

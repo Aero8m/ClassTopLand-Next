@@ -21,8 +21,8 @@
 
 SettingsWindow::SettingsWindow(WindowInterceptionService* interception, CourseBarComponentRegistry* registry,
                                CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update,
-                               AutomationService* automation)
-    : pages_(std::make_unique<AppUi::LazyPages>(this)), registry_(registry), cloud_(cloud),
+                               AutomationService* automation, AudioService* audio)
+    : audio_(audio), pages_(std::make_unique<AppUi::LazyPages>(this)), registry_(registry), cloud_(cloud),
       agent_(std::move(agent)), update_(update), interception_(interception)
 {
     setIsDefaultClosed(false);
@@ -65,7 +65,7 @@ void SettingsWindow::initUI(AutomationService* automation)
         return courseBarTab_;
     });
     pages_->add(QStringLiteral("reminders"), tr("提醒"), ElaIconType::Bell, [this](QWidget* host) {
-        reminderTab_ = new ReminderSettingsTab(host);
+        reminderTab_ = new ReminderSettingsTab(host, audio_);
         connect(reminderTab_, &ReminderSettingsTab::previewRequested, this, &SettingsWindow::reminderPreviewRequested);
         return reminderTab_;
     });

@@ -165,7 +165,7 @@ export interface SettingsSnapshot<T> { revision: string; config: T; }
 export interface PluginPermissions {
     courses?: "read"; profiles?: "read-current" | "write-current";
     settings?: "read" | "write" | "read-config" | "write-config";
-    restrictedSettings?: "read" | "write"; notifications?: boolean; network?: { origins: string[] };
+    restrictedSettings?: "read" | "write"; notifications?: boolean; audio?: boolean; onlineTts?: boolean; network?: { origins: string[] };
 }
 export interface AgentProvider {
     id?: string; name: string; preset: string; baseUrl: string;
@@ -209,6 +209,21 @@ export interface SettingsService {
     manage(request: CloudSettingsOperation, callback: Callback<CloudSettings>): Handle;
     manage(request: HostSettingsOperation, callback: Callback<{ revision: string; providerId?: string; restartAccepted?: boolean }>): Handle;
 }
+export type BuiltinSound = "bell" | "soft" | "double";
+export type AudioSource = { volume?: number } & (
+    { builtin: BuiltinSound; file?: never; url?: never } |
+    { file: string; url?: never; builtin?: never } |
+    { url: string; file?: never; builtin?: never }
+);
+export interface AudioService {
+    play(options: AudioSource, callback?: Callback<null | { simulated: true }>): Handle;
+    speak(options: { text: string; strategy?: "offline" | "preferOnline" | "cacheOnly"; volume?: number; voice?: string; locale?: string; rate?: number; pitch?: number },
+          callback?: Callback<null | { simulated: true }>): Handle;
+    stop(callback?: Callback<void>): Handle;
+    getState(callback: Callback<"idle" | "downloading" | "queued" | "playing">): Handle;
+    getSounds(callback: Callback<BuiltinSound[]>): Handle;
+    getVoices(callback: Callback<{ name: string; locale: string }[]>): Handle;
+}
 export interface ContextV2 {
     readonly apiVersion: 2;
     courses: { getSnapshot(callback: Callback<CourseSnapshot>): Handle };
@@ -221,6 +236,7 @@ export interface ContextV2 {
     settings: SettingsService;
     ui: { registerPage(id: string, factory: PageFactory): Handle; registerComponent(id: string, factories: { create: PageFactory; createSettings?: PageFactory }): Handle; openPage(id: string, callback?: Callback<void>): Handle; catalog(callback: Callback<Record<string, WidgetDefinition>>): Handle };
     actions: { register(id: string, handler: ActionHandler): Handle; invoke(id: string, args: Json, callback: Callback<Json>): Handle };
+    audio: AudioService;
     notifications: { show(options: { title: string; message: string }, callback?: Callback<void>): Handle };
     log: { debug(message: string): void; info(message: string): void; warn(message: string): void; error(message: string): void };
 }

@@ -13,6 +13,7 @@
 #include <memory>
 class PluginRuntime;
 class PluginWatchdog;
+class AudioService;
 class PluginIo;
 class QTemporaryDir;
 class PluginWorkspace;
@@ -34,6 +35,10 @@ class PluginManager final : public QObject
         QList<Deferred> deferred;
         QString registrationError() const;
         QSet<QString> subscriptions;
+        QElapsedTimer lastAudio;
+        QString audioRequest;
+        bool downloading = false;
+        int audioVolume = 80;
         qint64 lastNotification = 0;
         bool updatePending = false;
         bool stopFault = false;
@@ -48,6 +53,7 @@ class PluginManager final : public QObject
     PluginManager(const QString &directory, bool recovery, QObject *parent = nullptr);
     ~PluginManager() override;
     void start();
+    void setAudioService(AudioService* audio) { audio_ = audio; }
     void setPreviewMode(bool value) { previewMode_=value; }
     void scan();
     QList<std::shared_ptr<Record>> records() const
@@ -184,6 +190,11 @@ class PluginManager final : public QObject
     QMap<QString, std::shared_ptr<Record>> records_;
     QHash<QString, QString> views_;
     QThread ioThread_;
+    AudioService* audio_ = nullptr;
+    void stopAudio(const std::shared_ptr<Record>& record);
+    void requestAudio(const std::shared_ptr<Record>& record, const QString& id, const QString& method,
+                      const QJsonObject& args, const QJsonObject& permissions, Completion reply);
+    void downloaded(const QString& plugin, quint64 generation, const QString& id, const QByteArray& data);
     PluginIo *io_;
     CourseRefreshService *courses_;
     ProfileMutationService mutations_;

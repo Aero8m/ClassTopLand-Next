@@ -25,6 +25,10 @@ QMap<QString, QJsonObject> signatures(const ReminderConfig& config, const QList<
     result.insert(QStringLiteral("builtin/start"), {{QStringLiteral("enabled"), config.classStarted}, {QStringLiteral("text"), config.startedText}});
     result.insert(QStringLiteral("builtin/end"), {{QStringLiteral("enabled"), config.classEnded}, {QStringLiteral("text"), config.endedText}});
     result.insert(QStringLiteral("builtin/soon"), {{QStringLiteral("enabled"), config.startingSoon}, {QStringLiteral("text"), config.soonText}, {QStringLiteral("minutes"), config.advanceMinutes}});
+    const auto audio = Reminders::toJson(config).value(QStringLiteral("audio")).toObject();
+    const QStringList types{QStringLiteral("started"), QStringLiteral("ended"), QStringLiteral("soon")};
+    const QStringList keys{QStringLiteral("builtin/start"), QStringLiteral("builtin/end"), QStringLiteral("builtin/soon")};
+    for (int i = 0; i < 3; ++i) result[keys[i]].insert(QStringLiteral("audio"), audio.value(types[i]));
     for (const auto& rule : rules) result.insert(ruleKey(rule), Reminders::toJson(QList<ReminderRule>{rule}).first().toObject());
     return result;
 }
@@ -84,6 +88,7 @@ void ReminderService::reloadSettings()
     const auto& rules = ProfileManager::instance().profile().reminderRules;
     const auto before = signatures(config_, rules_);
     const auto after = signatures(config.reminderConfig, rules);
+    config_.audio = config.reminderConfig.audio;
     if (before == after && config_.enable == config.reminderConfig.enable && barEnabled_ == config.courseBarConfig.enable) return;
     if (config_.enable != config.reminderConfig.enable || barEnabled_ != config.courseBarConfig.enable)
         emit invalidated({QStringLiteral("*")}, true);
@@ -105,21 +110,28 @@ QList<ReminderNotification> ReminderService::schedule(const CourseRefreshService
 {
     QList<ReminderNotification> result;
     if (!config.enable || !table.valid || !table.date.isValid()) return result;
-    const auto add = [&](const QString& key, const QString& text, const QDateTime& when, int index) {
+    const auto add = [&](const QString& key, const QString& text, const QDateTime& when, int index, int soundIndex = -1) {
         if (!when.isValid() || when.date() != table.date) return;
         QString occurrence = key + QLatin1Char('/') + table.date.toString(Qt::ISODate);
         if (index >= 0) {
             const auto& course = table.classes[index];
             occurrence += QLatin1Char('/') + course.startTime.toString(Qt::ISODate) + QLatin1Char('/') + course.endTime.toString(Qt::ISODate);
         }
-        result.append({key, occurrence, text, when, table.revision, 0, index});
+        ReminderNotification item{key, occurrence, text, when, table.revision, 0, index};
+        if (soundIndex >= 0) {
+            item.soundIndex = soundIndex;
+            const auto& t = config.audio.types[soundIndex];
+            item.speechText = t.ttsText.trimmed().isEmpty() ? text :
+                Reminders::render(t.ttsText, table.classes[index].subject, index + 1);
+        }
+        result.append(item);
     };
     for (qsizetype i = 0; i < table.classes.size(); ++i) {
         const auto& course = table.classes[i];
         const QDateTime start(table.date, course.startTime, zone), end(table.date, course.endTime, zone);
-        if (config.classStarted) add(QStringLiteral("builtin/start"), Reminders::render(config.startedText, course.subject, int(i + 1)), start, int(i));
-        if (config.classEnded) add(QStringLiteral("builtin/end"), Reminders::render(config.endedText, course.subject, int(i + 1)), end, int(i));
-        if (config.startingSoon) add(QStringLiteral("builtin/soon"), Reminders::render(config.soonText, course.subject, int(i + 1)), start.addSecs(-config.advanceMinutes * 60), int(i));
+        if (config.classStarted) add(QStringLiteral("builtin/start"), Reminders::render(config.startedText, course.subject, int(i + 1)), start, int(i), 0);
+        if (config.classEnded) add(QStringLiteral("builtin/end"), Reminders::render(config.endedText, course.subject, int(i + 1)), end, int(i), 1);
+        if (config.startingSoon) add(QStringLiteral("builtin/soon"), Reminders::render(config.soonText, course.subject, int(i + 1)), start.addSecs(-config.advanceMinutes * 60), int(i), 2);
     }
     for (const auto& rule : rules) {
         if (!rule.enabled || !rule.weekdays.contains(table.sourceWeekday)) continue;

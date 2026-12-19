@@ -1,9 +1,27 @@
 #include "ReminderConfig.h"
 
 #include <QSet>
+#include <QDir>
+#include <QFileInfo>
 #include "Automation.h"
 
 namespace {
+using namespace Qt::StringLiterals;
+const std::array<QString, 3> soundKeys{u"started"_s, u"ended"_s, u"soon"_s};
+
+QJsonObject audioJson(const ReminderAudio& a)
+{
+    QJsonObject result{{u"edgeEnabled"_s, a.edgeEnabled}, {u"edgeVoice"_s, a.edgeVoice},
+                       {u"soundVolume"_s, a.soundVolume}, {u"ttsVolume"_s, a.ttsVolume},
+                       {u"voice"_s, a.voice}, {u"rate"_s, a.rate}, {u"pitch"_s, a.pitch}};
+    for (int i = 0; i < 3; ++i) {
+        const auto& t = a.types[i];
+        result.insert(soundKeys[i], QJsonObject{{u"soundEnabled"_s, t.soundEnabled}, {u"sound"_s, t.sound},
+            {u"customFile"_s, t.customFile}, {u"ttsEnabled"_s, t.ttsEnabled}, {u"ttsText"_s, t.ttsText}});
+    }
+    return result;
+}
+
 bool fail(QString* error, const QString& message)
 {
     if (error) *error = message;
@@ -24,6 +42,26 @@ QString Reminders::render(QString text, const QString& subject, int period)
 
 bool Reminders::validate(const ReminderConfig& config, QString* error)
 {
+    const auto& a = config.audio;
+    if (!QStringList{u"zh-CN-XiaoxiaoNeural"_s, u"zh-CN-XiaoyiNeural"_s, u"zh-CN-YunxiNeural"_s,
+                     u"zh-CN-YunjianNeural"_s, u"zh-CN-YunyangNeural"_s}.contains(a.edgeVoice))
+        return fail(error, QStringLiteral("无效的 Edge TTS 音色"));
+    if (a.soundVolume < 0 || a.soundVolume > 100 || a.ttsVolume < 0 || a.ttsVolume > 100 ||
+        !(a.rate >= -1 && a.rate <= 1 && a.pitch >= -1 && a.pitch <= 1))
+        return fail(error, QStringLiteral("提醒音量、语速或音调超出范围"));
+    for (const auto& t : a.types) {
+        if (t.sound != u"bell" && t.sound != u"soft" && t.sound != u"double" && t.sound != u"custom")
+            return fail(error, QStringLiteral("无效的提示音"));
+        if (!t.customFile.isEmpty()) {
+            const auto path = QDir::fromNativeSeparators(t.customFile);
+            const auto ext = QFileInfo(path).suffix().toLower();
+            if (!QDir::isAbsolutePath(path) || path.startsWith(u"//") || path.startsWith(u':') ||
+                path.contains(QChar::Null) || (ext != u"wav" && ext != u"mp3"))
+                return fail(error, QStringLiteral("请选择本机 WAV 或 MP3 音频文件"));
+        }
+        if (t.ttsText.size() > 1000)
+            return fail(error, QStringLiteral("朗读模板最多 1000 字"));
+    }
     if (config.advanceMinutes < 1 || config.advanceMinutes > 1439)
         return fail(error, QStringLiteral("课前提醒提前分钟数必须为 1～1439"));
     if (config.startedText.trimmed().isEmpty() || config.endedText.trimmed().isEmpty() || config.soonText.trimmed().isEmpty())
@@ -67,7 +105,7 @@ bool Reminders::validate(const QList<ReminderRule>& rules, QString* error)
 
 QJsonObject Reminders::toJson(const ReminderConfig& c)
 {
-    return {{QStringLiteral("enable"), c.enable}, {QStringLiteral("classStarted"), c.classStarted},
+    return {{QStringLiteral("audio"), audioJson(c.audio)}, {QStringLiteral("enable"), c.enable}, {QStringLiteral("classStarted"), c.classStarted},
         {QStringLiteral("classEnded"), c.classEnded}, {QStringLiteral("startingSoon"), c.startingSoon},
         {QStringLiteral("advanceMinutes"), c.advanceMinutes}, {QStringLiteral("startedText"), c.startedText},
         {QStringLiteral("endedText"), c.endedText}, {QStringLiteral("soonText"), c.soonText}};
@@ -118,6 +156,31 @@ bool Reminders::fromJson(const QJsonValue& value, ReminderConfig& config, QStrin
     if (!minutes.isUndefined()) {
         if (!integer(minutes, 1, 1439)) return fail(error, QStringLiteral("advanceMinutes 必须为 1～1439 的整数"));
         candidate.advanceMinutes = minutes.toInt();
+    }
+    if (object.contains(u"audio"_s)) {
+        if (!object.value(u"audio"_s).isObject()) return fail(error, u"提醒声音配置必须为对象"_s);
+        const auto audio = object.value(u"audio"_s).toObject();
+        object = audio;
+        auto& a = candidate.audio;
+        if (!string(u"voice"_s, a.voice) || !boolean(u"edgeEnabled"_s, a.edgeEnabled) ||
+            !string(u"edgeVoice"_s, a.edgeVoice)) return false;
+        const auto sound = audio.value(u"soundVolume"_s), speech = audio.value(u"ttsVolume"_s);
+        if ((!sound.isUndefined() && !integer(sound, 0, 100)) || (!speech.isUndefined() && !integer(speech, 0, 100)))
+            return fail(error, u"音量必须为 0～100 的整数"_s);
+        a.soundVolume = sound.toInt(a.soundVolume);
+        a.ttsVolume = speech.toInt(a.ttsVolume);
+        if (audio.contains(u"rate"_s)) a.rate = audio.value(u"rate"_s).toDouble(2);
+        if (audio.contains(u"pitch"_s)) a.pitch = audio.value(u"pitch"_s).toDouble(2);
+        for (int i = 0; i < 3; ++i) {
+            const auto item = audio.value(soundKeys[i]);
+            if (item.isUndefined()) continue;
+            if (!item.isObject()) return fail(error, u"提醒音效必须为对象"_s);
+            object = item.toObject();
+            auto& t = a.types[i];
+            if (!boolean(u"soundEnabled"_s, t.soundEnabled) || !boolean(u"ttsEnabled"_s, t.ttsEnabled) ||
+                !string(u"sound"_s, t.sound) || !string(u"customFile"_s, t.customFile) ||
+                !string(u"ttsText"_s, t.ttsText)) return false;
+        }
     }
     if (!validate(candidate, error)) return false;
     config = candidate;

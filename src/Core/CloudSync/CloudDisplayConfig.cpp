@@ -275,7 +275,9 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
         if (!extended) return fail(error, QStringLiteral("全局提醒需要展示配置 schema_version 5"));
         ReminderConfig config;
         if (!Reminders::fromJson(reminder, config, error)) return false;
-        const auto keys = Reminders::toJson(config);
+        config.audio = current.reminderConfig.audio;
+        auto keys = Reminders::toJson(config);
+        keys.remove(QStringLiteral("audio"));
         const auto object = reminder.toObject();
         for (auto it = object.constBegin(); it != object.constEnd(); ++it)
             if (!keys.contains(it.key())) return fail(error, QStringLiteral("全局提醒包含未知字段"));

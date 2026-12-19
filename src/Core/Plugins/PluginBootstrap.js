@@ -59,6 +59,14 @@
         config:{read:function(key,cb){return request('storage.read',{key:key},cb);},commit:function(key,revision,value,cb){return request('storage.commit',{key:key,expectedRevision:revision,value:value},cb);}},
         timers:{after:function(ms,fn){return request('timer.after',{ms:ms},function(e){if(!e)fn();});},every:function(ms,fn){return request('timer.every',{ms:ms},function(e){if(!e)fn();},true);}},
         http:{request:function(options,cb){return request('http.request',options,cb);}},
+        audio:{
+            play:function(options,cb){return request('audio.play',options,cb);},
+            speak:function(options,cb){return request('audio.speak',options,cb);},
+            stop:function(cb){return request('audio.stop',{},cb);},
+            getSounds:function(cb){return request('audio.getSounds',{},cb);},
+            getVoices:function(cb){return request('audio.getVoices',{},cb);},
+            getState:function(cb){return request('audio.getState',{},cb);}
+        },
         notifications:{show:function(options,cb){return request('notifications.show',options,cb);}},
         actions:{register:function(id,handler){if(actions[id]||typeof handler!=='function')throw new Error('Action handler required or duplicate registration');actions[id]=handler;return request('actions.register',{id:id},function(e){if(e)throw new Error(e.message);});},invoke:function(id,args,cb){return request('actions.invoke',{id:id,arguments:args},cb);}},
         log:{},ui:ui,

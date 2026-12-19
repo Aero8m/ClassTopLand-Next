@@ -8,6 +8,7 @@ class ProfileSettingsTab;
 class DataMigrationSettingsTab;
 class ReminderSettingsTab;
 class AutomationSettingsTab;
+class AudioService;
 class AutomationService;
 namespace AppUi { class LazyPages; }
 class CourseBarComponentRegistry;
@@ -29,7 +30,7 @@ class SettingsWindow : public ElaWindow
 public:
     SettingsWindow(WindowInterceptionService* interception, CourseBarComponentRegistry* registry,
                    CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update,
-                   AutomationService* automation = nullptr);
+                   AutomationService* automation = nullptr, AudioService* audio = nullptr);
     ~SettingsWindow() override;
     void refreshProfiles();
     void openAgentPage(const QString &draftSession);
@@ -58,6 +59,7 @@ signals:
 protected:
     void closeEvent(QCloseEvent* event) override;
 private:
+    AudioService* audio_;
     DataMigrationSettingsTab* migrationTab_ = nullptr;
     std::unique_ptr<AppUi::LazyPages> pages_;
     CourseBarComponentRegistry* registry_ = nullptr;
