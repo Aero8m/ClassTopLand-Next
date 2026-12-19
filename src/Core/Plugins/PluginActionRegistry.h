@@ -14,7 +14,8 @@ class PluginActionRegistry final : public QObject
     explicit PluginActionRegistry(PluginManager *manager);
     QJsonArray list(const QString &plugin = {}) const;
     QString invoke(const QString &plugin, const QString &action, const QJsonValue &arguments,
-                   QObject *context, Completion completion, const QString &origin);
+                   QObject *context, Completion completion, const QString &origin,
+                   const QString &automationRole = {}, bool finishing = false);
     bool finish(const QString &plugin, quint64 generation, const QJsonObject &arguments);
     void cancel(const QString &token, const QString &code = QStringLiteral("CANCELED"));
     void cancelPlugin(const QString &plugin);

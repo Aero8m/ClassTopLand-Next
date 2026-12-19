@@ -34,6 +34,8 @@ struct ReminderRule
     Timing timing = Timing::Fixed;
     QTime time{8, 0};
     int offsetMinutes = 0;
+    // Empty for legacy rules constructed by older clients.
+    QJsonObject automation;
 };
 
 namespace Reminders {

@@ -7,6 +7,8 @@
 class ProfileSettingsTab;
 class DataMigrationSettingsTab;
 class ReminderSettingsTab;
+class AutomationSettingsTab;
+class AutomationService;
 namespace AppUi { class LazyPages; }
 class CourseBarComponentRegistry;
 class AboutDialog;
@@ -26,7 +28,8 @@ class SettingsWindow : public ElaWindow
     Q_OBJECT
 public:
     SettingsWindow(WindowInterceptionService* interception, CourseBarComponentRegistry* registry,
-                   CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update);
+                   CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update,
+                   AutomationService* automation = nullptr);
     ~SettingsWindow() override;
     void refreshProfiles();
     void openAgentPage(const QString &draftSession);
@@ -61,7 +64,7 @@ private:
     CloudSyncService* cloud_ = nullptr;
     std::function<AgentService*()> agent_;
     UpdateService* update_ = nullptr;
-    void initUI();
+    void initUI(AutomationService* automation);
     WindowInterceptionService* interception_ = nullptr;
     void showAboutDialog();
     QString aboutNodeKey_;
@@ -70,6 +73,7 @@ private:
     QString pendingProfileError_;
     ProfileSettingsTab* profileTab_ = nullptr;
     ReminderSettingsTab* reminderTab_ = nullptr;
+    AutomationSettingsTab* automationTab_ = nullptr;
     CourseBarSettingsTab* courseBarTab_ = nullptr;
     AppearanceSettingsTab* appearanceTab_ = nullptr;
     DesktopCountdownSettingsTab* desktopCountdownTab_ = nullptr;

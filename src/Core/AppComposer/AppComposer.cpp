@@ -15,6 +15,7 @@
 #include "../../ScheduleAdjustments/DateScheduleWidgets.h"
 #include "../ThemeManager/ThemeManager.h"
 #include "../Reminders/ReminderService.h"
+#include "../Automation/AutomationService.h"
 #include "../CloudSync/CloudSyncService.h"
 #include "../Update/UpdateService.h"
 #include "../WindowInterception/WindowInterceptionService.h"
@@ -172,11 +173,13 @@ bool AppComposer::initInstances()
     cloud_ = std::make_unique<CloudSyncService>(dataDirectory_);
     plugins_->applyHostSettings = [this](const QJsonObject& changed) { return applyPluginHostSettings(changed); };
     pluginRestartReply_.setSingleShot(true);
-    connect(&pluginRestartReply_, &QTimer::timeout, this, [] { QCoreApplication::exit(TaskbarTrayMenu::RestartExitCode); });
+    connect(&pluginRestartReply_, &QTimer::timeout, this, [this] {
+        if (!automationExitPending_) QCoreApplication::exit(TaskbarTrayMenu::RestartExitCode);
+    });
     connect(plugins_.get(), &PluginManager::restartResponseDelivered, this, [this] {
         if (!pluginRestartReply_.isActive()) return;
         pluginRestartReply_.stop();
-        QCoreApplication::exit(TaskbarTrayMenu::RestartExitCode);
+        if (!automationExitPending_) QCoreApplication::exit(TaskbarTrayMenu::RestartExitCode);
     });
     plugins_->restrictedSettingsSnapshot = [this] { return pluginRestrictedSettings(); };
     plugins_->manageHostSettings = [this](const QJsonObject& args, PluginManager::Completion reply) {
@@ -270,6 +273,39 @@ bool AppComposer::initInstances()
     initialized_ = true;
     plugins_->start();
     reminders_->start();
+    automation_ = std::make_unique<AutomationService>(plugins_->courses(), plugins_->actions(), courseBar.get());
+    connect(automation_.get(), &AutomationService::reminder, this, [this](const QString& id, const QString& text, int seconds) {
+        ReminderNotification item;
+        item.key = QStringLiteral("rule/") + id;
+        item.text = text;
+        item.durationMs = seconds * 1000;
+        courseBar->showReminder(item);
+    });
+    auto* switchGuard = new QTimer(automation_.get());
+    switchGuard->setSingleShot(true);
+    if (!ConfigManager::instance().config().switchedProfile.isEmpty()) switchGuard->start(10000);
+    connect(automation_.get(), &AutomationService::applicationAction, this, [this, switchGuard](const QString& type, const QString& arg) {
+        if (type == "switch") {
+            if (settingsWindow_ && settingsWindow_->hasPendingOperations()) {
+                qCWarning(lcApp) << "Skipped automatic profile switch during settings operation";
+                emit automation_->status(tr("设置窗口有未完成的操作，已跳过本次自动切换"));
+            } else if (switchGuard->isActive()) {
+                qCWarning(lcApp) << "Suppressed recursive profile switch";
+                emit automation_->status(tr("为避免循环重启，切换后的 10 秒内暂停自动切换档案"));
+            } else switchProfile(arg);
+        } else if (type == "barOn" || type == "barOff") courseBar->setVisible(type == "barOn");
+        else desktopCountdown_->setVisible(type == "timerOn");
+    });
+    auto startupConfig = ConfigManager::instance().config();
+    bool switched = startupConfig.switchedProfile == startupConfig.profileName;
+    if (!startupConfig.switchedProfile.isEmpty()) {
+        startupConfig.switchedProfile.clear();
+        if (!ConfigManager::instance().commit(startupConfig, &error)) {
+            qCWarning(lcApp) << "Cannot consume profile switch" << error;
+            switched = false;
+        }
+    }
+    automation_->start(switched);
     cloud_->start();
     cleanupDateOverrides();
     dateCleanupTimer_ = new QTimer(this);
@@ -301,6 +337,7 @@ void AppComposer::dropInstances()
         cloud_->stop();
         cloud_.reset();
     }
+    automation_.reset();
     if (reminders_) reminders_->stop();
     reminders_.reset();
     swapWindow_.reset();
@@ -424,10 +461,15 @@ void AppComposer::requestExit(int exitCode)
     }
     if (trayMenu_) trayMenu_->setEnabled(false);
     qCInfo(lcApp) << "Exit accepted, code" << exitCode;
-    if (deferExitForPluginReply_)
-        pluginRestartReply_.start(1500);
-    else
-        QTimer::singleShot(0, this, [exitCode] { QCoreApplication::exit(exitCode); });
+    // The plugin reply and exit rules wait concurrently. Either may finish first.
+    automationExitPending_ = true;
+    if (deferExitForPluginReply_) pluginRestartReply_.start(1500);
+    auto finish = [this, exitCode] {
+        automationExitPending_ = false;
+        if (!pluginRestartReply_.isActive()) QCoreApplication::exit(exitCode);
+    };
+    if (automation_) automation_->shutdown(!pendingProfileId_.isEmpty(), finish);
+    else QTimer::singleShot(0, this, finish);
 }
 
 void AppComposer::showPluginCenter()
@@ -543,7 +585,7 @@ void AppComposer::createSettingsWindow()
 {
     settingsWindow_ = std::make_unique<SettingsWindow>(
         windowInterception_.get(), componentRegistry_.get(), cloud_.get(),
-        [this] { return agentService(); }, update_.get());
+        [this] { return agentService(); }, update_.get(), automation_.get());
     connect(settingsWindow_.get(), &SettingsWindow::profileEditorRequested, this, &AppComposer::showProfileEditorWindow);
     connect(settingsWindow_.get(), &SettingsWindow::onboardingRequested, this, &AppComposer::showOnboarding);
     connect(settingsWindow_.get(), &SettingsWindow::profileSwitchRequested, this, &AppComposer::switchProfile);
@@ -882,6 +924,7 @@ bool AppComposer::prepareToExit(int exitCode)
             return false;
         }
         candidate.profileName = pendingProfileId_;
+        candidate.switchedProfile = pendingProfileId_;
     }
     if (pendingUiAccess_) {
         if (!silentManagedRestart_ && settingsWindow_ && settingsWindow_->courseBarDefaultsResetPending())

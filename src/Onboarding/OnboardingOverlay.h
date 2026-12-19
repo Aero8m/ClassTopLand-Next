@@ -10,7 +10,7 @@ class OnboardingOverlay final : public ElaScrollPageArea
     Q_OBJECT
     Q_PROPERTY(QRectF spotlight READ spotlight WRITE setSpotlight)
 public:
-    static constexpr int StepCount = 13;
+    static constexpr int StepCount = 14;
     OnboardingOverlay();
     void present(int step, const QString& title, const QString& body, QWidget* target, QScreen* fallback,
                  const QString& section = {});

@@ -1,6 +1,7 @@
 #include "ReminderConfig.h"
 
 #include <QSet>
+#include "Automation.h"
 
 namespace {
 bool fail(QString* error, const QString& message)
@@ -37,7 +38,8 @@ bool Reminders::validate(const QList<ReminderRule>& rules, QString* error)
         if (rule.id.trimmed().isEmpty() || ids.contains(rule.id))
             return fail(error, QStringLiteral("提醒规则 ID 为空或重复"));
         ids.insert(rule.id);
-        if (rule.name.trimmed().isEmpty() || rule.text.trimmed().isEmpty())
+        if (!rule.automation.isEmpty() && !Automation::validate(rule.automation, error)) return false;
+        if (rule.name.trimmed().isEmpty() || (rule.automation.isEmpty() && rule.text.trimmed().isEmpty()))
             return fail(error, QStringLiteral("提醒规则名称和文本不能为空"));
         QSet<int> days;
         for (int day : rule.weekdays) {
@@ -56,7 +58,7 @@ bool Reminders::validate(const QList<ReminderRule>& rules, QString* error)
             return fail(error, QStringLiteral("无效的提醒时间类型"));
         if (!rule.time.isValid() || rule.offsetMinutes < -1439 || rule.offsetMinutes > 1439)
             return fail(error, QStringLiteral("提醒时间或偏移分钟数无效"));
-        if (rule.timing == ReminderRule::Timing::Fixed &&
+        if (rule.automation.isEmpty() && rule.timing == ReminderRule::Timing::Fixed &&
             (rule.text.contains(QStringLiteral("{科目}")) || rule.text.contains(QStringLiteral("{节次}"))))
             return fail(error, QStringLiteral("固定时刻提醒请使用固定文本；课程占位符仅适用于相对时间提醒"));
     }
@@ -77,7 +79,7 @@ QJsonArray Reminders::toJson(const QList<ReminderRule>& rules)
     for (const auto& r : rules) {
         QJsonArray days;
         for (int day : r.weekdays) days.append(day);
-        result.append(QJsonObject{{QStringLiteral("id"), r.id}, {QStringLiteral("name"), r.name},
+        result.append(QJsonObject{{QStringLiteral("automation"), Automation::flow(r)}, {QStringLiteral("id"), r.id}, {QStringLiteral("name"), r.name},
             {QStringLiteral("enabled"), r.enabled}, {QStringLiteral("text"), r.text},
             {QStringLiteral("weekdays"), days}, {QStringLiteral("course"), int(r.course)},
             {QStringLiteral("subject"), r.subject}, {QStringLiteral("period"), r.period},
@@ -152,6 +154,10 @@ bool Reminders::fromJson(const QJsonValue& value, QList<ReminderRule>& rules, QS
             if (!integer(day, 1, 7)) return fail(error, QStringLiteral("提醒星期必须为 1～7 的整数"));
             r.weekdays.append(day.toInt());
         }
+        if (o.contains(QStringLiteral("automation"))) {
+            r.automation = o.value(QStringLiteral("automation")).toObject();
+            if (!Automation::validate(r.automation, error)) return false;
+        }
         candidate.append(r);
     }
     if (!validate(candidate, error)) return false;
@@ -161,6 +167,8 @@ bool Reminders::fromJson(const QJsonValue& value, QList<ReminderRule>& rules, QS
 
 void Reminders::renameSubject(QList<ReminderRule>& rules, const QString& oldName, const QString& newName)
 {
-    for (auto& rule : rules)
+    for (auto& rule : rules) {
+        Automation::rename(rule.automation, {{oldName, newName}});
         if (rule.course == ReminderRule::Course::Subject && rule.subject == oldName) rule.subject = newName;
+    }
 }

@@ -151,6 +151,7 @@ void OnboardingController::go(Step step, int detail)
     case Appearance:
     case BarSettings:
     case Reminders:
+    case AutomationPage:
     case Countdown:
     case Cloud:
         showSettingsDetail(detail);
@@ -205,9 +206,11 @@ void OnboardingController::showSettingsDetail(int detail)
             {QStringLiteral("reminderText1"), tr("单独设置下课提示"),
              tr("下课提醒有自己的开关和文案。可以写「下课了，记得远眺放松」，结束编辑后自动保存。想换回原来的内容，点「恢复默认文本」。")},
             {QStringLiteral("reminderAdvanceMinutes"), tr("提前几分钟准备下一节课"),
-             tr("开启「课前提醒」，把提前时间设为 5 分钟。比如下一节课 10:00 开始，课程条就会在 9:55 提示大家准备。")},
+             tr("开启「课前提醒」，把提前时间设为 5 分钟。比如下一节课 10:00 开始，课程条就会在 9:55 提示大家准备。")}
+        }},
+        {QStringLiteral("automation"), tr("自动化"), {
             {QStringLiteral("addReminderRule"), tr("只在体育课前提醒带水"),
-             tr("在「自定义提醒」点「新增」，选择「指定科目」和体育，再设为「相对上课」提前 5 分钟。自定义提醒会和通用提醒依次展示。")}
+             tr("点击「新增」，选择「指定科目」和体育，设为「相对上课」提前 5 分钟，在「发送提醒」填写带水提示。规则随当前档案保存。")}
         }},
         {QStringLiteral("countdown"), tr("桌面倒计时"), {
             {QStringLiteral("desktopCountdownEnable"), tr("在桌面上单独显示倒计时"),

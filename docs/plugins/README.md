@@ -88,7 +88,7 @@ API v3 可增加 [独立窗口和快捷面板](ui.md#独立窗口与快捷面板
 
 - [UI 与控制器](ui.md)：Designer、动态控件、信号、保存守卫。
 - [公共服务](services.md)：课程、档案、设置、网络与原子配置。
-- [动作](actions.md)：页面与 Agent 共用业务入口。
+- [动作](actions.md)：页面、Agent 与自动化共用业务入口。
 - [示例与开发闭环](examples.md)：隔离预览、校验、发布与回滚。
 
 JS 无 DOM、Node.js、require、fetch 或原生 npm；实测不支持 async function，使用 callback，不在生命周期返回 Promise。推荐将纯 JS 依赖打包为 `.mjs`。

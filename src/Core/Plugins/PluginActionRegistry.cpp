@@ -26,20 +26,27 @@ QJsonArray PluginActionRegistry::list(const QString &plugin) const
 }
 QString PluginActionRegistry::invoke(const QString &plugin, const QString &action,
                                      const QJsonValue &arguments, QObject *context, Completion completion,
-                                     const QString &origin)
+                                     const QString &origin, const QString &automationRole, bool finishing)
 {
     const auto record = manager_->record(plugin);
     auto fail = [&](const QString &code, const QString &message) {
         completion(Plugins::error(code, message), {});
         return QString();
     };
-    if (!manager_->acceptingWork())
+    // Exit rules may finish declared actions while host writes remain blocked.
+    const bool automation = origin == QStringLiteral("automation");
+    if (!manager_->acceptingWork() && !(automation && finishing && manager_->canFinishActions()))
         return fail(QStringLiteral("CANCELED"), QStringLiteral("插件系统正在收尾或发布"));
     if (!record || record->state != QStringLiteral("运行中") || !record->actions.contains(action))
         return fail(QStringLiteral("NOT_FOUND"), QStringLiteral("动作不可用"));
     if (pending_.size() >= 64)
         return fail(QStringLiteral("RATE_LIMITED"), QStringLiteral("动作请求过多"));
     const auto definition = record->actions.value(action);
+    if (automation) {
+        const auto role = definition.value("automation").toString();
+        if (role.isEmpty() || (role != automationRole && !(automationRole == "action" && role == "variable")))
+            return fail(QStringLiteral("NOT_FOUND"), QStringLiteral("插件没有声明此自动化扩展"));
+    }
     const auto permissions =
         ConfigManager::instance().config().pluginConfig.plugins.value(plugin).grantedPermissions;
     for (const auto &permission : definition.value(QStringLiteral("requiredPermissions")).toArray())

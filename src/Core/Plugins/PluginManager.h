@@ -102,6 +102,7 @@ class PluginManager final : public QObject
     QJsonObject clickPanelButton(const QString &plugin, const QString &id, quint64 generation);
     bool previewMode() const { return previewMode_; }
     void setQuiescing(bool value) { quiescing_ = value; }
+    bool canFinishActions() const { return !stopped_ && !publication_ && !uninstallation_; }
     bool acceptingWork() const { return !quiescing_ && !writesBlocked_ && !stopped_ && !publication_ && !uninstallation_; }
     PluginActionRegistry *actions() const { return actions_; }
     void viewEvent(const QString &plugin, const QString &name, const QJsonObject &event);

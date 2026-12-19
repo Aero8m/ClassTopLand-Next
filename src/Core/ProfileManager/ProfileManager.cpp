@@ -1,4 +1,5 @@
 #include "ProfileManager.h"
+#include "../Model/Automation.h"
 #include "../ConfigManager/ConfigManager.h"
 #include "../ProfileValidation/ProfileOperations.h"
 #include "ProfileExchange.h"
@@ -66,6 +67,13 @@ bool ProfileManager::load(const QString& filePath, QString* error)
 
     Profile loaded;
     if (!readProfileFile(path, loaded, error)) return false;
+    bool migrated = false;
+    for (auto& rule : loaded.reminderRules) {
+        if (!rule.automation.isEmpty()) continue;
+        rule.automation = Automation::flow(rule);
+        migrated = true;
+    }
+    if (migrated && !writeProfileFile(path, loaded, error)) return false;
     profile_ = std::move(loaded);
     filePath_ = path;
     emit committed(++revision_);

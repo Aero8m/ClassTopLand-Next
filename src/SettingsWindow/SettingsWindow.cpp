@@ -9,6 +9,7 @@
 #include "tabs/CourseBarSettingsTab.h"
 #include "tabs/DesktopCountdownSettingsTab.h"
 #include "tabs/ReminderSettingsTab.h"
+#include "tabs/AutomationSettingsTab.h"
 #include "tabs/ProfileSettingsTab.h"
 #include "tabs/DataMigrationSettingsTab.h"
 #include "tabs/UpdateSettingsTab.h"
@@ -19,18 +20,19 @@
 #include <utility>
 
 SettingsWindow::SettingsWindow(WindowInterceptionService* interception, CourseBarComponentRegistry* registry,
-                               CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update)
+                               CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update,
+                               AutomationService* automation)
     : pages_(std::make_unique<AppUi::LazyPages>(this)), registry_(registry), cloud_(cloud),
       agent_(std::move(agent)), update_(update), interception_(interception)
 {
     setIsDefaultClosed(false);
     connect(this, &ElaWindow::closeButtonClicked, this, [this] { close(); });
-    initUI();
+    initUI(automation);
 }
 
 SettingsWindow::~SettingsWindow() = default;
 
-void SettingsWindow::initUI()
+void SettingsWindow::initUI(AutomationService* automation)
 {
     // init window properties
     setWindowTitle("设置");
@@ -66,6 +68,10 @@ void SettingsWindow::initUI()
         reminderTab_ = new ReminderSettingsTab(host);
         connect(reminderTab_, &ReminderSettingsTab::previewRequested, this, &SettingsWindow::reminderPreviewRequested);
         return reminderTab_;
+    });
+    pages_->add(QStringLiteral("automation"), tr("自动化"), ElaIconType::Bolt, [this, automation](QWidget* host) {
+        automationTab_ = new AutomationSettingsTab(automation, host);
+        return automationTab_;
     });
     pages_->add(QStringLiteral("countdown"), tr("桌面倒计时"), ElaIconType::Clock, [this](QWidget* host) {
         desktopCountdownTab_ = new DesktopCountdownSettingsTab(host);
@@ -180,6 +186,7 @@ bool SettingsWindow::hasUnsavedInput() const
 {
     return (courseBarTab_ && courseBarTab_->hasUnsavedInput()) ||
            hasUnsavedReminderInput() ||
+           (automationTab_ && automationTab_->hasUnsavedInput()) ||
            (desktopCountdownTab_ && desktopCountdownTab_->hasUnsavedInput()) ||
            (cloudTab_ && cloudTab_->hasUnsavedInput()) ||
            (interceptionTab_ && interceptionTab_->hasUnsavedInput()) ||

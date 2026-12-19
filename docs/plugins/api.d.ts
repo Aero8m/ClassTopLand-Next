@@ -91,7 +91,7 @@ export interface PageController {
 export type PageFactory = (view: View) => PageController;
 export interface ActionCall {
     readonly requestId: string;
-    readonly origin: "agent" | "plugin";
+    readonly origin: "agent" | "plugin" | "automation";
     isCanceled(): boolean;
     onCancel(handler: () => void): void;
 }

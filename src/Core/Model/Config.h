@@ -18,5 +18,6 @@ struct Config
     QJsonObject agentConfig;
     ReminderConfig reminderConfig;
     bool automaticUpdates = false;
+    QString switchedProfile;
 };
 #endif //CLASSTOPLAND_NEXT_CONFIG_H

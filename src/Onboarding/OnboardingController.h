@@ -29,7 +29,7 @@ signals:
 
 private:
     enum Step { Welcome, CourseBar, Tray, EditorButton, Subjects, Schedules, Save,
-                Profiles, Appearance, BarSettings, Reminders, Countdown, Cloud, Finish };
+                Profiles, Appearance, BarSettings, Reminders, AutomationPage, Countdown, Cloud, Finish };
     void go(Step step, int detail = 0);
     void showSettingsDetail(int detail);
     void restoreScroll();

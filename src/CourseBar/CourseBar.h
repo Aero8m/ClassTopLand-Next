@@ -53,6 +53,7 @@ private:
         QString eventKey;
         QString reminderKey;
         quint64 reminderRevision = 0;
+        int durationMs = 5000;
     };
     enum class NotificationPhase { Hidden, Entering, Holding, Leaving };
 

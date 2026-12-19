@@ -558,7 +558,7 @@ void CourseBar::initNotifications()
         if (notificationPhase_ == NotificationPhase::Entering) {
             notificationPhase_ = NotificationPhase::Holding;
             notificationLayer_->setGeometry(rect());
-            notificationTimer_->start();
+            notificationTimer_->start(currentNotification_ ? currentNotification_->durationMs : 5000);
         } else if (notificationPhase_ == NotificationPhase::Leaving) {
             finishNotification();
         }
@@ -582,6 +582,7 @@ void CourseBar::showNotification(const QStringList& messages)
 void CourseBar::showReminder(const ReminderNotification& reminder)
 {
     Notification notification;
+    notification.durationMs = reminder.durationMs;
     notification.reminderKey = reminder.key;
     notification.reminderRevision = reminder.revision;
     notification.tableRevision = reminder.tableRevision;

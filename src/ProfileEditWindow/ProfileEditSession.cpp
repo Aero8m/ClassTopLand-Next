@@ -1,4 +1,5 @@
 #include "ProfileEditSession.h"
+#include "../Core/Model/Automation.h"
 #include "../Core/DateSchedule/DateSchedule.h"
 #include "../Core/ProfileValidation/ProfileOperations.h"
 #include <QSet>
@@ -94,9 +95,11 @@ void ProfileEditSession::syncReminderRules(const QList<ReminderRule>& rules)
     saved_.reminderRules = rules;
     draft_.reminderRules = rules;
     // Remap once against saved names: chained renames and swaps must not cascade.
-    for (auto& rule : draft_.reminderRules)
+    for (auto& rule : draft_.reminderRules) {
+        Automation::rename(rule.automation, subjectRenames_);
         if (rule.course == ReminderRule::Course::Subject && subjectRenames_.contains(rule.subject))
             rule.subject = subjectRenames_.value(rule.subject);
+    }
     notifyChanged();
 }
 

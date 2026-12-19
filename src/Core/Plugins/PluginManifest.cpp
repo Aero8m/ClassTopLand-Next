@@ -383,6 +383,15 @@ Manifest Manifest::read(const QString &directory)
                 for (const auto &diagnostic : prepared.diagnostics) m.uiDiagnostics.append(diagnostic);
             }
             else if (it.key() == QStringLiteral("actions")) {
+                if (object.contains("automation")) {
+                    if (object.value("inputSchema").toObject().value("type").toString() != "object")
+                        return bad(QStringLiteral("自动化扩展的输入须为对象"));
+                    const auto role = object.value("automation").toString();
+                    if (role != "trigger" && role != "condition" && role != "action" && role != "variable")
+                        return bad(QStringLiteral("无效的自动化扩展类型"));
+                    if ((role == "trigger" || role == "condition") && object.value("outputSchema").toObject().value("type") != QStringLiteral("boolean"))
+                        return bad(QStringLiteral("自动化触发器和条件须返回布尔值"));
+                }
                 if (object.value(QStringLiteral("description")).toString().trimmed().isEmpty()) return bad(QStringLiteral("动作缺少说明"));
                 for (const auto &schema : {QStringLiteral("inputSchema"), QStringLiteral("outputSchema")}) {
                     const auto error = validateSchema(object.value(schema).toObject());

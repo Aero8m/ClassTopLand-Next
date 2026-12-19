@@ -170,6 +170,7 @@ QJsonObject toJson(const Config& config)
             {QStringLiteral("activeRevision"), it->activeRevision}, {QStringLiteral("sourceName"), it->sourceName}});
     return {{QStringLiteral("version"), kFormatVersion},
             {QStringLiteral("config"), QJsonObject{{QStringLiteral("profileName"), config.profileName},
+                                                   {QStringLiteral("switchedProfile"), config.switchedProfile},
                                                    {QStringLiteral("reminderConfig"), Reminders::toJson(config.reminderConfig)},
                                                    {QStringLiteral("automaticUpdates"), config.automaticUpdates},
                                                    {QStringLiteral("agentConfig"), config.agentConfig},
@@ -197,6 +198,7 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
     const QJsonValue profileName = data.value(QStringLiteral("profileName"));
     if (!profileName.isString()) return fail(error, QStringLiteral("config.profileName must be a string"));
     config.profileName = profileName.toString();
+    config.switchedProfile = data.value(QStringLiteral("switchedProfile")).toString();
     const auto agent = data.value(QStringLiteral("agentConfig"));
     if (!agent.isUndefined() && !agent.isObject()) return fail(error, QStringLiteral("agentConfig must be an object"));
     config.agentConfig = agent.toObject();

@@ -58,6 +58,8 @@ include(cmake/Curl.cmake)
 add_library(classtopland_core STATIC
         src/Core/Model/CourseBarAppearanceConfig.cpp
         src/Core/Model/CourseBarAppearanceConfig.h
+        src/Core/Model/Automation.h
+        src/Core/Model/Automation.cpp
         src/Core/Model/ReminderConfig.cpp
         src/Core/Model/ReminderConfig.h
         src/Core/Reminders/ReminderService.cpp
@@ -121,6 +123,10 @@ add_executable(ClassTopLand-Next
         src/Core/Agent/AgentAppController.h
         src/Core/Agent/AgentService.cpp
         src/Core/Agent/AgentService.h
+        src/SettingsWindow/tabs/AutomationEditor.h
+        src/SettingsWindow/tabs/AutomationEditor.cpp
+        src/SettingsWindow/tabs/AutomationSettingsTab.h
+        src/SettingsWindow/tabs/AutomationSettingsTab.cpp
         src/SettingsWindow/tabs/ReminderSettingsTab.cpp
         src/SettingsWindow/tabs/ReminderSettingsTab.h
         src/Core/Plugins/PluginIo.cpp
@@ -135,6 +141,12 @@ add_executable(ClassTopLand-Next
         src/Core/Plugins/PluginWorkspace.h
         src/Core/Plugins/PluginContracts.cpp
         src/Core/Plugins/PluginContracts.h
+        src/Core/Automation/AutomationRun.h
+        src/Core/Automation/AutomationRun.cpp
+        src/Core/Automation/AutomationService.h
+        src/Core/Automation/AutomationService.cpp
+        src/Core/Automation/Platform.h
+        src/Core/Automation/Platform.cpp
         src/Core/Plugins/PluginActionRegistry.cpp
         src/Core/Plugins/PluginActionRegistry.h
         src/Core/Plugins/PluginContributions.cpp
@@ -322,7 +334,7 @@ if (MSVC)
 endif ()
 
 if (WIN32)
-    target_link_libraries(ClassTopLand-Next windowsapp dwmapi coremessaging)
+    target_link_libraries(ClassTopLand-Next windowsapp dwmapi coremessaging wtsapi32)
     option(CTX_ENABLE_SCREEN_PREVIEW "Build Windows screen preview support" ON)
     if (CTX_ENABLE_SCREEN_PREVIEW)
         target_compile_definitions(ClassTopLand-Next PRIVATE CTX_SCREEN_PREVIEW)

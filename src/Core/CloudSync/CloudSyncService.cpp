@@ -1499,8 +1499,11 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
         QStringList warnings;
         QString error;
         QByteArray nativeContent = contents;
+        bool includesRules = false;
         if (target.formatVersion == 2) {
             auto root = QJsonDocument::fromJson(contents).object();
+            const auto payload = root.value(QStringLiteral("profile")).toObject();
+            includesRules = payload.contains(QStringLiteral("automationRules")) || payload.contains(QStringLiteral("reminderRules"));
             if (root.value(QStringLiteral("version")) != QJsonValue(2) ||
                 root.value(QStringLiteral("profile")).toObject().contains(QStringLiteral("dateOverrides"))) {
                 failChannel(token, target, attempt, QStringLiteral("validation_failed"),
@@ -1530,6 +1533,7 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
                 return;
             }
             profile.dateOverrides = current.dateOverrides;
+            if (!includesRules) profile.reminderRules = current.reminderRules;
         }
         QList<QDate> canceled;
         if (!ProfileManager::instance().commitManagedProfile(state_.cloudProfileId, profile, &error,

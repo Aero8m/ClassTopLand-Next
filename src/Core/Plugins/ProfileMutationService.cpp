@@ -14,7 +14,9 @@ QJsonObject encoded(const Profile &profile)
 {
     QByteArray bytes;
     ProfileExchange::serialize(profile, ProfileExchange::Format::NativeJson, bytes);
-    return QJsonDocument::fromJson(bytes).object().value(QStringLiteral("profile")).toObject();
+    auto data = QJsonDocument::fromJson(bytes).object().value(QStringLiteral("profile")).toObject();
+    data.insert(QStringLiteral("reminderRules"), data.take(QStringLiteral("automationRules")));
+    return data;
 }
 bool decoded(const QJsonObject &data, Profile &profile, QString *error)
 {
@@ -51,6 +53,14 @@ QJsonObject ProfileMutationService::snapshot() const
 {
     auto &manager = ProfileManager::instance();
     auto data = encoded(manager.profile());
+    // A profile reader should not receive command text or HTTP headers.
+    QJsonArray reminders;
+    for (const auto& value : data.value("reminderRules").toArray()) {
+        auto item = value.toObject();
+        if (!item.take("automation").toObject().value("legacy").toBool()) continue;
+        reminders.append(item);
+    }
+    data.insert("reminderRules", reminders);
     const auto prefix = session_ + QLatin1Char('/') + QString::number(manager.revision()) + QLatin1Char('/');
     for (const auto &key : {QStringLiteral("subjects"), QStringLiteral("timeLines")})
     {
@@ -101,6 +111,7 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
         return Plugins::error(QStringLiteral("INVALID_ARGUMENT"),
                               QStringLiteral("operations 必须包含 1～64 个操作"));
     auto data = snapshot().value(QStringLiteral("profile")).toObject();
+    data.insert("reminderRules", Reminders::toJson(manager.profile().reminderRules));
     QString message;
     auto invalid = [&]
     {
@@ -178,6 +189,7 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
         }
         if (name.startsWith(QStringLiteral("reminderRule.")))
         {
+            if (item.contains(QStringLiteral("automation"))) return invalid();
             auto rules = data.value(QStringLiteral("reminderRules")).toArray();
             const auto targetId = op.value(QStringLiteral("id")).toString();
             int index = -1;
@@ -192,6 +204,7 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                 if (!op.value(QStringLiteral("value")).isObject())
                     return invalid();
                 auto current = Reminders::toJson(QList<ReminderRule>{ReminderRule{}}).first().toObject();
+                current.remove(QStringLiteral("automation"));
                 const auto ruleId = item.value(QStringLiteral("id")).toString();
                 if (!ruleId.trimmed().isEmpty())
                 {
@@ -215,6 +228,9 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                 message = QStringLiteral("提醒规则不存在");
                 return invalid();
             }
+            else if (rules[index].toObject().contains(QStringLiteral("automation")) &&
+                     !rules[index].toObject().value(QStringLiteral("automation")).toObject().value(QStringLiteral("legacy")).toBool())
+                return invalid();
             else if (name == QStringLiteral("reminderRule.remove"))
             {
                 rules.removeAt(index);
@@ -224,6 +240,7 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
                 if (!op.value(QStringLiteral("value")).isObject())
                     return invalid();
                 auto current = rules[index].toObject();
+                current.remove(QStringLiteral("automation"));
                 for (auto it = item.begin(); it != item.end(); ++it)
                 {
                     if (it.key() == QStringLiteral("id") || it.key() == QStringLiteral("ref"))

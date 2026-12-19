@@ -14,6 +14,8 @@ struct ReminderNotification
     QDateTime scheduledTime;
     quint64 tableRevision = 0;
     quint64 revision = 0;
+    int classIndex = -1;
+    int durationMs = 5000;
 };
 Q_DECLARE_METATYPE(ReminderNotification)
 

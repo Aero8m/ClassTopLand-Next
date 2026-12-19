@@ -178,7 +178,7 @@ QJsonObject toJson(const Profile& profile)
 {
     QJsonObject data;
     data.insert(QStringLiteral("name"), profile.name);
-    data.insert(QStringLiteral("reminderRules"), Reminders::toJson(profile.reminderRules));
+    data.insert(QStringLiteral("automationRules"), Reminders::toJson(profile.reminderRules));
     if (profile.semesterStartDate.isValid())
         data.insert(QStringLiteral("semesterStartDate"), profile.semesterStartDate.toString(Qt::ISODate));
     data.insert(QStringLiteral("activeWeekScheduleId"), profile.activeWeekScheduleId);
@@ -240,7 +240,12 @@ bool fromJson(const QJsonObject& root, Profile& profile, QString* error)
     const QJsonValue profileValue = root.value(QStringLiteral("profile"));
     if (!profileValue.isObject()) return fail(error, QStringLiteral("profile must be an object"));
     const QJsonObject data = profileValue.toObject();
-    if (!Reminders::fromJson(data.value(QStringLiteral("reminderRules")), profile.reminderRules, error)) return false;
+    const bool modern = data.contains(QStringLiteral("automationRules"));
+    if (modern && data.contains(QStringLiteral("reminderRules"))) {
+        if (error) *error = QStringLiteral("档案同时包含新旧规则，无法安全合并");
+        return false;
+    }
+    if (!Reminders::fromJson(data.value(modern ? QStringLiteral("automationRules") : QStringLiteral("reminderRules")), profile.reminderRules, error)) return false;
     if (!stringField(data, QStringLiteral("name"), profile.name, error, QStringLiteral("profile"))) return false;
     const auto semesterStart = data.value(QStringLiteral("semesterStartDate"));
     if (!semesterStart.isUndefined()) {
@@ -462,7 +467,7 @@ bool toTables(const Profile& profile, const QString& weekId, QByteArray& content
     if (profile.semesterStartDate.isValid())
         messages.append(QStringLiteral("学期第一天不会导出；完整备份请使用原生 JSON。"));
     if (!profile.reminderRules.isEmpty())
-        messages.append(QStringLiteral("自定义提醒不会导出；完整备份请使用原生 JSON。"));
+        messages.append(QStringLiteral("自动化规则不会导出；完整备份请使用原生 JSON。"));
     if (!profile.dateOverrides.isEmpty())
         messages.append(QStringLiteral("指定日期的调休、换课和代课安排不会导出；完整备份请使用原生 JSON。"));
     QJsonObject root;
@@ -843,7 +848,7 @@ bool ProfileExchange::serialize(const Profile& profile, Format format, QByteArra
     if (profile.semesterStartDate.isValid())
         messages.append(QStringLiteral("学期第一天不会导出到 CSES，导入后需重新设置；完整备份请使用原生 JSON。"));
     if (!profile.reminderRules.isEmpty())
-        messages.append(QStringLiteral("自定义提醒不会导出；完整备份请使用原生 JSON。"));
+        messages.append(QStringLiteral("自动化规则不会导出；完整备份请使用原生 JSON。"));
     if (!profile.dateOverrides.isEmpty())
         messages.append(QStringLiteral("指定日期的调休、换课和代课安排不会导出；完整备份请使用原生 JSON。"));
     exchangeWarnings(candidate, messages, true);

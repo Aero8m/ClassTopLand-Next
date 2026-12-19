@@ -24,6 +24,7 @@ class QSystemTrayIcon;
 class WindowInterceptionService;
 class DesktopCountdown;
 class ReminderService;
+class AutomationService;
 class PluginManager;
 class PluginUiHost;
 class CourseBarComponentRegistry;
@@ -110,6 +111,7 @@ private:
     bool restartAccepted_ = false;
     bool silentManagedRestart_ = false;
     bool deferExitForPluginReply_ = false;
+    bool automationExitPending_ = false;
     bool switchingProfile_ = false;
     bool initialized_ = false;
     bool shutdown_ = false;
@@ -125,6 +127,7 @@ private:
     std::unique_ptr<DesktopCountdown> desktopCountdown_;
     std::unique_ptr<CloudSyncService> cloud_;
     std::unique_ptr<ReminderService> reminders_;
+    std::unique_ptr<AutomationService> automation_;
     std::unique_ptr<WindowInterceptionService> windowInterception_;
     std::unique_ptr<QSystemTrayIcon> trayIcon_;
     std::unique_ptr<TaskbarTrayMenu> trayMenu_;

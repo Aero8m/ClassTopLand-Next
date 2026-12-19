@@ -306,6 +306,10 @@
           "type": "string",
           "minLength": 1
         },
+        "automation": {
+          "type": "string",
+          "enum": ["trigger", "condition", "action", "variable"]
+        },
         "inputSchema": {
           "type": "object"
         },

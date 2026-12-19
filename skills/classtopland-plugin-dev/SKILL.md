@@ -132,6 +132,10 @@ API v3 的 `contributions.courseBarPresets` 可声明最多 32 个 `{id,name,app
 - 动作在 `contributions.actions` 声明 `id`、`name`、`description`、`inputSchema`、`outputSchema` 和 `requiredPermissions`。权限数组使用已声明的权限键，无需权限时填 `[]`。每份 Schema 上限 16 KiB，使用显式 `type`，可用 `properties`、`required`、`additionalProperties`、`items`、`enum`、`maxItems`、`maxLength`、`minimum`、`maximum`。无参数可用 `{"type":"object","properties":{},"additionalProperties":false}` 并传 `{}`。用 `ctx.actions.register(id, function (args, done, call) { ... })` 注册，调用 `done(error, result)` 一次，输入和输出均由宿主核对。默认超时 30 秒，可用清单的 `timeoutMs` 设为 100～60000 毫秒，长请求用 `call.onCancel(handler)` 取消。
 - 页面可用 `ctx.actions.invoke(id, args, callback)` 复用本插件动作。使用隔离预览检查动作注册。需要从外部验证调用结果时，通过同插件页面按钮触发动作，再读取显示结果的控件。纯后台插件可以只在临时验证副本中加测试页，打包时使用正式源码。
 
+## 自动化选项
+
+在 `contributions.actions` 的条目上添加 `automation`，取值为 `trigger`、`condition`、`action` 或 `variable`，继续使用 `ctx.actions.register`。宿主根据对象类型的 `inputSchema.properties` 生成表单。触发器和条件必须返回布尔值。触发器约每秒轮询，首次为真或从假变真时触发，请使用无副作用的查询。变量的结果写入用户指定的流程变量。回调可根据 `call.origin === "automation"` 识别来源。详见[动作示例](../../docs/plugins/actions.md)。
+
 ## 公共服务与权限
 
 只声明功能用到的权限。下表是插件脚本在宿主中可调用的接口，外部 Agent 通过文件和后文的预览命令验证插件行为。

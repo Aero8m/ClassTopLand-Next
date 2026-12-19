@@ -112,7 +112,7 @@ QList<ReminderNotification> ReminderService::schedule(const CourseRefreshService
             const auto& course = table.classes[index];
             occurrence += QLatin1Char('/') + course.startTime.toString(Qt::ISODate) + QLatin1Char('/') + course.endTime.toString(Qt::ISODate);
         }
-        result.append({key, occurrence, text, when, table.revision, 0});
+        result.append({key, occurrence, text, when, table.revision, 0, index});
     };
     for (qsizetype i = 0; i < table.classes.size(); ++i) {
         const auto& course = table.classes[i];
@@ -165,7 +165,7 @@ void ReminderService::refresh()
     if (!inRange || !barEnabled_ || courses_->table().date != date) return;
     const auto generation = revision_;
     const auto tableRevision = courses_->table().revision;
-    const auto pending = schedule(courses_->table(), config_, rules_, now.timeZone());
+    const auto pending = schedule(courses_->table(), config_, {}, now.timeZone());
     for (auto item : pending) {
         if (generation != revision_ || tableRevision != courses_->table().revision) break;
         if (previous < item.scheduledTime && item.scheduledTime <= now && !delivered_[date].contains(item.occurrence)) {
