@@ -1,19 +1,27 @@
 #ifndef CLASSTOPLAND_NEXT_TASKBARTRAYMENU_H
 #define CLASSTOPLAND_NEXT_TASKBARTRAYMENU_H
 
+#include "../Core/Model/TrayMenuConfig.h"
 #include <ElaWidget.h>
 #include <QJsonArray>
+#include <QList>
 
 class QAbstractButton;
 class ElaIconButton;
+class ElaPushButton;
 class QScrollArea;
 class QGridLayout;
+class QVBoxLayout;
 class QCloseEvent;
 class QHideEvent;
 class QParallelAnimationGroup;
 class QPropertyAnimation;
 class QResizeEvent;
 class ElaText;
+
+namespace TrayMenuInternal {
+class ReorderList;
+}
 
 class TaskbarTrayMenu : public ElaWidget
 {
@@ -35,6 +43,9 @@ public:
         QString name;
         QString detail;
     };
+    void setTrayMenuConfig(const TrayMenuConfig& config);
+    void confirmLayoutSaved(const TrayMenuConfig& config);
+    void showLayoutSaveError(const QString& message);
     void setPluginButtons(const QJsonArray& buttons);
     void setScheduleChoices(const QList<ScheduleChoice>& choices, const QString& selectedId);
     void setScheduleStatus(const QString& status, bool courseViewsEnabled);
@@ -45,6 +56,7 @@ public:
     void showMenu(const QRect& trayGeometry);
     void hideMenu();
     void setOnboardingActive(bool active);
+    bool isEditing() const { return editing_; }
 
 Q_SIGNALS:
     void restartRequested();
@@ -59,6 +71,7 @@ Q_SIGNALS:
     void weekScheduleRequested(const QString& id);
     void swapWindowRequested();
     void rescheduleWindowRequested();
+    void trayMenuConfigSaveRequested(const TrayMenuConfig& config);
 
 protected:
     bool event(QEvent* event) override;
@@ -69,25 +82,82 @@ protected:
 
 private:
     void initUI();
+    void buildEditorUI();
+    void rebuildNormalView();
+    void rebuildSections();
+    void rebuildBuiltinShortcuts();
+    void rebuildPluginShortcuts();
+    void rebuildTabOrder();
+    void enterEditMode();
+    void exitEditMode(bool discardDraft);
+    void refreshEditorUI();
+    void refreshLayoutOptionStyles();
+    void refreshEditorLists();
+    void ensureDraftPluginEntries();
+    void moveSection(int from, int to);
+    void toggleSectionVisible(int index);
+    void moveShortcut(int from, int to);
+    void toggleShortcutVisible(int index);
+    void movePluginButton(int fromRuntimeIndex, int toRuntimeIndex);
+    void togglePluginButtonVisible(int runtimeIndex);
+    void resetDraftToDefault();
+    void handleEscape();
     void scheduleDismissal();
     void updateAutomaticCard();
     void requestWeekSchedule(const QString& id);
     void startTransition(const QPoint& position, qreal opacity, int duration);
+
+    TrayMenuConfig trayConfig_;
+    TrayMenuConfig draftConfig_;
+    bool editing_ = false;
+
     ElaText* applicationIcon_ = nullptr;
     QWidget* footer_ = nullptr;
+    QWidget* normalFooter_ = nullptr;
+    QWidget* editFooter_ = nullptr;
     QWidget* bodyContent_ = nullptr;
     QScrollArea* bodyScroll_ = nullptr;
-    QScrollArea* scheduleScroll_ = nullptr;
+    QVBoxLayout* sectionsLayout_ = nullptr;
+
+    QWidget* shortcutsGroup_ = nullptr;
+    QVBoxLayout* shortcutsLayout_ = nullptr;
+    QGridLayout* shortcutsGrid_ = nullptr;
+
     QWidget* pluginGroup_ = nullptr;
+    QVBoxLayout* pluginLayout_ = nullptr;
     QGridLayout* pluginGrid_ = nullptr;
     QJsonArray pluginButtons_;
+
+    QWidget* scheduleGroup_ = nullptr;
+    QVBoxLayout* scheduleGroupLayout_ = nullptr;
+    QScrollArea* scheduleScroll_ = nullptr;
     QGridLayout* scheduleLayout_ = nullptr;
     QAbstractButton* automaticCard_ = nullptr;
     ElaText* scheduleEmpty_ = nullptr;
     ElaText* scheduleMore_ = nullptr;
     ElaText* scheduleError_ = nullptr;
-    ElaIconButton* quitButton_ = nullptr;
     QList<QAbstractButton*> scheduleCards_;
+
+    ElaIconButton* editLayoutButton_ = nullptr;
+    ElaIconButton* restartButton_ = nullptr;
+    ElaIconButton* quitButton_ = nullptr;
+
+    QScrollArea* editorScroll_ = nullptr;
+    QWidget* editorContent_ = nullptr;
+    QList<ElaPushButton*> columnButtons_;
+    QList<ElaPushButton*> densityButtons_;
+    TrayMenuInternal::ReorderList* sectionEditorList_ = nullptr;
+    TrayMenuInternal::ReorderList* shortcutEditorList_ = nullptr;
+    TrayMenuInternal::ReorderList* pluginEditorList_ = nullptr;
+    QWidget* pluginEditorCard_ = nullptr;
+    ElaText* shortcutsHiddenHint_ = nullptr;
+    ElaText* pluginsHiddenHint_ = nullptr;
+    ElaText* editorNotice_ = nullptr;
+    ElaText* editorError_ = nullptr;
+    ElaPushButton* resetLayoutButton_ = nullptr;
+    ElaPushButton* cancelLayoutButton_ = nullptr;
+    ElaPushButton* saveLayoutButton_ = nullptr;
+
     QString selectedScheduleId_;
     QString scheduleStatus_;
     bool courseViewsEnabled_ = true;

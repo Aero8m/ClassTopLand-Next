@@ -16,6 +16,7 @@
 #include "tabs/WindowInterceptionSettingsTab.h"
 
 #include <QScreen>
+#include <QShowEvent>
 #include <algorithm>
 #include <utility>
 
@@ -25,7 +26,7 @@ SettingsWindow::SettingsWindow(WindowInterceptionService* interception, CourseBa
     : audio_(audio), pages_(std::make_unique<AppUi::LazyPages>(this)), registry_(registry), cloud_(cloud),
       agent_(std::move(agent)), update_(update), interception_(interception)
 {
-    setIsDefaultClosed(false);
+    AppUi::configureMainWindow(this, tr("设置"));
     connect(this, &ElaWindow::closeButtonClicked, this, [this] { close(); });
     initUI(automation);
 }
@@ -34,19 +35,6 @@ SettingsWindow::~SettingsWindow() = default;
 
 void SettingsWindow::initUI(AutomationService* automation)
 {
-    // init window properties
-    setWindowTitle("设置");
-    setWindowButtonFlag(ElaAppBarType::StayTopButtonHint,false);
-    setWindowButtonFlag(ElaAppBarType::RouteBackButtonHint,false);
-    setWindowButtonFlag(ElaAppBarType::RouteForwardButtonHint,false);
-    setWindowButtonFlag(ElaAppBarType::ThemeChangeButtonHint, false);
-
-    // init tabs
-    setUserInfoCardVisible(false);
-    setNavigationBarDisplayMode(ElaNavigationType::Maximal);
-    setIsAllowPageOpenInNewWindow(false);
-    resize(AppUi::defaultWindowSize);
-    setMinimumSize(AppUi::defaultWindowSize);
     pages_->add(QStringLiteral("profiles"), tr("档案管理"), ElaIconType::FileLines, [this](QWidget* host) {
         profileTab_ = new ProfileSettingsTab(host);
         connect(profileTab_, &ProfileSettingsTab::profileEditorRequested, this, &SettingsWindow::profileEditorRequested);
@@ -225,4 +213,10 @@ void SettingsWindow::closeEvent(QCloseEvent* event)
 {
     ElaWindow::closeEvent(event);
     if (event->isAccepted()) emit closed();
+}
+
+void SettingsWindow::showEvent(QShowEvent* event)
+{
+    ElaWindow::showEvent(event);
+    AppUi::syncWindowBackdropOnShow(this);
 }

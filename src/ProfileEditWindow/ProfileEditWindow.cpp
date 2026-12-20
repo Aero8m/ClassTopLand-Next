@@ -28,17 +28,7 @@ ProfileEditWindow::~ProfileEditWindow() = default;
 void ProfileEditWindow::initUI()
 {
     using namespace AppUi;
-    setWindowTitle(tr("档案编辑"));
-    resize(850, 550);
-    setMinimumSize(850, 550);
-    setNavigationBarDisplayMode(ElaNavigationType::Maximal);
-    setUserInfoCardVisible(false);
-    setIsAllowPageOpenInNewWindow(false);
-    setWindowButtonFlag(ElaAppBarType::StayTopButtonHint, false);
-    setWindowButtonFlag(ElaAppBarType::RouteBackButtonHint, false);
-    setWindowButtonFlag(ElaAppBarType::RouteForwardButtonHint, false);
-    setWindowButtonFlag(ElaAppBarType::ThemeChangeButtonHint, false);
-    setIsDefaultClosed(false);
+    configureMainWindow(this, tr("档案编辑"));
     connect(this, &ElaWindow::closeButtonClicked, this, [this] { close(); });
     pages_->add(QStringLiteral("info"), tr("基本信息"), ElaIconType::FileLines, [this](QWidget* host) {
         return new ProfileInfoTab(session_, host);
@@ -154,13 +144,5 @@ void ProfileEditWindow::closeEvent(QCloseEvent* event)
 void ProfileEditWindow::showEvent(QShowEvent* event)
 {
     ElaWindow::showEvent(event);
-#ifdef Q_OS_WIN
-    const auto mode = eApp->getWindowDisplayMode();
-    if (mode != ElaApplicationType::Normal && mode != ElaApplicationType::ElaMica) {
-        // Qt can reset the native theme on reopening. Reapply both the backdrop
-        // and its theme through Ela's public API without changing the app theme.
-        eApp->syncWindowDisplayMode(this, false);
-        eApp->syncWindowDisplayMode(this, true);
-    }
-#endif
+    AppUi::syncWindowBackdropOnShow(this);
 }

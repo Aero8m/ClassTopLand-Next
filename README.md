@@ -115,10 +115,12 @@ Start-Process -FilePath .\ClassTopLand-Next.exe -RedirectStandardOutput .\classt
 ## 贡献者
 - GPT 6.1 Sol
 - GPT 6.2 Sol
-- DeepSeek V4.1 Flash
+- GPT 6.3 Astra
+- DeepSeek V4.1 Flash 0910
 - DeepSeek V4.1 Flash 1017
+- DeepSeek V4.1 Flash 1214
 - Gemini 4 Hydrogen
-
+- Gemini 4 Neon
 ## 许可证
 
 本项目采用 [GNU General Public License v2](./LICENSE) 开源。复制、修改或分发本项目时，请遵守许可证中的相应条款。

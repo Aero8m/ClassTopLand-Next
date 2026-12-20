@@ -21,28 +21,24 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
 {
     using namespace AppUi;
     setObjectName(QStringLiteral("cloudSettingsTab"));
-    auto* layout = page(this, tr("集控"), 24);
-    const auto row = [this](QVBoxLayout* body, const QString& title, QWidget* editor,
-                            const QString& name) {
-        auto* line = new QHBoxLayout;
-        line->setSpacing(16);
-        line->addWidget(text(title, this), 1);
+    auto* layout = page(this, tr("集控"));
+    const auto row = [](QVBoxLayout* body, const QString& title, QWidget* editor,
+                        const QString& name, const QString& description = {}) {
         editor->setObjectName(name);
         editor->setAccessibleName(title);
-        line->addWidget(editor);
-        body->addLayout(line);
+        addRow(body, title, editor, description);
     };
 
     auto* server = section(layout, tr("服务器与配对"));
     auto* originBox = new QWidget(this);
     auto* originLayout = new QHBoxLayout(originBox);
     originLayout->setContentsMargins(0, 0, 0, 0);
-    originLayout->setSpacing(8);
+    originLayout->setSpacing(Metrics::ActionSpacing);
     origin_ = new ElaLineEdit(originBox);
-    origin_->setFixedWidth(320);
+    origin_->setMinimumWidth(200);
     origin_->setPlaceholderText(QString::fromLatin1(Cloud::kDefaultOrigin));
-    originSave_ = button(tr("保存"), originBox);
-    originLayout->addWidget(origin_);
+    originSave_ = compactButton(tr("保存"), originBox);
+    originLayout->addWidget(origin_, 1);
     originLayout->addWidget(originSave_);
     row(server, tr("服务器地址"), originBox, QStringLiteral("cloudOriginBox"));
 
@@ -52,32 +48,25 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     auto* codeBox = new QWidget(this);
     auto* codeLayout = new QHBoxLayout(codeBox);
     codeLayout->setContentsMargins(0, 0, 0, 0);
-    codeLayout->setSpacing(8);
+    codeLayout->setSpacing(Metrics::ActionSpacing);
     code_ = new ElaLineEdit(codeBox);
-    code_->setFixedWidth(220);
+    code_->setMinimumWidth(180);
     code_->setMaxLength(12);
     code_->setPlaceholderText(tr("12 位配对码"));
-    pair_ = button(tr("配对"), codeBox);
-    primary(pair_);
-    codeLayout->addWidget(code_);
+    pair_ = compactButton(tr("配对"), codeBox, true);
+    codeLayout->addWidget(code_, 1);
     codeLayout->addWidget(pair_);
-    row(server, tr("配对码"), codeBox, QStringLiteral("cloudPairBox"));
-    auto* serverHint = text(
+    row(server, tr("配对码"), codeBox, QStringLiteral("cloudPairBox"),
         tr("配对码由管理员在集控网页生成，有效期 10 分钟。首次配对会创建并切换到云端档案（需重启一次）。"
-           "重新配对时，请使用原设备详情页生成的配对码。"),
-        this, 12);
-    serverHint->setWordWrap(true);
-    server->addWidget(serverHint);
+           "重新配对时，请使用原设备详情页生成的配对码。"));
 
     auto* statusCard = section(layout, tr("同步状态"));
-    status_ = text(tr("未配对"), this, 16);
+    status_ = text(tr("未配对"), this, Metrics::SectionTitleSize);
     statusCard->addWidget(status_);
-    detail_ = text(QString(), this, 12);
-    detail_->setWordWrap(true);
+    detail_ = caption(QString(), this);
     statusCard->addWidget(detail_);
     auto* profileLine = new QHBoxLayout;
-    profile_ = text(QString(), this, 12);
-    profile_->setWordWrap(true);
+    profile_ = caption(QString(), this);
     switch_ = button(tr("切换为当前档案"), this);
     profileLine->addWidget(profile_, 1);
     profileLine->addWidget(switch_);
@@ -93,6 +82,7 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     pluginInstall_ = new ElaToggleSwitch(this);
     row(management, tr("允许静默安装市场插件"), pluginInstall_, QStringLiteral("cloudPluginInstall"));
     auto* managementLine = new QHBoxLayout;
+    managementLine->setSpacing(Metrics::ActionSpacing);
     unbind_ = button(tr("解除绑定"), this);
     reset_ = button(tr("重置集控状态"), this);
     managementLine->addWidget(unbind_);
@@ -102,9 +92,7 @@ CloudSettingsTab::CloudSettingsTab(CloudSyncService* cloud, QWidget* parent)
     reset_->hide();
 
     const auto addHint = [this, layout](const QString& value) {
-        auto* hint = text(value, this, 12);
-        hint->setWordWrap(true);
-        layout->addWidget(hint);
+        layout->addWidget(caption(value, this));
     };
     addHint(tr("设备凭证只保存在本机 cloud/state.json，不会写入主配置或导出档案；非本机服务器必须使用 https://，"
                "本机联调可使用 http://127.0.0.1。"));

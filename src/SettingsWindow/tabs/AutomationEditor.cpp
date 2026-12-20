@@ -45,14 +45,6 @@ const QStringList operators{QStringLiteral("=="), QStringLiteral("!="), QStringL
                             QStringLiteral(">="), QStringLiteral("<"), QStringLiteral("<="),
                             QStringLiteral("contains")};
 
-ElaPushButton* compactButton(const QString& title, QWidget* parent, bool accent = false)
-{
-    auto* result = button(title, parent, accent);
-    result->setMinimumWidth(qMax(36, result->fontMetrics().horizontalAdvance(title) + 28));
-    result->setFixedHeight(32);
-    return result;
-}
-
 void setTextWeight(ElaText* label, QFont::Weight weight)
 {
     auto font = label->font();
@@ -893,7 +885,7 @@ void NodeEditor::buildMenu()
     menu_ = new ElaMenu(this);
     const auto categories = categoryOrder(tests_);
     for (const auto& category : categories) {
-        QMenu* submenu = nullptr;
+        ElaMenu* submenu = nullptr;
         for (int i = 0; i < choices_.size(); ++i) {
             const auto& choice = choices_[i];
             if (categoryOf(choice.id, tests_, choice.pluginChoice) != category) continue;
@@ -2138,21 +2130,13 @@ RuleEditor::RuleEditor(const QJsonArray& plugins, QWidget* parent) : QWidget(par
     header->addLayout(tools);
     root->addLayout(header);
 
-    d_->error = text({}, this, 12);
+    d_->error = errorText({}, this);
     d_->error->setObjectName(QStringLiteral("automationRuleError"));
-    d_->error->setWordWrap(true);
     d_->error->hide();
     root->addWidget(d_->error);
 
-    d_->scroll = new ElaScrollArea(this);
+    d_->scroll = transparentScrollArea(this);
     d_->scroll->setObjectName(QStringLiteral("automationRuleScroll"));
-    d_->scroll->setWidgetResizable(true);
-    d_->scroll->setFrameShape(QFrame::NoFrame);
-    d_->scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    d_->scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    d_->scroll->setStyleSheet(QStringLiteral("#automationRuleScroll { background: transparent; border: 0; }"));
-    d_->scroll->viewport()->setAutoFillBackground(false);
-    enableTouchScrolling(d_->scroll);
     root->addWidget(d_->scroll, 1);
 
     d_->footer = new QWidget(this);
@@ -2160,7 +2144,7 @@ RuleEditor::RuleEditor(const QJsonArray& plugins, QWidget* parent) : QWidget(par
     auto* footer = new QHBoxLayout(d_->footer);
     footer->setContentsMargins(0, 4, 0, 0);
     footer->setSpacing(8);
-    d_->dirtyLabel = text(QStringLiteral("有未保存的修改"), d_->footer, 12);
+    d_->dirtyLabel = caption(QStringLiteral("有未保存的修改"), d_->footer);
     d_->dirtyLabel->setObjectName(QStringLiteral("automationDirtyLabel"));
     footer->addWidget(d_->dirtyLabel, 1);
     d_->discard = compactButton(QStringLiteral("放弃"), d_->footer);

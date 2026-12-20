@@ -46,9 +46,7 @@ QString componentName(CourseBarComponentType type)
 
 ElaPushButton* smallButton(const QString& title, const QString& accessible, QWidget* parent)
 {
-    auto* button = new ElaPushButton(title, parent);
-    button->setFixedWidth(title.size() > 1 ? 64 : 36);
-    button->setBorderRadius(6);
+    auto* button = AppUi::compactButton(title, parent);
     button->setAccessibleName(accessible);
     button->setToolTip(accessible);
     return button;
@@ -187,44 +185,27 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
 {
     using namespace AppUi;
     setObjectName(QStringLiteral("courseBarSettingsTab"));
-    auto* layout = page(this, tr("课程条"), 24);
+    auto* layout = page(this, tr("课程条"));
     auto* basics = section(layout, tr("基本设置"));
-    auto* enableRow = new QHBoxLayout;
-    enableRow->addWidget(text(tr("启用课程条"), this));
-    enableRow->addStretch();
     enableSwitch_ = new ElaToggleSwitch(this);
     enableSwitch_->setObjectName(QStringLiteral("courseBarEnableSwitch"));
     enableSwitch_->setAccessibleName(tr("启用课程条"));
-    enableRow->addWidget(enableSwitch_);
-    basics->addLayout(enableRow);
-    auto* uiAccessRow = new QHBoxLayout;
-    uiAccessRow->addWidget(text(tr("增强置顶"), this));
-    uiAccessRow->addStretch();
+    addRow(basics, tr("启用课程条"), enableSwitch_);
     uiAccessSwitch_ = new ElaToggleSwitch(this);
     uiAccessSwitch_->setObjectName(QStringLiteral("courseBarUiAccessSwitch"));
     uiAccessSwitch_->setAccessibleName(tr("UIAccess 增强置顶"));
-    uiAccessRow->addWidget(uiAccessSwitch_);
-    basics->addLayout(uiAccessRow);
-    basics->addWidget(text(tr("切换后自动重启，开启时需管理员授权。"), this, 12));
-    uiAccessStatus_ = text({}, this, 12);
+    addRow(basics, tr("增强置顶"), uiAccessSwitch_, tr("切换后自动重启，开启时需管理员授权。"));
+    uiAccessStatus_ = caption({}, this);
     uiAccessStatus_->setObjectName(QStringLiteral("courseBarUiAccessStatus"));
     basics->addWidget(uiAccessStatus_);
-    auto* heightRow = new QHBoxLayout;
-    heightRow->addWidget(text(tr("课程条高度"), this));
-    heightRow->addStretch();
     heightSpin_ = new ElaSpinBox(this);
     heightSpin_->setObjectName(QStringLiteral("courseBarHeightSpin"));
     heightSpin_->setAccessibleName(tr("课程条高度"));
     heightSpin_->setRange(1, std::numeric_limits<int>::max());
     heightSpin_->setSuffix(QStringLiteral(" px"));
     heightSpin_->setKeyboardTracking(false);
-    heightSpin_->setFixedWidth(150);
-    heightRow->addWidget(heightSpin_);
-    basics->addLayout(heightRow);
+    addRow(basics, tr("课程条高度"), heightSpin_);
 
-    auto* componentSpacingRow = new QHBoxLayout;
-    componentSpacingRow->addWidget(text(tr("控件间距"), this));
-    componentSpacingRow->addStretch();
     componentSpacingSpin_ = new ElaSpinBox(this);
     componentSpacingSpin_->setObjectName(QStringLiteral("courseBarComponentSpacingSpin"));
     componentSpacingSpin_->setAccessibleName(tr("控件间距"));
@@ -232,19 +213,17 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     componentSpacingSpin_->setRange(0, CourseBarConfig::MaximumSpacing);
     componentSpacingSpin_->setSuffix(QStringLiteral(" px"));
     componentSpacingSpin_->setKeyboardTracking(false);
-    componentSpacingSpin_->setFixedWidth(150);
-    componentSpacingRow->addWidget(componentSpacingSpin_);
-    basics->addLayout(componentSpacingRow);
+    addRow(basics, tr("控件间距"), componentSpacingSpin_);
 
     const QString scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
     CourseBarAppearanceEditor::addSection(layout, this, registry_);
 
     auto* previewBody = section(layout, tr("布局预览"));
-    previewStatus_ = text({}, this, 12);
+    previewStatus_ = caption({}, this);
     previewStatus_->setObjectName(QStringLiteral("courseBarPreviewStatus"));
     previewBody->addWidget(previewStatus_);
     auto* previewRow = new QHBoxLayout;
-    previewRow->setSpacing(8);
+    previewRow->setSpacing(Metrics::ActionSpacing);
     auto* handle = text(tr("收起"), this);
     handle->setAlignment(Qt::AlignCenter);
     handle->setFixedWidth(40);
@@ -259,8 +238,8 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     previewBody->addLayout(previewRow);
 
     auto* retainedHeader = new QHBoxLayout;
-    retainedHeader->setSpacing(8);
-    retainedSummary_ = text({}, this, 12);
+    retainedHeader->setSpacing(Metrics::ActionSpacing);
+    retainedSummary_ = caption({}, this);
     retainedSummary_->setObjectName(QStringLiteral("courseBarRetainedSummary"));
     retainedHeader->addWidget(retainedSummary_, 1);
     retainedToggle_ = smallButton(tr("管理 ▾"), tr("展开“收起后仍显示”组件清单"), this);
@@ -272,8 +251,8 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     auto* retainedLayout = new QVBoxLayout(retainedContent_);
     retainedLayout->setContentsMargins(0, 0, 0, 0);
     retainedLayout->setSpacing(8);
-    retainedLayout->addWidget(text(tr("只影响点击左侧“收起”后的显示；关闭“启用课程条”仍会隐藏全部。"),
-                                   retainedContent_, 12));
+    retainedLayout->addWidget(caption(tr("只影响点击左侧“收起”后的显示；关闭“启用课程条”仍会隐藏全部。"),
+                                      retainedContent_));
     retainedListLayout_ = new QVBoxLayout;
     retainedListLayout_->setSpacing(6);
     retainedLayout->addLayout(retainedListLayout_);
@@ -285,16 +264,18 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     setRetainedExpanded(false);
 
     auto* body = section(layout, tr("组件管理"));
-    auto* addRow = new QHBoxLayout;
-    addRow->addWidget(text(tr("添加组件"), this));
+    auto* addRowLayout = new QHBoxLayout;
+    addRowLayout->setSpacing(Metrics::ActionSpacing);
+    addRowLayout->addWidget(text(tr("添加组件"), this));
     typeCombo_ = new ElaComboBox(this);
+    typeCombo_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     typeCombo_->setObjectName(QStringLiteral("courseBarComponentType"));
     typeCombo_->setAccessibleName(tr("添加的组件类型"));
     typeCombo_->addItem(tr("日期"), static_cast<int>(CourseBarComponentType::Date));
     typeCombo_->addItem(tr("课程查看"), static_cast<int>(CourseBarComponentType::CourseView));
     typeCombo_->addItem(tr("文本提示"), static_cast<int>(CourseBarComponentType::TextTip));
     typeCombo_->addItem(tr("倒计时"), static_cast<int>(CourseBarComponentType::Countdown));
-    addRow->addWidget(typeCombo_, 1);
+    addRowLayout->addWidget(typeCombo_, 1);
     if (registry_) {
         typeCombo_->clear(); const auto types = registry_->types();
         for (auto it = types.begin(); it != types.end(); ++it) typeCombo_->addItem(it.value(), it.key());
@@ -306,14 +287,14 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     }
     auto* add = button(tr("添加"), this, true);
     add->setObjectName(QStringLiteral("addCourseBarComponent"));
-    addRow->addWidget(add);
-    body->addLayout(addRow);
+    addRowLayout->addWidget(add);
+    body->addLayout(addRowLayout);
     components_ = new CourseBarComponentList(false, scope, this);
     components_->setObjectName(QStringLiteral("courseBarComponents"));
     components_->setAccessibleName(tr("课程条组件列表"));
     components_->setToolTip(tr("拖动组件或使用箭头调整顺序"));
     body->addWidget(components_);
-    emptyLabel_ = text(tr("暂无组件"), this, 12);
+    emptyLabel_ = caption(tr("暂无组件"), this);
     body->addWidget(emptyLabel_);
 
     auto* footer = new QHBoxLayout;
@@ -450,7 +431,7 @@ void CourseBarSettingsTab::refreshRetained()
         });
     }
     if (config_.components.isEmpty())
-        retainedListLayout_->addWidget(text(tr("尚未添加组件"), retainedContent_, 12));
+        retainedListLayout_->addWidget(caption(tr("尚未添加组件"), retainedContent_));
     retainedSummary_->setText(retained.isEmpty()
         ? tr("收起后仅保留收起按钮")
         : tr("收起后仍显示：%1").arg(retained.join(tr("、"))));
@@ -602,15 +583,19 @@ void CourseBarSettingsTab::setUiAccessSwitching(bool switching)
 
 void CourseBarSettingsTab::refreshTheme()
 {
-    const bool dark = eTheme->getThemeMode() == ElaThemeType::Dark;
-    const QString accent = ThemeManager::instance().themeColor().name();
+    const auto mode = eTheme->getThemeMode();
+    const QString textCol = ElaThemeColor(mode, BasicText).name(QColor::HexArgb);
+    const QString baseCol = ElaThemeColor(mode, BasicBase).name(QColor::HexArgb);
+    const QString borderCol = ElaThemeColor(mode, BasicBorder).name(QColor::HexArgb);
+    const QString hoverCol = ElaThemeColor(mode, BasicHover).name(QColor::HexArgb);
+    const QString accent = ElaThemeColor(mode, PrimaryNormal).name(QColor::HexArgb);
     const QString style = QStringLiteral(
         "QListWidget { background: transparent; color: %1; outline: none; }"
-        "QListWidget::item { background: %2; border: 1px solid %3; border-radius: 6px; }"
+        "QListWidget::item { background: %2; border: 1px solid %3; border-radius: %6px; }"
         "QListWidget::item:selected { color: %1; border: 2px solid %4; }"
         "QListWidget::item:hover { background: %5; }")
-        .arg(dark ? "#f0f0f0" : "#202020", dark ? "#343434" : "#f7f7f7",
-             dark ? "#555555" : "#dedede", accent, dark ? "#414141" : "#eeeeee");
+        .arg(textCol, baseCol, borderCol, accent, hoverCol)
+        .arg(AppUi::Metrics::CardRadius);
     preview_->setStyleSheet(style);
     components_->setStyleSheet(style);
 }
@@ -656,12 +641,10 @@ void CourseBarSettingsTab::showComponentSettings(int index)
     dialog->setIsFixedSize(true);
     dialog->setWindowButtonFlags(ElaAppBarType::CloseButtonHint);
     auto* layout = new QVBoxLayout(dialog);
-    layout->setContentsMargins(24, 20, 24, 20);
-    layout->setSpacing(14);
-    layout->addWidget(text(tr("第 %1 个组件 · 课程查看").arg(index + 1), dialog, 16));
-    auto* spacingRow = new QHBoxLayout;
-    spacingRow->addWidget(text(tr("课程间距"), dialog));
-    spacingRow->addStretch();
+    layout->setContentsMargins(Metrics::PageHorizontalMargin, Metrics::PageVerticalMargin,
+                               Metrics::PageHorizontalMargin, Metrics::PageVerticalMargin);
+    layout->setSpacing(Metrics::CardSpacing);
+    layout->addWidget(text(tr("第 %1 个组件 · 课程查看").arg(index + 1), dialog, Metrics::SectionTitleSize));
     auto* spacing = new ElaSpinBox(dialog);
     spacing->setObjectName(QStringLiteral("courseBarCourseSpacing_%1").arg(index));
     spacing->setAccessibleName(tr("课程间距"));
@@ -669,12 +652,10 @@ void CourseBarSettingsTab::showComponentSettings(int index)
     spacing->setRange(0, CourseBarConfig::MaximumSpacing);
     spacing->setSuffix(QStringLiteral(" px"));
     spacing->setKeyboardTracking(false);
-    spacing->setFixedWidth(140);
     spacing->setValue(config_.components.at(index).courseSpacing);
-    spacingRow->addWidget(spacing);
-    layout->addLayout(spacingRow);
-    auto* actualSpacing = text(tr("当前间距：%1 px")
-        .arg(CourseBarMetrics(config_.height, spacing->value()).courseSpacing()), dialog, 12);
+    addRow(layout, tr("课程间距"), spacing);
+    auto* actualSpacing = caption(tr("当前间距：%1 px")
+        .arg(CourseBarMetrics(config_.height, spacing->value()).courseSpacing()), dialog);
     layout->addWidget(actualSpacing);
     auto* footer = new QHBoxLayout;
     footer->addStretch();

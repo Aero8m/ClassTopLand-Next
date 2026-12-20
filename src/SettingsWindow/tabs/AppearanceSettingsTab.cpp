@@ -17,54 +17,38 @@ AppearanceSettingsTab::AppearanceSettingsTab(QWidget* parent) : ElaScrollPage(pa
 {
     using namespace AppUi;
     setObjectName(QStringLiteral("appearanceSettingsTab"));
-    auto* layout = page(this, tr("外观"), 24);
-    auto* body = card(layout);
-    auto* row = new QHBoxLayout;
-    row->setSpacing(20);
-    row->addWidget(text(tr("主题色"), this), 1);
+    auto* layout = page(this, tr("外观"));
+    auto* body = section(layout, tr("界面外观"));
 
-    auto* systemColor = button(tr("使用系统主题色"), this);
+    auto* colorControls = new QWidget(this);
+    auto* colorLayout = new QHBoxLayout(colorControls);
+    colorLayout->setContentsMargins(0, 0, 0, 0);
+    colorLayout->setSpacing(Metrics::ActionSpacing);
+    auto* systemColor = button(tr("使用系统主题色"), colorControls);
     systemColor->setObjectName(QStringLiteral("useSystemThemeColor"));
     systemColor->setToolTip(tr("将当前系统强调色保存为主题色"));
-    row->addWidget(systemColor, 0, Qt::AlignVCenter);
+    colorLayout->addWidget(systemColor, 0, Qt::AlignVCenter);
 
-    colorButton_ = new ElaPushButton(this);
+    colorButton_ = new ElaPushButton(colorControls);
     colorButton_->setObjectName(QStringLiteral("themeColorButton"));
     colorButton_->setAccessibleName(tr("选择主题色"));
-    colorButton_->setFixedWidth(64);
-    colorButton_->setBorderRadius(6);
+    colorButton_->setFixedSize(64, ElaWidgetToolsSize::DefaultControlHeight);
+    colorButton_->setBorderRadius(Metrics::ControlRadius);
     colorButton_->setCursor(Qt::PointingHandCursor);
-    row->addWidget(colorButton_, 0, Qt::AlignVCenter);
-    body->addLayout(row);
+    colorLayout->addWidget(colorButton_, 0, Qt::AlignVCenter);
+    addRow(body, tr("主题色"), colorControls);
 
-    auto* modeBody = card(layout);
-    auto* modeRow = new QHBoxLayout;
-    modeRow->setSpacing(20);
-    modeRow->addWidget(text(tr("深浅模式"), this), 1);
     modeCombo_ = new ElaComboBox(this);
     modeCombo_->setObjectName(QStringLiteral("themeModeCombo"));
     modeCombo_->setAccessibleName(tr("深浅模式"));
-    modeCombo_->setFixedWidth(180);
     modeCombo_->addItem(tr("跟随系统"), static_cast<int>(AppearanceThemeMode::System));
     modeCombo_->addItem(tr("浅色"), static_cast<int>(AppearanceThemeMode::Light));
     modeCombo_->addItem(tr("深色"), static_cast<int>(AppearanceThemeMode::Dark));
-    modeRow->addWidget(modeCombo_, 0, Qt::AlignVCenter);
-    modeBody->addLayout(modeRow);
+    addRow(body, tr("深浅模式"), modeCombo_);
 
-    auto* effectBody = card(layout);
-    auto* effectRow = new QHBoxLayout;
-    effectRow->setSpacing(20);
-    auto* effectDescription = new QVBoxLayout;
-    effectDescription->setSpacing(6);
-    effectDescription->addWidget(text(tr("窗口效果"), this));
-    windowEffectDescription_ = text({}, this, 12);
-    windowEffectDescription_->setObjectName(QStringLiteral("windowEffectDescription"));
-    effectDescription->addWidget(windowEffectDescription_);
-    effectRow->addLayout(effectDescription, 1);
     windowEffectCombo_ = new ElaComboBox(this);
     windowEffectCombo_->setObjectName(QStringLiteral("windowEffectCombo"));
     windowEffectCombo_->setAccessibleName(tr("窗口效果"));
-    windowEffectCombo_->setFixedWidth(180);
     windowEffectCombo_->setMaxVisibleItems(6);
     windowEffectCombo_->addItem(QStringLiteral("Normal"), static_cast<int>(AppearanceWindowEffect::Normal));
     windowEffectCombo_->addItem(QStringLiteral("ElaMica"), static_cast<int>(AppearanceWindowEffect::ElaMica));
@@ -80,8 +64,9 @@ AppearanceSettingsTab::AppearanceSettingsTab(QWidget* parent) : ElaScrollPage(pa
         if (!reason.isEmpty()) windowEffectCombo_->setItemData(i, reason, Qt::ToolTipRole);
         if (effectModel && !reason.isEmpty()) effectModel->item(i)->setEnabled(false);
     }
-    effectRow->addWidget(windowEffectCombo_, 0, Qt::AlignVCenter);
-    effectBody->addLayout(effectRow);
+    auto* effectRow = addRow(body, tr("窗口效果"), windowEffectCombo_);
+    windowEffectDescription_ = effectRow->findChild<ElaText*>(QStringLiteral("_ctlRowDescription"));
+    if (windowEffectDescription_) windowEffectDescription_->setObjectName(QStringLiteral("windowEffectDescription"));
     layout->addStretch();
 
     connect(colorButton_, &ElaPushButton::clicked, this, &AppearanceSettingsTab::chooseColor);

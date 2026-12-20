@@ -2,6 +2,7 @@
 #include "../ProfileEditSession.h"
 #include "../../Ui/UiWidgets.h"
 #include <ElaComboBox.h>
+#include <ElaFlowLayout.h>
 #include <ElaLineEdit.h>
 #include <ElaMessageBar.h>
 #include <ElaPushButton.h>
@@ -28,38 +29,39 @@ SchedulesTab::SchedulesTab(ProfileEditSession* session, QWidget* parent) : ElaSc
 {
     using namespace AppUi;
     auto* layout = page(this, tr("课表管理"));
-    auto* settings = card(layout);
-    settings->addWidget(text(tr("周课表")));
-    weeks_ = new ElaComboBox; weeks_->setAccessibleName(tr("周课表")); settings->addWidget(weeks_);
+    auto* settings = section(layout, tr("周课表"));
+    weeks_ = new ElaComboBox; weeks_->setAccessibleName(tr("周课表"));
+    weeks_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+    settings->addWidget(weeks_);
     weeks_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     auto* weekActions = new QHBoxLayout;
+    weekActions->setSpacing(Metrics::ActionSpacing);
     auto* create = button(tr("新增课表"), nullptr, true);
     create->setObjectName(QStringLiteral("addWeekSchedule"));
-    editWeek_ = button(tr("编辑课表")); removeWeek_ = button(tr("删除课表")); mode_ = text({});
+    editWeek_ = button(tr("编辑课表")); removeWeek_ = button(tr("删除课表")); mode_ = caption({}, this);
     weekActions->addWidget(create); weekActions->addWidget(editWeek_); weekActions->addWidget(removeWeek_);
     weekActions->addStretch(); weekActions->addWidget(mode_); settings->addLayout(weekActions);
-    auto* courses = card(layout);
+    auto* courses = section(layout, tr("日课表与课程"));
     auto* days = new QHBoxLayout;
+    days->setSpacing(Metrics::ActionSpacing);
     weekdays_ = new ElaComboBox; weekdays_->addItems(dayNames()); weekdays_->setMinimumWidth(120);
+    weekdays_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     weekdays_->setAccessibleName(tr("适用星期"));
-    dayName_ = text({}); editDay_ = button(tr("编辑日课表")); removeDay_ = button(tr("移除星期"));
+    dayName_ = caption({}, this); editDay_ = compactButton(tr("编辑日课表")); removeDay_ = compactButton(tr("移除星期"));
     dayName_->setIsWrapAnywhere(true);
     days->addWidget(weekdays_); days->addWidget(dayName_, 1); courses->addLayout(days);
-    auto* courseActions = new QHBoxLayout;
-    courseActions->setSpacing(6);
-    add_ = button(tr("新增课程"), nullptr, true); edit_ = button(tr("编辑")); remove_ = button(tr("删除"));
-    for (auto* control : {editDay_, removeDay_, add_, edit_, remove_}) {
-        // Keep text padding while allowing the five actions to fit a compact window.
-        control->setMinimumWidth(qMax(80, control->fontMetrics().horizontalAdvance(control->text()) + 40));
-    }
-    courseActions->addWidget(add_); courseActions->addWidget(edit_); courseActions->addWidget(remove_);
-    courseActions->addStretch();
-    courseActions->addWidget(editDay_); courseActions->addWidget(removeDay_); courses->addLayout(courseActions);
-    empty_ = text(tr("暂无课程")); courses->addWidget(empty_);
+    auto* courseActions = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
+    courseActions->setIsAnimation(false);
+    add_ = compactButton(tr("新增课程"), nullptr, true); edit_ = compactButton(tr("编辑")); remove_ = compactButton(tr("删除"));
+    for (auto* control : {add_, edit_, remove_, editDay_, removeDay_}) courseActions->addWidget(control);
+    courses->addLayout(courseActions);
+    empty_ = caption(tr("暂无课程"), this); courses->addWidget(empty_);
     table_ = table(courses, {tr("序号"), tr("科目"), tr("开始时间"), tr("结束时间")}, model_);
-    auto* timeLines = card(layout, tr("应用时间线"));
+    auto* timeLines = section(layout, tr("应用时间线"));
     auto* lineActions = new QHBoxLayout;
+    lineActions->setSpacing(Metrics::ActionSpacing);
     lines_ = new ElaComboBox; lines_->setAccessibleName(tr("时间线"));
+    lines_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     lines_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     apply_ = button(tr("应用到当天")); lineActions->addWidget(lines_, 1); lineActions->addWidget(apply_); timeLines->addLayout(lineActions);
     layout->addStretch();

@@ -21,35 +21,31 @@ DesktopCountdownSettingsTab::DesktopCountdownSettingsTab(QWidget* parent) : ElaS
 {
     using namespace AppUi;
     setObjectName(QStringLiteral("desktopCountdownSettingsTab"));
-    auto* layout = page(this, tr("桌面倒计时"), 24);
+    auto* layout = page(this, tr("桌面倒计时"));
     auto* basics = section(layout, tr("基本设置"));
-    const auto row = [this](QVBoxLayout* body, const QString& title, QWidget* editor, const QString& name) {
-        auto* line = new QHBoxLayout;
-        line->setSpacing(16);
-        line->addWidget(text(title, this), 1);
+    const auto row = [](QVBoxLayout* body, const QString& title, QWidget* editor, const QString& name) {
         editor->setObjectName(name);
         editor->setAccessibleName(title);
-        line->addWidget(editor);
-        body->addLayout(line);
+        addRow(body, title, editor);
     };
     enable_ = new ElaToggleSwitch(this);
     row(basics, tr("启用桌面倒计时"), enable_, QStringLiteral("desktopCountdownEnable"));
-    label_ = new ElaLineEdit(this); label_->setFixedWidth(280);
+    label_ = new ElaLineEdit(this);
     row(basics, tr("中文事件名称"), label_, QStringLiteral("desktopCountdownLabelTag"));
-    english_ = new ElaLineEdit(this); english_->setFixedWidth(280);
+    english_ = new ElaLineEdit(this);
     row(basics, tr("英文事件名称"), english_, QStringLiteral("desktopCountdownEnglishTag"));
-    date_ = new ElaCalendarPicker(this); date_->setFixedWidth(198);
+    date_ = new ElaCalendarPicker(this);
     row(basics, tr("目标日期"), date_, QStringLiteral("desktopCountdownDate"));
     time_ = new TimePicker(QTime(0, 0), this);
     row(basics, tr("目标时间"), time_, QStringLiteral("desktopCountdownTime"));
-    precision_ = new ElaComboBox(this); precision_->setFixedWidth(198);
+    precision_ = new ElaComboBox(this);
     precision_->addItem(tr("毫秒（50ms 刷新）"), true);
     precision_->addItem(tr("秒（每秒刷新）"), false);
     row(basics, tr("显示精度"), precision_, QStringLiteral("desktopCountdownPrecision"));
     auto* placement = section(layout, tr("位置与大小"));
-    screen_ = new ElaComboBox(this); screen_->setFixedWidth(280);
+    screen_ = new ElaComboBox(this);
     row(placement, tr("显示屏"), screen_, QStringLiteral("desktopCountdownScreen"));
-    placement_ = new ElaComboBox(this); placement_->setFixedWidth(280);
+    placement_ = new ElaComboBox(this);
     placement_->addItem(tr("默认"), true);
     placement_->addItem(tr("自定义可见边距"), false);
     row(placement, tr("布局方式"), placement_, QStringLiteral("desktopCountdownPlacement"));
@@ -58,7 +54,6 @@ DesktopCountdownSettingsTab::DesktopCountdownSettingsTab(QWidget* parent) : ElaS
         control->setRange(minimum, maximum);
         control->setSuffix(suffix);
         control->setKeyboardTracking(false);
-        control->setFixedWidth(160);
         row(placement, title, control, name);
         return control;
     };

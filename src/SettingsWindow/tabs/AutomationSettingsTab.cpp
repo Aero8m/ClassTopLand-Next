@@ -162,7 +162,7 @@ public:
         nameFont_.setPixelSize(14);
         nameFont_.setWeight(QFont::Medium);
         summaryFont_ = font();
-        summaryFont_.setPixelSize(11);
+        summaryFont_.setPixelSize(AppUi::Metrics::CaptionTextSize);
 
         auto* outer = new QHBoxLayout(this);
         outer->setContentsMargins(12, 12, 10, 12);
@@ -257,25 +257,6 @@ private:
     ElaToggleSwitch* toggle_ = nullptr;
     bool selected_ = false;
 };
-
-class PaneDivider final : public QWidget
-{
-public:
-    explicit PaneDivider(QWidget* parent) : QWidget(parent)
-    {
-        setObjectName(QStringLiteral("automationPaneDivider"));
-        setFixedWidth(1);
-        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-        connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.fillRect(rect(), ElaThemeColor(eTheme->getThemeMode(), BasicBorder));
-    }
-};
 } // namespace
 
 AutomationSettingsTab::AutomationSettingsTab(AutomationService* service, QWidget* parent)
@@ -291,25 +272,25 @@ void AutomationSettingsTab::buildUi()
 {
     using namespace AppUi;
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(24, 20, 24, 18);
-    root->setSpacing(10);
+    root->setContentsMargins(Metrics::PageHorizontalMargin, Metrics::PageVerticalMargin,
+                             Metrics::PageHorizontalMargin, Metrics::PageVerticalMargin);
+    root->setSpacing(12);
 
     auto* header = new QHBoxLayout;
     header->setSpacing(10);
-    auto* title = text(tr("自动化"), this, 24);
+    auto* title = text(tr("自动化"), this, Metrics::PageTitleSize);
     auto font = title->font();
     font.setWeight(QFont::Medium);
     title->setFont(font);
-    profile_ = text({}, this, 12);
+    profile_ = caption({}, this);
     profile_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     header->addWidget(title);
     header->addStretch();
     header->addWidget(profile_, 1);
     root->addLayout(header);
 
-    status_ = text({}, this, 12);
+    status_ = caption({}, this);
     status_->setObjectName(QStringLiteral("automationStatus"));
-    status_->setWordWrap(true);
     status_->hide();
     root->addWidget(status_);
     if (service_)
@@ -319,7 +300,7 @@ void AutomationSettingsTab::buildUi()
         });
 
     auto* body = new QHBoxLayout;
-    body->setSpacing(14);
+    body->setSpacing(Metrics::PageSpacing);
     root->addLayout(body, 1);
 
     listPane_ = new QWidget(this);
@@ -329,7 +310,7 @@ void AutomationSettingsTab::buildUi()
     listLayout->setSpacing(8);
     auto* listHeader = new QHBoxLayout;
     listHeader->setSpacing(8);
-    count_ = text({}, listPane_, 15);
+    count_ = text({}, listPane_, Metrics::SectionTitleSize);
     auto countFont = count_->font();
     countFont.setWeight(QFont::Medium);
     count_->setFont(countFont);
@@ -339,35 +320,24 @@ void AutomationSettingsTab::buildUi()
     listHeader->addWidget(count_, 1);
     listHeader->addWidget(add_);
     listLayout->addLayout(listHeader);
-    auto* note = text(tr("这里只编辑当前档案的规则；只有已启用的规则会自动运行。规则可以执行系统命令、关闭窗口或关机，请只启用可信档案。"),
-                      listPane_, 11);
+    auto* note = caption(tr("这里只编辑当前档案的规则；只有已启用的规则会自动运行。规则可以执行系统命令、关闭窗口或关机，请只启用可信档案。"),
+                         listPane_);
     note->setObjectName(QStringLiteral("automationSafetyNote"));
     listLayout->addWidget(note);
 
-    listScroll_ = new ElaScrollArea(listPane_);
+    listScroll_ = transparentScrollArea(listPane_);
     listScroll_->setObjectName(QStringLiteral("automationRuleListScroll"));
-    listScroll_->setWidgetResizable(true);
-    listScroll_->setFrameShape(QFrame::NoFrame);
-    listScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    listScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    // Renaming an ElaScrollArea disables its original #ElaScrollArea rule.
-    // Style only the scroll area itself: a viewport or descendant stylesheet
-    // replaces ElaComboBox's custom style and makes its text render white.
-    listScroll_->setStyleSheet(QStringLiteral("#automationRuleListScroll { background: transparent; border: 0; }"));
-    listScroll_->viewport()->setAutoFillBackground(false);
-    enableTouchScrolling(listScroll_);
     rowsHost_ = new QWidget(listScroll_);
     rowsHost_->setObjectName(QStringLiteral("automationRuleRows"));
     rowsLayout_ = new QVBoxLayout(rowsHost_);
     rowsLayout_->setContentsMargins(0, 0, 4, 4);
     rowsLayout_->setSpacing(8);
     listScroll_->setWidget(rowsHost_);
-    // QScrollArea::setWidget enables autoFillBackground on its widget; leaving
-    // it on paints the list with the dark base palette in a light window.
     rowsHost_->setAutoFillBackground(false);
     listLayout->addWidget(listScroll_, 1);
     body->addWidget(listPane_);
-    divider_ = new PaneDivider(this);
+    divider_ = divider(Qt::Vertical, this);
+    divider_->setObjectName(QStringLiteral("automationPaneDivider"));
     divider_->hide();
     body->addWidget(divider_);
 
@@ -461,9 +431,8 @@ void AutomationSettingsTab::rebuildList()
         rowToggles_.insert(newRuleKey, row->toggle());
     }
     if (total == 0) {
-        auto* empty = AppUi::text(tr("暂无自动化规则，点击“新增规则”创建第一条。"), rowsHost_, 12);
+        auto* empty = AppUi::caption(tr("暂无自动化规则，点击“新增规则”创建第一条。"), rowsHost_);
         empty->setObjectName(QStringLiteral("automationRuleEmpty"));
-        empty->setWordWrap(true);
         rowsLayout_->addWidget(empty);
     }
     rowsLayout_->addStretch(1);

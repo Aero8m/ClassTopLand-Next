@@ -202,15 +202,15 @@ void OnboardingController::showSettingsDetail(int detail)
             {QStringLiteral("reminderEnable"), tr("先打开提醒总开关"),
              tr("提醒通过课程条展示。课程条收起时会自动展开，关闭时则不会显示。设置好以后，可以放心关闭设置窗口。")},
             {QStringLiteral("reminderText0"), tr("让上课提示带上科目"),
-             tr("打开「上课提醒」，输入「第{节次}节，准备上{科目}课」。系统会替换花括号里的内容，点击「测试展示」可以先看效果。")},
+             tr("打开「上课提醒」，输入「第{节次}节，准备上{科目}课」。系统会替换花括号里的内容，点击「测试提醒」可以先看效果。")},
             {QStringLiteral("reminderText1"), tr("单独设置下课提示"),
              tr("下课提醒有自己的开关和文案。可以写「下课了，记得远眺放松」，结束编辑后自动保存。想换回原来的内容，点「恢复默认文本」。")},
             {QStringLiteral("reminderAdvanceMinutes"), tr("提前几分钟准备下一节课"),
              tr("开启「课前提醒」，把提前时间设为 5 分钟。比如下一节课 10:00 开始，课程条就会在 9:55 提示大家准备。")}
         }},
         {QStringLiteral("automation"), tr("自动化"), {
-            {QStringLiteral("addReminderRule"), tr("只在体育课前提醒带水"),
-             tr("点击「新增」，选择「指定科目」和体育，设为「相对上课」提前 5 分钟，在「发送提醒」填写带水提示。规则随当前档案保存。")}
+            {QStringLiteral("addAutomationRule"), tr("只在体育课前提醒带水"),
+             tr("点击「新增规则」，选择「指定科目」和体育，设为「相对上课」提前 5 分钟，在「发送提醒」填写带水提示。规则随当前档案保存。")}
         }},
         {QStringLiteral("countdown"), tr("桌面倒计时"), {
             {QStringLiteral("desktopCountdownEnable"), tr("在桌面上单独显示倒计时"),

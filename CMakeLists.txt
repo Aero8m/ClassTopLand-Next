@@ -65,6 +65,7 @@ add_library(classtopland_core STATIC
         src/Core/Model/Automation.cpp
         src/Core/Model/ReminderConfig.cpp
         src/Core/Model/ReminderConfig.h
+        src/Core/Model/TrayMenuConfig.h
         src/Core/Reminders/ReminderService.cpp
         src/Core/Reminders/ReminderService.h
         src/Core/ProfileValidation/ProfileOperations.cpp

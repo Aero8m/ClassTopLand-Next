@@ -1,5 +1,6 @@
 #include "UiWidgets.h"
 #include "../Core/ThemeManager/ThemeManager.h"
+#include <ElaApplication.h>
 #include <ElaLineEdit.h>
 #include <ElaComboBox.h>
 #include <ElaMessageBar.h>
@@ -13,11 +14,13 @@
 #include <ElaTheme.h>
 #include <ElaWidgetToolsDef.h>
 #include <ElaWindow.h>
+#include <QFrame>
 #include <QHeaderView>
 #include <QApplication>
 #include <QAbstractScrollArea>
 #include <QAbstractItemView>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPointer>
 #include <QScrollBar>
 #include <QScrollPrepareEvent>
@@ -26,6 +29,7 @@
 #include <QHBoxLayout>
 #include <QStandardItemModel>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <memory>
@@ -272,9 +276,158 @@ void sizeActionButtonImpl(ElaPushButton* control)
     control->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     control->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
 }
+
+void sizeCompactButtonImpl(ElaPushButton* control)
+{
+    const int textWidth = control->fontMetrics().horizontalAdvance(control->text());
+    control->setMinimumWidth(control->text().size() <= 1 ? 36 : qMax(56, textWidth + 28));
+    control->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+    control->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+}
+
+class SemanticText final : public ElaText {
+public:
+    SemanticText(const QString& value, int pixelSize, ElaThemeType::ThemeColor role, QWidget* parent)
+        : ElaText(value, pixelSize, parent), role_(role)
+    {
+        setTextFormat(Qt::PlainText);
+        setWordWrap(true);
+        applyColor();
+        connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { applyColor(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { applyColor(); });
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (getElaIcon() != ElaIconType::None) {
+            ElaText::paintEvent(event);
+            return;
+        }
+        if (wordWrap() && getIsWrapAnywhere()) {
+            QPainter painter(this);
+            painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+            painter.setPen(eTheme->getThemeColor(eTheme->getThemeMode(), role_));
+            painter.drawText(rect(), alignment() | Qt::TextWordWrap | Qt::TextWrapAnywhere, text());
+            return;
+        }
+        QLabel::paintEvent(event);
+    }
+
+private:
+    void applyColor()
+    {
+        const QColor color = eTheme->getThemeColor(eTheme->getThemeMode(), role_);
+        setStyleSheet(QStringLiteral("QLabel { background-color: transparent; color: %1; }")
+                          .arg(color.name(QColor::HexArgb)));
+        update();
+    }
+
+    ElaThemeType::ThemeColor role_;
+};
+
+class ThemedDivider final : public QWidget {
+public:
+    ThemedDivider(Qt::Orientation orientation, QWidget* parent) : QWidget(parent)
+    {
+        if (orientation == Qt::Horizontal) {
+            setFixedHeight(1);
+            setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        } else {
+            setFixedWidth(1);
+            setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+        }
+        connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), ElaThemeColor(eTheme->getThemeMode(), BasicBaseLine));
+    }
+};
+
+// Ela's table style draws complete text without elision. Keep that style's row
+// selection and theme colors while containing long values inside each cell.
+class ElidedTableItemDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem display(option);
+        initStyleOption(&display, index);
+        display.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+        display.features.setFlag(QStyleOptionViewItem::WrapText, false);
+        display.text = display.fontMetrics.elidedText(display.text, Qt::ElideRight,
+                                                      qMax(0, display.rect.width() - 24));
+        painter->save();
+        painter->setClipRect(display.rect, Qt::IntersectClip);
+        display.widget->style()->drawControl(QStyle::CE_ItemViewItem, &display, painter, display.widget);
+        painter->restore();
+    }
+};
 }
 
 void sizeActionButton(ElaPushButton* control) { sizeActionButtonImpl(control); }
+void sizeCompactButton(ElaPushButton* control) { sizeCompactButtonImpl(control); }
+
+void configureMainWindow(ElaWindow* window, const QString& title)
+{
+    Q_ASSERT(window);
+    window->setWindowTitle(title);
+    window->setIsDefaultClosed(false);
+    window->setUserInfoCardVisible(false);
+    window->setNavigationBarDisplayMode(ElaNavigationType::Maximal);
+    window->setIsAllowPageOpenInNewWindow(false);
+    window->setWindowButtonFlag(ElaAppBarType::StayTopButtonHint, false);
+    window->setWindowButtonFlag(ElaAppBarType::RouteBackButtonHint, false);
+    window->setWindowButtonFlag(ElaAppBarType::RouteForwardButtonHint, false);
+    window->setWindowButtonFlag(ElaAppBarType::ThemeChangeButtonHint, false);
+    window->resize(defaultWindowSize);
+    window->setMinimumSize(defaultWindowSize);
+}
+
+void syncWindowBackdropOnShow(QWidget* window)
+{
+#ifdef Q_OS_WIN
+    if (!window) return;
+    const auto mode = eApp->getWindowDisplayMode();
+    if (mode != ElaApplicationType::Normal && mode != ElaApplicationType::ElaMica) {
+        // Qt can reset the native theme on reopening. Reapply both the backdrop
+        // and its theme through Ela's public API without changing the app theme.
+        eApp->syncWindowDisplayMode(window, false);
+        eApp->syncWindowDisplayMode(window, true);
+    }
+#else
+    Q_UNUSED(window);
+#endif
+}
+
+ElaScrollArea* transparentScrollArea(QWidget* parent, Qt::Orientations touchDirections)
+{
+    auto* area = new ElaScrollArea(parent);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget { background: transparent; border: 0px; }"));
+    area->setWidgetResizable(true);
+    area->setHorizontalScrollBarPolicy(touchDirections.testFlag(Qt::Horizontal)
+                                           ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    area->setVerticalScrollBarPolicy(touchDirections.testFlag(Qt::Vertical)
+                                         ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    area->setIsAnimation(Qt::Vertical, false);
+    area->setMinimumSize(0, 0);
+    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    area->setAutoFillBackground(false);
+    area->viewport()->setAutoFillBackground(false);
+    if (touchDirections) enableTouchScrolling(area, touchDirections);
+    return area;
+}
+
+QWidget* divider(Qt::Orientation orientation, QWidget* parent)
+{
+    return new ThemedDivider(orientation, parent);
+}
 
 void enableTouchScrolling(QAbstractScrollArea* area, Qt::Orientations directions)
 {
@@ -309,6 +462,29 @@ ElaText* text(const QString& value, QWidget* parent, int size)
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(true);
     return label;
+}
+
+ElaText* caption(const QString& value, QWidget* parent)
+{
+    return new SemanticText(value, Metrics::CaptionTextSize, ElaThemeType::BasicDetailsText, parent);
+}
+
+ElaText* errorText(const QString& value, QWidget* parent)
+{
+    return new SemanticText(value, Metrics::CaptionTextSize, ElaThemeType::StatusDanger, parent);
+}
+
+ElaText* warningText(const QString& value, QWidget* parent)
+{
+    return new SemanticText(value, Metrics::CaptionTextSize, ElaThemeType::StatusWarning, parent);
+}
+
+QColor primaryTextColor(ElaThemeType::ThemeMode mode)
+{
+    const QColor background = ElaThemeColor(mode, PrimaryNormal);
+    if (!background.isValid()) return ElaThemeColor(mode, BasicTextInvert);
+    const double luma = 0.2126 * background.redF() + 0.7152 * background.greenF() + 0.0722 * background.blueF();
+    return luma > 0.56 ? QColor(Qt::black) : QColor(Qt::white);
 }
 
 QVBoxLayout* page(ElaScrollPage* view, const QString& title, int titleSize)
@@ -357,11 +533,11 @@ void primary(ElaPushButton* control)
     control->setLightDefaultColor(ElaThemeColor(ElaThemeType::Light, PrimaryNormal));
     control->setLightHoverColor(ElaThemeColor(ElaThemeType::Light, PrimaryHover));
     control->setLightPressColor(ElaThemeColor(ElaThemeType::Light, PrimaryPress));
-    control->setLightTextColor(Qt::white);
+    control->setLightTextColor(primaryTextColor(ElaThemeType::Light));
     control->setDarkDefaultColor(ElaThemeColor(ElaThemeType::Dark, PrimaryNormal));
     control->setDarkHoverColor(ElaThemeColor(ElaThemeType::Dark, PrimaryHover));
     control->setDarkPressColor(ElaThemeColor(ElaThemeType::Dark, PrimaryPress));
-    control->setDarkTextColor(Qt::black);
+    control->setDarkTextColor(primaryTextColor(ElaThemeType::Dark));
     control->update();
 }
 
@@ -372,12 +548,21 @@ ElaPushButton* button(const QString& title, QWidget* parent, bool accent)
     return control;
 }
 
+ElaPushButton* compactButton(const QString& title, QWidget* parent, bool accent)
+{
+    auto* control = new ElaPushButton(title, parent);
+    configureActionButton(control, accent);
+    sizeCompactButton(control);
+    return control;
+}
+
 ElaTableView* table(QVBoxLayout* layout, const QStringList& headers, QStandardItemModel*& model)
 {
     auto* view = new ElaTableView;
     model = new QStandardItemModel(view);
     model->setHorizontalHeaderLabels(headers);
     view->setModel(model);
+    view->setItemDelegate(new ElidedTableItemDelegate(view));
     view->setEditTriggers(QAbstractItemView::NoEditTriggers);
     view->setSelectionBehavior(QAbstractItemView::SelectRows);
     view->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -461,10 +646,13 @@ constexpr int dialogSideMargin = 28;
 
 class DialogText final : public ElaText {
 public:
-    DialogText(const QString& value, QWidget* parent, int pixelSize = 14) : ElaText(value, pixelSize, parent)
+    DialogText(const QString& value, QWidget* parent, int pixelSize = Metrics::BodyTextSize,
+               ElaThemeType::ThemeColor role = ElaThemeType::BasicText)
+        : ElaText(value, pixelSize, parent), role_(role)
     {
         setTextFormat(Qt::PlainText);
         setIsWrapAnywhere(true);
+        connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
     }
 
     QSize minimumSizeHint() const override { return {0, fontMetrics().height()}; }
@@ -480,6 +668,22 @@ public:
             Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap | Qt::TextWrapAnywhere, this->text());
         return qMax(metrics.height(), bounds.height());
     }
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (role_ == ElaThemeType::BasicText) {
+            ElaText::paintEvent(event);
+            return;
+        }
+        QPainter painter(this);
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+        painter.setPen(eTheme->getThemeColor(eTheme->getThemeMode(), role_));
+        painter.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap | Qt::TextWrapAnywhere, text());
+    }
+
+private:
+    ElaThemeType::ThemeColor role_;
 };
 
 class DialogContent final : public ElaScrollArea {
@@ -534,8 +738,8 @@ FormDialog::FormDialog(QWidget* parent, const QString& title, const QString& act
     body_ = new QVBoxLayout(body);
     body_->setContentsMargins(dialogSideMargin, 24, dialogSideMargin, 24);
     body_->setSpacing(12);
-    body_->addWidget(new DialogText(title, body, 22));
-    error_ = new DialogText({}, body);
+    body_->addWidget(new DialogText(title, body, Metrics::DialogTitleSize));
+    error_ = new DialogText({}, body, Metrics::CaptionTextSize, ElaThemeType::StatusDanger);
     error_->setObjectName(QStringLiteral("validationError"));
     error_->hide();
     body_->addWidget(error_);
@@ -603,7 +807,7 @@ UnsavedDialog::UnsavedDialog(QWidget* parent, const QString& message) : ElaConte
     auto* body = new QWidget(this);
     auto* layout = new QVBoxLayout(body);
     layout->setContentsMargins(dialogSideMargin, 24, dialogSideMargin, 24);
-    layout->addWidget(new DialogText(message, body, 22));
+    layout->addWidget(new DialogText(message, body, Metrics::DialogTitleSize));
     setCentralWidget(new DialogContent(body, this));
 }
 

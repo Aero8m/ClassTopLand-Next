@@ -58,6 +58,7 @@ signals:
     void uiAccessChangeRequested(bool enabled);
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 private:
     AudioService* audio_;
     DataMigrationSettingsTab* migrationTab_ = nullptr;

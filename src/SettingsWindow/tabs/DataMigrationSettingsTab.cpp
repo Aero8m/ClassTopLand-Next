@@ -159,10 +159,11 @@ bool selectRules(QWidget* parent, Object& root)
 
 DataMigrationSettingsTab::DataMigrationSettingsTab(QWidget* parent) : ElaScrollPage(parent)
 {
-    auto* layout = AppUi::page(this, tr("数据迁移"), 24);
+    auto* layout = AppUi::page(this, tr("数据迁移"));
     auto* backups = AppUi::section(layout, tr("备份与恢复"));
     auto row = [this](QVBoxLayout* card, const QString& label) {
         auto* line = new QHBoxLayout;
+        line->setSpacing(AppUi::Metrics::ActionSpacing);
         line->addWidget(AppUi::text(label, this), 1);
         card->addLayout(line);
         return line;
@@ -186,7 +187,8 @@ DataMigrationSettingsTab::DataMigrationSettingsTab(QWidget* parent) : ElaScrollP
         action(line, tr("导出"), [this, f = pair.second] { exportFiles(f); });
     }
     auto* progress = new QHBoxLayout;
-    status_ = AppUi::text({}, this);
+    progress->setSpacing(AppUi::Metrics::ActionSpacing);
+    status_ = AppUi::caption({}, this);
     cancel_ = AppUi::button(tr("取消"), this);
     cancel_->hide();
     connect(cancel_, &ElaPushButton::clicked, this, [this] {
@@ -202,7 +204,7 @@ DataMigrationSettingsTab::DataMigrationSettingsTab(QWidget* parent) : ElaScrollP
     status_->hide();
     layout->insertLayout(1, progress);
     layout->insertWidget(2, progress_);
-    layout->addWidget(AppUi::text(tr("只导出已保存的数据。导入会追加档案，同名自动编号。不同应用支持的功能不同，请在迁移预览中核对转换提示。"), this));
+    layout->addWidget(AppUi::caption(tr("只导出已保存的数据。导入会追加档案，同名自动编号。不同应用支持的功能不同，请在迁移预览中核对转换提示。"), this));
     layout->addStretch();
 }
 

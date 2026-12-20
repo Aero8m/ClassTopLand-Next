@@ -21,17 +21,13 @@ ReminderSettingsTab::ReminderSettingsTab(QWidget* parent, AudioService* audio) :
 {
     using namespace AppUi;
     setObjectName(QStringLiteral("reminderSettingsTab"));
-    auto* layout = page(this, tr("提醒"), 24);
+    auto* layout = page(this, tr("提醒"));
     auto* basics = section(layout, tr("通用提醒"));
-    auto* top = new QHBoxLayout;
-    top->addWidget(text(tr("启用提醒"), this), 1);
     enable_ = new ElaToggleSwitch(this);
     enable_->setObjectName(QStringLiteral("reminderEnable"));
-    top->addWidget(enable_);
-    basics->addLayout(top);
-    basics->addWidget(text(tr("通过课程条展示文字提醒，收起时会自动展开；关闭课程条后不展示或播放内置提醒。关闭提醒会跳过自动化中的提醒动作，其他动作继续执行。"),
-                           this, 12));
-    basics->addStretch(1);
+    enable_->setAccessibleName(tr("启用提醒"));
+    addRow(basics, tr("启用提醒"), enable_,
+           tr("通过课程条展示文字提醒，收起时会自动展开；关闭课程条后不展示或播放内置提醒。关闭提醒会跳过自动化中的提醒动作，其他动作继续执行。"));
     addAudioSettings(layout);
     const QStringList titles{tr("上课提醒"), tr("下课提醒"), tr("课前提醒")};
     const ReminderConfig defaults;
@@ -41,40 +37,36 @@ ReminderSettingsTab::ReminderSettingsTab(QWidget* parent, AudioService* audio) :
                                                         &ReminderConfig::startingSoon};
     for (int i = 0; i < 3; ++i) {
         auto* body = section(layout, titles[i]);
-        auto* row = new QHBoxLayout;
-        row->addWidget(text(tr("启用"), this), 1);
         switches_[i] = new ElaToggleSwitch(this);
         switches_[i]->setObjectName(QStringLiteral("reminderType%1").arg(i));
-        row->addWidget(switches_[i]);
-        body->addLayout(row);
+        switches_[i]->setAccessibleName(tr("启用") + titles[i]);
+        addRow(body, tr("启用"), switches_[i]);
         if (i == 2) {
-            auto* advanceRow = new QHBoxLayout;
-            advanceRow->addWidget(text(tr("提前时间"), this), 1);
             advance_ = new ElaSpinBox(this);
             advance_->setRange(1, 1439);
             advance_->setSuffix(tr(" 分钟"));
             advance_->setKeyboardTracking(false);
-            advance_->setFixedWidth(150);
             advance_->setObjectName(QStringLiteral("reminderAdvanceMinutes"));
-            advanceRow->addWidget(advance_);
-            body->addLayout(advanceRow);
+            advance_->setAccessibleName(tr("提前时间"));
+            addRow(body, tr("提前时间"), advance_);
         }
         texts_[i] = new ElaLineEdit(this);
+        texts_[i]->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
         texts_[i]->setObjectName(QStringLiteral("reminderText%1").arg(i));
         texts_[i]->setAccessibleName(titles[i] + tr("文本"));
         body->addWidget(texts_[i]);
-        body->addWidget(text(tr("可用占位符：{科目}、{节次}；也可填写固定文字。结束编辑后保存。"), this, 12));
-        examples_[i] = text({}, this, 12);
+        body->addWidget(caption(tr("可用占位符：{科目}、{节次}；也可填写固定文字。结束编辑后保存。"), this));
+        examples_[i] = caption({}, this);
         body->addWidget(examples_[i]);
         addSoundControls(body, i);
         auto* actions = new QHBoxLayout;
+        actions->setSpacing(Metrics::ActionSpacing);
         auto* reset = button(tr("恢复默认文本"), this);
         auto* test = button(tr("测试提醒"), this);
         actions->addWidget(reset);
         actions->addWidget(test);
         actions->addStretch();
         body->addLayout(actions);
-        body->addStretch(1);
         connect(switches_[i], &ElaToggleSwitch::toggled, this, [this, i, toggles](bool checked) {
             if (!refreshing_ && !saveConfig([&](ReminderConfig& c) { c.*toggles[i] = checked; })) refreshConfig();
         });
@@ -190,32 +182,28 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
 {
     using namespace AppUi;
     auto* body = section(layout, tr("声音与朗读"));
-    auto* engines = new QHBoxLayout;
     engine_ = new ElaComboBox(this);
+    engine_->setAccessibleName(tr("朗读引擎"));
     engine_->addItems({tr("系统语音"), tr("Edge TTS")});
+    addRow(body, tr("朗读引擎"), engine_);
     edgeVoice_ = new ElaComboBox(this);
+    edgeVoice_->setAccessibleName(tr("在线音色"));
     edgeVoice_->addItem(tr("晓晓"), QStringLiteral("zh-CN-XiaoxiaoNeural"));
     edgeVoice_->addItem(tr("晓伊"), QStringLiteral("zh-CN-XiaoyiNeural"));
     edgeVoice_->addItem(tr("云希"), QStringLiteral("zh-CN-YunxiNeural"));
     edgeVoice_->addItem(tr("云健"), QStringLiteral("zh-CN-YunjianNeural"));
     edgeVoice_->addItem(tr("云扬"), QStringLiteral("zh-CN-YunyangNeural"));
-    engines->addWidget(text(tr("朗读引擎"), this));
-    engines->addWidget(engine_, 1);
-    auto* edgeLabel = text(tr("在线音色"), this);
-    engines->addWidget(edgeLabel);
-    engines->addWidget(edgeVoice_, 1);
+    auto* edgeVoiceRow = addRow(body, tr("在线音色"), edgeVoice_);
     voice_ = new ElaComboBox(this);
+    voice_->setAccessibleName(tr("系统语音"));
     voice_->addItem(tr("系统默认语音"), QStringLiteral(""));
     for (const auto& v : AudioService::voices())
         voice_->addItem(QStringLiteral("%1 (%2)").arg(v.name(), v.locale().name()), v.name());
     voice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    auto* systemLabel = text(tr("系统语音"), this);
-    engines->addWidget(systemLabel);
-    engines->addWidget(voice_, 1);
-    body->addLayout(engines);
-    systemOptions_ = {systemLabel, voice_};
+    auto* systemVoiceRow = addRow(body, tr("系统语音"), voice_);
+    systemOptions_ = {systemVoiceRow};
     if (voice_->count() == 1) {
-        auto* warning = text(tr("未找到可用语音，请检查系统语音包。"), this, 12);
+        auto* warning = warningText(tr("未找到可用语音，请检查系统语音包。"), this);
         systemOptions_.append(warning);
         body->addWidget(warning);
     }
@@ -233,20 +221,20 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
             c.audio.edgeVoice = edgeVoice_->currentData().toString();
         })) refreshConfig();
     });
-    auto* notice = text(tr("使用 Edge TTS 时，宿主会将当前档案的提醒文案和已授权插件的朗读内容发给微软。"
-                          "课程提醒缺少缓存时立即使用系统语音。"), this, 12);
+    auto* notice = caption(tr("使用 Edge TTS 时，宿主会将当前档案的提醒文案和已授权插件的朗读内容发给微软。"
+                              "课程提醒缺少缓存时立即使用系统语音。"), this);
     body->addWidget(notice);
-    cacheStatus_ = text({}, this, 12);
-    cacheStatus_->setWordWrap(true);
+    cacheStatus_ = caption({}, this);
     body->addWidget(cacheStatus_);
     auto* actions = new QHBoxLayout;
+    actions->setSpacing(Metrics::ActionSpacing);
     refill_ = button(tr("立即补全"), this);
     auto* clear = button(tr("清理语音缓存"), this);
     actions->addWidget(refill_);
     actions->addWidget(clear);
     actions->addStretch();
     body->addLayout(actions);
-    edgeOptions_ = {edgeLabel, edgeVoice_, notice, cacheStatus_, refill_, clear};
+    edgeOptions_ = {edgeVoiceRow, notice, cacheStatus_, refill_, clear};
     if (auto* cache = audio_ ? audio_->cache() : nullptr) {
         cacheStatus_->setText(cache->status());
         connect(cache, &SpeechCache::changed, this, [this, cache] { cacheStatus_->setText(cache->status()); });
@@ -258,16 +246,13 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
     } else clear->setEnabled(false);
     const QStringList labels{tr("提示音音量"), tr("朗读音量"), tr("语速"), tr("音调")};
     for (int i = 0; i < 4; ++i) {
-        auto* row = new QHBoxLayout;
-        row->addWidget(text(labels[i], this), 1);
         auto* level = levels_[i] = new ElaSpinBox(this);
+        level->setAccessibleName(labels[i]);
         level->setRange(i < 2 ? 0 : -100, 100);
         level->setSingleStep(5);
         level->setSuffix(QStringLiteral("%"));
         level->setKeyboardTracking(false);
-        level->setFixedWidth(150);
-        row->addWidget(level);
-        body->addLayout(row);
+        addRow(body, labels[i], level);
         connect(level, &ElaSpinBox::valueChanged, this, [this, i](int value) {
             if (refreshing_) return;
             if (!saveConfig([&](ReminderConfig& c) {
@@ -279,13 +264,14 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
         });
     }
     auto* preview = new QHBoxLayout;
+    preview->setSpacing(Metrics::ActionSpacing);
     auto* test = button(tr("试听语音"), this);
     auto* stop = button(tr("停止试听"), this);
     preview->addWidget(test);
     preview->addWidget(stop);
     preview->addStretch();
     body->addLayout(preview);
-    body->addWidget(text(tr("三类提醒共用以上设置。语速和音调为 0% 时使用正常值。"), this, 12));
+    body->addWidget(caption(tr("三类提醒共用以上设置。语速和音调为 0% 时使用正常值。"), this));
     if (audio_) {
         connect(test, &ElaPushButton::clicked, this, [this] {
             auto a = ConfigManager::instance().config().reminderConfig.audio;
@@ -305,11 +291,9 @@ void ReminderSettingsTab::addSoundControls(QVBoxLayout* body, int i)
     using namespace AppUi;
     auto& ui = controls_[i];
     const auto toggle = [&](const QString& label, bool ReminderSound::*field) {
-        auto* row = new QHBoxLayout;
-        row->addWidget(text(label, this), 1);
         auto* control = new ElaToggleSwitch(this);
-        row->addWidget(control);
-        body->addLayout(row);
+        control->setAccessibleName(label);
+        addRow(body, label, control);
         connect(control, &ElaToggleSwitch::toggled, this, [this, i, field](bool value) {
             if (!refreshing_ && !saveConfig([&](ReminderConfig& c) { c.audio.types[i].*field = value; }))
                 refreshConfig();
@@ -318,6 +302,7 @@ void ReminderSettingsTab::addSoundControls(QVBoxLayout* body, int i)
     };
     ui.sound = toggle(tr("提示音"), &ReminderSound::soundEnabled);
     ui.source = new ElaComboBox(this);
+    ui.source->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     ui.source->addItem(tr("清脆铃声"), QStringLiteral("bell"));
     ui.source->addItem(tr("柔和提示音"), QStringLiteral("soft"));
     ui.source->addItem(tr("双音提示"), QStringLiteral("double"));
@@ -325,6 +310,7 @@ void ReminderSettingsTab::addSoundControls(QVBoxLayout* body, int i)
     ui.choose = button(tr("选择文件"), this);
     ui.listen = button(tr("试听提示音"), this);
     auto* sounds = new QHBoxLayout;
+    sounds->setSpacing(Metrics::ActionSpacing);
     sounds->addWidget(ui.source, 1);
     sounds->addWidget(ui.choose);
     sounds->addWidget(ui.listen);
@@ -342,10 +328,12 @@ void ReminderSettingsTab::addSoundControls(QVBoxLayout* body, int i)
     connect(ui.listen, &ElaPushButton::clicked, this, [this, i] { preview(i, true, false, false); });
     ui.speech = toggle(tr("语音朗读"), &ReminderSound::ttsEnabled);
     ui.script = new ElaLineEdit(this);
+    ui.script->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     ui.script->setMaxLength(1000);
     ui.script->setPlaceholderText(tr("留空朗读提醒原文，支持 {科目}、{节次}"));
     ui.read = button(tr("试听朗读"), this);
     auto* speech = new QHBoxLayout;
+    speech->setSpacing(Metrics::ActionSpacing);
     speech->addWidget(ui.script, 1);
     speech->addWidget(ui.read);
     body->addLayout(speech);

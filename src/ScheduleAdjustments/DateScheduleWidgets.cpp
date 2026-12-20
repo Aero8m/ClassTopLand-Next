@@ -18,10 +18,8 @@
 #include <QListWidget>
 #include <QListView>
 #include <QItemSelectionModel>
-#include <QLabel>
 #include <QPainter>
 #include <QResizeEvent>
-#include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -94,10 +92,8 @@ void fillSources(ElaComboBox* combo, const Profile& profile, const QString& pref
 
 ElaPushButton* action(const QString& text, QWidget* parent, bool primary = false)
 {
-    auto* button = new ElaPushButton(text, parent);
-    button->setMinimumWidth(76);
-    button->setBorderRadius(6);
-    if (primary) AppUi::primary(button);
+    auto* button = AppUi::compactButton(text, parent, primary);
+    button->setMinimumWidth(qMax(76, button->minimumWidth()));
     return button;
 }
 
@@ -122,10 +118,11 @@ public:
         const QRect rect = option.rect.adjusted(0, 3, -2, -3);
         painter->setPen(Qt::NoPen);
         painter->setBrush(selected ? ElaThemeColor(mode, PrimaryNormal) : ElaThemeColor(mode, BasicBase));
-        painter->drawRoundedRect(rect, 7, 7);
-        painter->setBrush(selected ? ElaThemeColor(mode, BasicText) : ElaThemeColor(mode, PrimaryNormal));
+        painter->drawRoundedRect(rect, AppUi::Metrics::CardRadius, AppUi::Metrics::CardRadius);
+        const QColor fg = selected ? AppUi::primaryTextColor(mode) : ElaThemeColor(mode, BasicText);
+        painter->setBrush(selected ? fg : ElaThemeColor(mode, PrimaryNormal));
         painter->drawRoundedRect(QRect(rect.left() + 10, rect.top() + 7, 4, rect.height() - 14), 2, 2);
-        painter->setPen(selected && mode == ElaThemeType::Light ? Qt::white : ElaThemeColor(mode, BasicText));
+        painter->setPen(fg);
         QFont font = option.font;
         font.setPixelSize(16); font.setBold(true); painter->setFont(font);
         const QString times = index.data(Qt::UserRole).toString();
@@ -136,8 +133,8 @@ public:
         font.setBold(false); font.setPixelSize(14); painter->setFont(font);
         painter->drawText(rect.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignRight, times);
         if (option.state & QStyle::State_HasFocus) {
-            painter->setBrush(Qt::NoBrush); painter->setPen(ElaThemeColor(mode, BasicText));
-            painter->drawRoundedRect(rect.adjusted(1, 1, -1, -1), 7, 7);
+            painter->setBrush(Qt::NoBrush); painter->setPen(fg);
+            painter->drawRoundedRect(rect.adjusted(1, 1, -1, -1), AppUi::Metrics::CardRadius, AppUi::Metrics::CardRadius);
         }
         painter->restore();
     }
@@ -158,16 +155,17 @@ public:
         painter->setPen(Qt::NoPen);
         painter->setBrush(selected ? ElaThemeColor(mode, PrimaryNormal)
                                   : hovered ? ElaThemeColor(mode, BasicHover) : ElaThemeColor(mode, BasicBase));
-        painter->drawRoundedRect(rect, 7, 7);
-        painter->setPen(selected && mode == ElaThemeType::Light ? Qt::white : ElaThemeColor(mode, BasicText));
+        painter->drawRoundedRect(rect, AppUi::Metrics::CardRadius, AppUi::Metrics::CardRadius);
+        const QColor fg = selected ? AppUi::primaryTextColor(mode) : ElaThemeColor(mode, BasicText);
+        painter->setPen(fg);
         QFont font = option.font;
         font.setPixelSize(15); font.setBold(selected); painter->setFont(font);
         const QRect textRect = rect.adjusted(10, 0, -10, 0);
         painter->drawText(textRect, Qt::AlignCenter,
             QFontMetrics(font).elidedText(index.data().toString(), Qt::ElideRight, qMax(0, textRect.width())));
         if (option.state & QStyle::State_HasFocus) {
-            painter->setBrush(Qt::NoBrush); painter->setPen(ElaThemeColor(mode, BasicText));
-            painter->drawRoundedRect(rect.adjusted(1, 1, -1, -1), 7, 7);
+            painter->setBrush(Qt::NoBrush); painter->setPen(fg);
+            painter->drawRoundedRect(rect.adjusted(1, 1, -1, -1), AppUi::Metrics::CardRadius, AppUi::Metrics::CardRadius);
         }
         painter->restore();
     }
@@ -198,6 +196,7 @@ public:
         setStyleSheet(QStringLiteral("QListWidget { background: transparent; border: 0; }"));
         setGridSize(QSize(120, 60));
         setItemDelegate(new SubjectDelegate(this));
+        AppUi::enableTouchScrolling(this);
     }
 protected:
     void resizeEvent(QResizeEvent* event) override
@@ -233,7 +232,7 @@ void styleDayButton(ElaPushButton* button)
         const auto background = button->isChecked() ? ElaThemeColor(mode, PrimaryNormal) : ElaThemeColor(mode, BasicBase);
         const auto hover = button->isChecked() ? ElaThemeColor(mode, PrimaryHover) : ElaThemeColor(mode, BasicHover);
         const auto press = button->isChecked() ? ElaThemeColor(mode, PrimaryPress) : ElaThemeColor(mode, BasicPress);
-        const auto text = button->isChecked() && mode == ElaThemeType::Light ? QColor(Qt::white) : ElaThemeColor(mode, BasicText);
+        const auto text = button->isChecked() ? AppUi::primaryTextColor(mode) : ElaThemeColor(mode, BasicText);
         if (mode == ElaThemeType::Light) {
             button->setLightDefaultColor(background); button->setLightHoverColor(hover);
             button->setLightPressColor(press); button->setLightTextColor(text);
@@ -307,28 +306,25 @@ RescheduleWindow::RescheduleWindow(QWidget* parent) : ElaDialog(parent)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    auto* scroll = new ElaScrollArea(this);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setMinimumSize(0, 0);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    scroll->setIsAnimation(Qt::Vertical, false);
-    scroll->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget { background: transparent; border: 0; }"));
+    auto* scroll = AppUi::transparentScrollArea(this);
     auto* content = new QWidget;
     auto* body = new QVBoxLayout(content);
     body->setSizeConstraint(QLayout::SetMinimumSize);
-    body->setContentsMargins(24, 20, 24, 16);
-    body->setSpacing(16);
-    body->addWidget(AppUi::text(tr("选择目标日期，并指定要使用的星期课表。"), content, 14));
+    body->setContentsMargins(AppUi::Metrics::PageHorizontalMargin, AppUi::Metrics::PageVerticalMargin,
+                             AppUi::Metrics::PageHorizontalMargin, 16);
+    body->setSpacing(AppUi::Metrics::PageSpacing);
+    body->addWidget(AppUi::caption(tr("选择目标日期，并指定要使用的星期课表。"), content));
 
+    auto* formCard = AppUi::card(body);
     auto* fields = new QGridLayout;
     fields->setHorizontalSpacing(16);
     fields->setVerticalSpacing(12);
     fields->setColumnStretch(1, 1);
     date_ = new FutureDatePicker(content);
+    date_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     date_->setObjectName(QStringLiteral("rescheduleDate"));
     source_ = new ElaComboBox(content);
+    source_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     source_->setObjectName(QStringLiteral("rescheduleSource"));
     source_->setAccessibleName(tr("来源周课表"));
     auto* dateLabel = AppUi::text(tr("目标日期"), content);
@@ -339,7 +335,7 @@ RescheduleWindow::RescheduleWindow(QWidget* parent) : ElaDialog(parent)
     fields->addWidget(date_, 0, 1);
     fields->addWidget(sourceLabel, 1, 0);
     fields->addWidget(source_, 1, 1);
-    body->addLayout(fields);
+    formCard->addLayout(fields);
 
     auto* weekdaySection = new QVBoxLayout;
     weekdaySection->setSpacing(8);
@@ -363,17 +359,15 @@ RescheduleWindow::RescheduleWindow(QWidget* parent) : ElaDialog(parent)
     }
     weekdays_->button(QDate::currentDate().dayOfWeek())->setChecked(true);
     weekdaySection->addLayout(days);
-    body->addLayout(weekdaySection);
-    status_ = AppUi::text({}, content, 12);
+    formCard->addLayout(weekdaySection);
+    status_ = AppUi::caption({}, content);
     body->addWidget(status_);
-    error_ = AppUi::text({}, content, 12);
+    error_ = AppUi::errorText({}, content);
     error_->setObjectName(QStringLiteral("rescheduleError"));
     error_->hide(); body->addWidget(error_);
     body->addStretch();
     scroll->setWidget(content);
     content->setAutoFillBackground(false);
-    scroll->setAutoFillBackground(false);
-    scroll->viewport()->setAutoFillBackground(false);
     layout->addWidget(scroll, 1);
 
     auto* footer = new DialogFooter(this);
@@ -464,15 +458,8 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
     pivot_->appendPivot(tr("代课"));
     pivotLayout->addWidget(pivot_);
     root->addWidget(pivotPanel);
-    auto* scroll = new ElaScrollArea(this);
+    auto* scroll = AppUi::transparentScrollArea(this);
     scroll->setObjectName(QStringLiteral("swapContentScroll"));
-    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setMinimumSize(0, 0);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setIsAnimation(Qt::Vertical, false);
-    scroll->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget { background: transparent; border: 0; }"));
     auto* content = new QWidget;
     auto* body = new QVBoxLayout(content);
     body->setSizeConstraint(QLayout::SetMinimumSize);
@@ -493,7 +480,8 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
         const QString title = i == 0 ? tr("来源课程") : tr("要换的课程");
         const QString prefix = i == 0 ? QStringLiteral("swapLeft") : QStringLiteral("swapRight");
         auto* headingRow = new QHBoxLayout;
-        auto* heading = AppUi::text(title, panel, 18);
+        auto* heading = AppUi::text(title, panel, AppUi::Metrics::SectionTitleSize);
+        auto headingFont = heading->font(); headingFont.setWeight(QFont::Medium); heading->setFont(headingFont);
         heading->setWordWrap(false);
         side.restore = action(tr("恢复此日期安排"), panel);
         side.restore->setObjectName(prefix + QStringLiteral("Restore"));
@@ -504,7 +492,7 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
         auto* dateRow = new QHBoxLayout;
         dateRow->setSpacing(8);
         side.date = new FutureDatePicker(panel);
-        side.date->setFixedWidth(120);
+        side.date->setFixedSize(120, ElaWidgetToolsSize::DefaultControlHeight);
         side.date->setObjectName(prefix + QStringLiteral("Date"));
         side.date->setAccessibleName(title + tr("日期"));
         side.date->setDate(QDate::currentDate());
@@ -513,13 +501,14 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
         dateRow->addWidget(side.date);
         dateRow->addWidget(side.weekday);
         side.source = new ElaComboBox(panel);
+        side.source->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
         side.source->setObjectName(prefix + QStringLiteral("Source"));
         side.source->setAccessibleName(title + tr("周课表"));
         side.source->setMinimumWidth(0);
         side.source->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         dateRow->addWidget(side.source, 1);
         layout->addLayout(dateRow);
-        side.status = new CompactScheduleText(panel, 12);
+        side.status = new CompactScheduleText(panel, AppUi::Metrics::CaptionTextSize);
         layout->addWidget(side.status);
         side.courses = new QListWidget(panel);
         side.courses->setObjectName(prefix + QStringLiteral("Courses"));
@@ -531,14 +520,16 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
         side.courses->setMinimumSize(0, courseRowHeight);
         side.courses->setAccessibleName(title + tr("，选择一节课程"));
         side.courses->setStyleSheet(QStringLiteral("QListWidget { background: transparent; border: 0; }"));
+        AppUi::enableTouchScrolling(side.courses);
         layout->addWidget(side.courses, 1);
         if (i == 0) columns->addWidget(panel, 1);
         else { rightStack_->addWidget(panel); columns->addWidget(rightStack_, 1); }
         if (i == 0) {
-            arrow_ = new QLabel(content);
+            arrow_ = new ElaText(content);
             auto* arrow = arrow_;
             arrow->setObjectName(QStringLiteral("swapArrow"));
             arrow->setFixedSize(40, 40);
+            arrow->setAlignment(Qt::AlignCenter);
             arrow->setAccessibleName(tr("交换科目"));
             auto refreshArrow = [this, arrow] {
                 arrow->setPixmap(ElaIcon::getInstance()->getElaIcon(
@@ -584,13 +575,14 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
     auto* substituteLayout = new QVBoxLayout(substitutePanel);
     substituteLayout->setContentsMargins(0, 0, 0, 0);
     substituteLayout->setSpacing(10);
-    auto* subjectHeading = AppUi::text(tr("代课科目"), substitutePanel, 18);
+    auto* subjectHeading = AppUi::text(tr("代课科目"), substitutePanel, AppUi::Metrics::SectionTitleSize);
+    auto subjectFont = subjectHeading->font(); subjectFont.setWeight(QFont::Medium); subjectHeading->setFont(subjectFont);
     subjectHeading->setWordWrap(false);
     substituteLayout->addWidget(subjectHeading);
     subjects_ = new SubjectGrid(substitutePanel);
     subjects_->setObjectName(QStringLiteral("substituteSubjects"));
     subjects_->setAccessibleName(tr("代课科目，点击选择一个科目"));
-    subjectHint_ = new CompactScheduleText(substitutePanel, 13, 2);
+    subjectHint_ = new CompactScheduleText(substitutePanel, AppUi::Metrics::CaptionTextSize, 2);
     subjectHint_->setObjectName(QStringLiteral("substituteHint"));
     substituteLayout->addWidget(subjectHint_);
     substituteLayout->addWidget(subjects_, 1);
@@ -598,25 +590,21 @@ SwapClassesWindow::SwapClassesWindow(QWidget* parent) : ElaWidget(parent)
     body->addLayout(columns, 1);
     scroll->setWidget(content);
     content->setAutoFillBackground(false);
-    scroll->setAutoFillBackground(false);
-    scroll->viewport()->setAutoFillBackground(false);
     root->addWidget(scroll, 1);
     auto* footerPanel = new DialogFooter(this);
     auto* footer = new QVBoxLayout(footerPanel);
     footer->setContentsMargins(20, 10, 20, 10); footer->setSpacing(6);
-    error_ = AppUi::text({}, footerPanel, 13); error_->setObjectName(QStringLiteral("swapError"));
+    error_ = AppUi::errorText({}, footerPanel); error_->setObjectName(QStringLiteral("swapError"));
     error_->hide(); footer->addWidget(error_);
     auto* actionRow = new QHBoxLayout;
-    actionRow->setSpacing(8);
-    summary_ = new CompactScheduleText(footerPanel, 14, 2);
+    actionRow->setSpacing(AppUi::Metrics::ActionSpacing);
+    summary_ = new CompactScheduleText(footerPanel, AppUi::Metrics::BodyTextSize, 2);
     summary_->setObjectName(QStringLiteral("swapSummary"));
-    confirm_ = action(tr("确认换课"), footerPanel, true); confirm_->setObjectName(QStringLiteral("confirmSwap"));
-    auto* cancel = action(tr("取消"), footerPanel);
-    for (auto* button : {confirm_, cancel})
-        button->setMinimumWidth(qMax(112, button->fontMetrics().horizontalAdvance(button->text()) + 40));
+    auto* cancel = AppUi::button(tr("取消"), footerPanel);
+    confirm_ = AppUi::button(tr("确认换课"), footerPanel, true); confirm_->setObjectName(QStringLiteral("confirmSwap"));
     actionRow->addWidget(summary_, 1);
-    actionRow->addWidget(confirm_);
     actionRow->addWidget(cancel);
+    actionRow->addWidget(confirm_);
     footer->addLayout(actionRow);
     root->addWidget(footerPanel);
     connect(confirm_, &ElaPushButton::clicked, this, [this] {

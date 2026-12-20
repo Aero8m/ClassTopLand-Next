@@ -1,6 +1,7 @@
 #include "SubjectsTab.h"
 #include "../ProfileEditSession.h"
 #include "../../Ui/UiWidgets.h"
+#include <ElaFlowLayout.h>
 #include <ElaLineEdit.h>
 #include <ElaPushButton.h>
 #include <ElaTableView.h>
@@ -13,13 +14,14 @@ SubjectsTab::SubjectsTab(ProfileEditSession* session, QWidget* parent) : ElaScro
 {
     using namespace AppUi;
     auto* layout = page(this, tr("科目管理"));
-    auto* body = card(layout);
-    auto* actions = new QHBoxLayout;
+    auto* body = section(layout, tr("科目列表"));
+    auto* actions = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
+    actions->setIsAnimation(false);
     auto* add = button(tr("新增科目"), nullptr, true);
     add->setObjectName(QStringLiteral("addSubject"));
     edit_ = button(tr("编辑")); remove_ = button(tr("删除"));
-    actions->addWidget(add); actions->addWidget(edit_); actions->addWidget(remove_); actions->addStretch(); body->addLayout(actions);
-    empty_ = text(tr("暂无科目")); body->addWidget(empty_);
+    actions->addWidget(add); actions->addWidget(edit_); actions->addWidget(remove_); body->addLayout(actions);
+    empty_ = caption(tr("暂无科目"), this); body->addWidget(empty_);
     table_ = table(body, {tr("科目名称"), tr("简称"), tr("教师")}, model_);
     layout->addStretch();
     connect(add, &ElaPushButton::clicked, this, [this] { editSubject(-1); });

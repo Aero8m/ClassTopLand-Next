@@ -14,7 +14,6 @@ class QButtonGroup;
 class QCloseEvent;
 class QListWidget;
 class QStackedWidget;
-class QLabel;
 
 class FutureDatePicker final : public ElaCalendarPicker {
     Q_OBJECT
@@ -90,7 +89,7 @@ private:
     QStackedWidget* rightStack_;
     QListWidget* subjects_;
     CompactScheduleText* subjectHint_;
-    QLabel* arrow_;
+    ElaText* arrow_;
     CompactScheduleText* summary_;
     ElaText* error_;
     ElaPushButton* confirm_;

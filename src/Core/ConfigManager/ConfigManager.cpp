@@ -66,6 +66,78 @@ QString windowEffectText(AppearanceWindowEffect effect)
     return {};
 }
 
+QString trayMenuDensityText(TrayMenuDensity density)
+{
+    switch (density) {
+    case TrayMenuDensity::Normal: return QStringLiteral("normal");
+    case TrayMenuDensity::Compact: return QStringLiteral("compact");
+    }
+    return {};
+}
+
+bool validateTrayEntries(const QList<TrayMenuEntryConfig>& entries, const QStringList& knownIds,
+                         bool allowUnknown, const QString& path, QString* error)
+{
+    const QSet<QString> known(knownIds.cbegin(), knownIds.cend());
+    QSet<QString> seen;
+    for (qsizetype i = 0; i < entries.size(); ++i) {
+        const auto& entry = entries.at(i);
+        const QString itemPath = QStringLiteral("%1[%2]").arg(path).arg(i);
+        if (entry.id.trimmed().isEmpty())
+            return fail(error, itemPath + QStringLiteral(".id must not be empty"));
+        if (seen.contains(entry.id))
+            return fail(error, itemPath + QStringLiteral(".id is duplicated: ") + entry.id);
+        if (!allowUnknown && !known.contains(entry.id))
+            return fail(error, itemPath + QStringLiteral(".id is unknown: ") + entry.id);
+        seen.insert(entry.id);
+    }
+    return true;
+}
+
+QJsonArray trayEntriesToJson(const QList<TrayMenuEntryConfig>& entries)
+{
+    QJsonArray array;
+    for (const auto& entry : entries) {
+        array.append(QJsonObject{{QStringLiteral("id"), entry.id},
+                                 {QStringLiteral("visible"), entry.visible}});
+    }
+    return array;
+}
+
+bool readTrayEntries(const QJsonObject& object, const QString& key, const QStringList& knownIds,
+                     bool allowUnknown, QList<TrayMenuEntryConfig>& target, QString* error)
+{
+    const QString path = QStringLiteral("config.trayMenuConfig.") + key;
+    const QJsonValue value = object.value(key);
+    if (value.isUndefined()) return true;
+    if (!value.isArray()) return fail(error, path + QStringLiteral(" must be an array"));
+    const QJsonArray array = value.toArray();
+    const QSet<QString> known(knownIds.cbegin(), knownIds.cend());
+    QSet<QString> seen;
+    QList<TrayMenuEntryConfig> parsed;
+    for (qsizetype i = 0; i < array.size(); ++i) {
+        const QString itemPath = QStringLiteral("%1[%2]").arg(path).arg(i);
+        if (!array.at(i).isObject())
+            return fail(error, itemPath + QStringLiteral(" must be an object"));
+        const QJsonObject item = array.at(i).toObject();
+        const QJsonValue idValue = item.value(QStringLiteral("id"));
+        if (!idValue.isString() || idValue.toString().trimmed().isEmpty())
+            return fail(error, itemPath + QStringLiteral(".id must be a non-empty string"));
+        const QString id = idValue.toString();
+        if (seen.contains(id))
+            return fail(error, itemPath + QStringLiteral(".id is duplicated: ") + id);
+        if (!allowUnknown && !known.contains(id))
+            return fail(error, itemPath + QStringLiteral(".id is unknown: ") + id);
+        const QJsonValue visibleValue = item.value(QStringLiteral("visible"));
+        if (!visibleValue.isUndefined() && !visibleValue.isBool())
+            return fail(error, itemPath + QStringLiteral(".visible must be a boolean"));
+        seen.insert(id);
+        parsed.append({id, visibleValue.toBool(true)});
+    }
+    target = allowUnknown ? parsed : TrayMenuConfig::normalizedEntries(parsed, knownIds, false);
+    return true;
+}
+
 bool validate(const Config& config, QString* error)
 {
     if (!Reminders::validate(config.reminderConfig, error)) return false;
@@ -90,6 +162,19 @@ bool validate(const Config& config, QString* error)
         return fail(error, QStringLiteral("config.appearanceConfig.themeMode must be system, light or dark"));
     if (windowEffectText(config.appearanceConfig.windowEffect).isEmpty())
         return fail(error, QStringLiteral("config.appearanceConfig.windowEffect must be normal, elaMica, mica, micaAlt, acrylic or dwmBlur"));
+    const auto& trayMenu = config.trayMenuConfig;
+    if (trayMenu.shortcutColumns < TrayMenuConfig::MinColumns || trayMenu.shortcutColumns > TrayMenuConfig::MaxColumns)
+        return fail(error, QStringLiteral("config.trayMenuConfig.shortcutColumns must be between %1 and %2")
+            .arg(TrayMenuConfig::MinColumns).arg(TrayMenuConfig::MaxColumns));
+    if (trayMenuDensityText(trayMenu.density).isEmpty())
+        return fail(error, QStringLiteral("config.trayMenuConfig.density must be normal or compact"));
+    if (!validateTrayEntries(trayMenu.sections, TrayMenuConfig::knownSectionIds(), false,
+                             QStringLiteral("config.trayMenuConfig.sections"), error) ||
+        !validateTrayEntries(trayMenu.shortcuts, TrayMenuConfig::knownShortcutIds(), false,
+                             QStringLiteral("config.trayMenuConfig.shortcuts"), error) ||
+        !validateTrayEntries(trayMenu.pluginButtons, {}, true,
+                             QStringLiteral("config.trayMenuConfig.pluginButtons"), error))
+        return false;
     if (!config.courseBarConfig.validateAppearance(error)) return false;
     if (config.courseBarConfig.height <= 0)
         return fail(error, QStringLiteral("config.courseBarConfig.height must be a positive integer"));
@@ -168,6 +253,12 @@ QJsonObject toJson(const Config& config)
         plugins.insert(it.key(), QJsonObject{{QStringLiteral("enabled"), it->enabled}, {QStringLiteral("grantedPermissions"), it->grantedPermissions},
             {QStringLiteral("approvedVersion"), it->approvedVersion}, {QStringLiteral("fault"), it->fault},
             {QStringLiteral("activeRevision"), it->activeRevision}, {QStringLiteral("sourceName"), it->sourceName}});
+    const QJsonObject trayMenu{
+        {QStringLiteral("shortcutColumns"), config.trayMenuConfig.shortcutColumns},
+        {QStringLiteral("density"), trayMenuDensityText(config.trayMenuConfig.density)},
+        {QStringLiteral("sections"), trayEntriesToJson(config.trayMenuConfig.sections)},
+        {QStringLiteral("shortcuts"), trayEntriesToJson(config.trayMenuConfig.shortcuts)},
+        {QStringLiteral("pluginButtons"), trayEntriesToJson(config.trayMenuConfig.pluginButtons)}};
     return {{QStringLiteral("version"), kFormatVersion},
             {QStringLiteral("config"), QJsonObject{{QStringLiteral("profileName"), config.profileName},
                                                    {QStringLiteral("switchedProfile"), config.switchedProfile},
@@ -176,6 +267,7 @@ QJsonObject toJson(const Config& config)
                                                    {QStringLiteral("agentConfig"), config.agentConfig},
                                                    {QStringLiteral("pluginConfig"), QJsonObject{{QStringLiteral("plugins"), plugins}, {QStringLiteral("recoveryNextStart"), config.pluginConfig.recoveryNextStart}}},
                                                    {QStringLiteral("desktopCountdownConfig"), desktopCountdown},
+                                                   {QStringLiteral("trayMenuConfig"), trayMenu},
                                                    {QStringLiteral("courseBarConfig"), courseBar},
                                                    {QStringLiteral("appearanceConfig"), appearance},
                                                    {QStringLiteral("windowInterceptionConfig"),
@@ -343,6 +435,39 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
             if (!found)
                 return fail(error, QStringLiteral("config.appearanceConfig.windowEffect must be normal, elaMica, mica, micaAlt, acrylic or dwmBlur"));
         }
+    }
+
+    const QJsonValue trayMenuValue = data.value(QStringLiteral("trayMenuConfig"));
+    if (!trayMenuValue.isUndefined()) {
+        if (!trayMenuValue.isObject())
+            return fail(error, QStringLiteral("config.trayMenuConfig must be an object"));
+        const QJsonObject trayMenu = trayMenuValue.toObject();
+        const QJsonValue columns = trayMenu.value(QStringLiteral("shortcutColumns"));
+        if (!columns.isUndefined()) {
+            if (!columns.isDouble() || columns.toDouble() != columns.toInt() ||
+                columns.toInt() < TrayMenuConfig::MinColumns || columns.toInt() > TrayMenuConfig::MaxColumns)
+                return fail(error, QStringLiteral("config.trayMenuConfig.shortcutColumns must be an integer between %1 and %2")
+                    .arg(TrayMenuConfig::MinColumns).arg(TrayMenuConfig::MaxColumns));
+            config.trayMenuConfig.shortcutColumns = columns.toInt();
+        }
+        const QJsonValue density = trayMenu.value(QStringLiteral("density"));
+        if (!density.isUndefined()) {
+            if (!density.isString())
+                return fail(error, QStringLiteral("config.trayMenuConfig.density must be a string"));
+            if (density.toString() == QStringLiteral("normal"))
+                config.trayMenuConfig.density = TrayMenuDensity::Normal;
+            else if (density.toString() == QStringLiteral("compact"))
+                config.trayMenuConfig.density = TrayMenuDensity::Compact;
+            else
+                return fail(error, QStringLiteral("config.trayMenuConfig.density must be normal or compact"));
+        }
+        if (!readTrayEntries(trayMenu, QStringLiteral("sections"), TrayMenuConfig::knownSectionIds(),
+                             false, config.trayMenuConfig.sections, error) ||
+            !readTrayEntries(trayMenu, QStringLiteral("shortcuts"), TrayMenuConfig::knownShortcutIds(),
+                             false, config.trayMenuConfig.shortcuts, error) ||
+            !readTrayEntries(trayMenu, QStringLiteral("pluginButtons"), {},
+                             true, config.trayMenuConfig.pluginButtons, error))
+            return false;
     }
 
     // Version 1 configs written before course bar settings were added use model defaults.
@@ -553,10 +678,12 @@ bool ConfigManager::commit(const Config& candidate, QString* error)
     const bool appearanceChanged = config_.courseBarConfig.appearance.toJson() != committed.courseBarConfig.appearance.toJson()
         || config_.courseBarConfig.appearanceSource != committed.courseBarConfig.appearanceSource
         || config_.courseBarConfig.presetsJson() != committed.courseBarConfig.presetsJson();
+    const bool trayChanged = config_.trayMenuConfig != committed.trayMenuConfig;
     config_ = std::move(committed);
     emit this->committed(++revision_);
     if (layoutChanged) emit courseBarChanged();
     else if (appearanceChanged) emit courseBarAppearanceChanged();
+    if (trayChanged) emit trayMenuChanged();
     return true;
 }
 

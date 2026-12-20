@@ -17,43 +17,17 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHash>
-#include <QPainter>
 #include <QScopedValueRollback>
 #include <QShowEvent>
 #include <QStandardItemModel>
-#include <QStyledItemDelegate>
 #include <QVBoxLayout>
-
-namespace {
-// Ela's table style draws the complete text without elision. Keep that style's
-// row selection and theme colors while containing long names within each cell.
-class ProfileItemDelegate final : public QStyledItemDelegate
-{
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-    void paint(QPainter* painter, const QStyleOptionViewItem& option,
-               const QModelIndex& index) const override
-    {
-        QStyleOptionViewItem display(option);
-        initStyleOption(&display, index);
-        display.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
-        display.features.setFlag(QStyleOptionViewItem::WrapText, false);
-        display.text = display.fontMetrics.elidedText(display.text, Qt::ElideRight,
-                                                     qMax(0, display.rect.width() - 24));
-        painter->save();
-        painter->setClipRect(display.rect, Qt::IntersectClip);
-        display.widget->style()->drawControl(QStyle::CE_ItemViewItem, &display, painter, display.widget);
-        painter->restore();
-    }
-};
-}
 
 ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
 {
     using namespace AppUi;
-    auto* layout = page(this, tr("档案管理"), 24);
-    auto* controls = card(layout);
-    auto* actions = new ElaFlowLayout(0, 6, 6);
+    auto* layout = page(this, tr("档案管理"));
+    auto* controls = section(layout, tr("档案操作"));
+    auto* actions = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
     actions->setIsAnimation(false);
     add_ = button(tr("添加档案"), this, true);
     edit_ = button(tr("编辑当前档案"), this);
@@ -67,6 +41,7 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     for (auto* action : {add_, edit_, switch_, delete_}) actions->addWidget(action);
     controls->addLayout(actions);
     auto* exchangeActions = new QHBoxLayout;
+    exchangeActions->setSpacing(Metrics::ActionSpacing);
     import_ = button(tr("导入档案"), this);
     export_ = button(tr("导出档案"), this);
     import_->setToolTip(tr("支持原生 JSON、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES；导入为新档案"));
@@ -77,16 +52,16 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     exchangeActions->addWidget(export_);
     exchangeActions->addStretch();
     controls->addLayout(exchangeActions);
-    table_ = table(layout, {tr("档案名称"), tr("文件名"), tr("状态")}, model_);
+    auto* listSection = section(layout, tr("档案列表"));
+    table_ = table(listSection, {tr("档案名称"), tr("文件名"), tr("状态")}, model_);
     table_->setObjectName(QStringLiteral("profileList"));
-    table_->setItemDelegate(new ProfileItemDelegate(table_));
     table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
     table_->horizontalHeader()->resizeSection(2, 136);
     table_->setAccessibleName(tr("档案列表"));
     table_->setMinimumHeight(220);
-    status_ = text({}, this, 12);
+    status_ = caption({}, this);
     status_->setObjectName(QStringLiteral("profileListStatus"));
-    layout->addWidget(status_);
+    listSection->addWidget(status_);
     layout->addStretch();
     connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &ProfileSettingsTab::updateActions);

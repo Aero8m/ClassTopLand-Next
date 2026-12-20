@@ -11,11 +11,15 @@ class QHBoxLayout;
 class QVBoxLayout;
 
 namespace AppUi {
+class SettingsRow;
+
 QVBoxLayout* pageContent(QWidget* parent, const QString& title = {}, int titleSize = 24);
 void configureCard(ElaScrollPageArea* area);
 void configureCardLayout(QVBoxLayout* layout);
 void sizeActionButton(ElaPushButton* button);
+void sizeCompactButton(ElaPushButton* button);
 void configureActionButton(ElaPushButton* button, bool primary = false);
+SettingsRow* addRow(QVBoxLayout* body, const QString& title, QWidget* editor, const QString& description = {});
 
 class SettingsSection : public QWidget {
 public:

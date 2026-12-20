@@ -11,7 +11,9 @@
 #include <QVBoxLayout>
 
 #include "../Core/CloudSync/CloudOperations.h"
+#include "../Core/ThemeManager/ThemeManager.h"
 #include "../Core/Update/UpdateService.h"
+#include "../Ui/UiWidgets.h"
 
 AboutDialog::AboutDialog(QWidget* parent) : ElaDialog(parent)
 {
@@ -33,8 +35,8 @@ AboutDialog::AboutDialog(QWidget* parent) : ElaDialog(parent)
     iconLayout->addStretch();
 
     auto* textLayout = new QVBoxLayout;
-    textLayout->setSpacing(18);
-    const auto addText = [this, textLayout](const QString& value, int size = 14) {
+    textLayout->setSpacing(14);
+    const auto addText = [this, textLayout](const QString& value, int size = AppUi::Metrics::BodyTextSize) {
         auto* label = new ElaText(value, size, this);
         label->setTextFormat(Qt::PlainText);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -43,11 +45,11 @@ AboutDialog::AboutDialog(QWidget* parent) : ElaDialog(parent)
         return label;
     };
 
-    auto* title = addText(QApplication::applicationName(), 22);
+    auto* title = addText(QApplication::applicationName(), AppUi::Metrics::DialogTitleSize);
     QFont titleFont = title->font();
     titleFont.setBold(true);
     title->setFont(titleFont);
-    addText(QStringLiteral("基于 Qt6 和 ElaWidgetTools 的\n桌面课程显示组件"));
+    addText(QStringLiteral("基于 Qt 6 和 ElaWidgetTools-Plus 的\n桌面课程显示组件"));
     const int build = UpdateService::currentBuild();
     addText(build > 0 ? QStringLiteral("构建 %1 · %2").arg(build).arg(CloudOperations::buildId())
                       : QStringLiteral("build ") + CloudOperations::buildId());
@@ -65,6 +67,7 @@ AboutDialog::AboutDialog(QWidget* parent) : ElaDialog(parent)
         };
         updateLink();
         connect(eTheme, &ElaTheme::themeModeChanged, label, updateLink);
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, label, updateLink);
         connect(label, &QLabel::linkActivated, this, [url] { QDesktopServices::openUrl(url); });
     };
     addLink(QStringLiteral("GitHub：Aero8m/ClassTopLand-Next"),

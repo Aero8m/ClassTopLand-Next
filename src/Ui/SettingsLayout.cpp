@@ -1,5 +1,6 @@
 #include "SettingsLayout.h"
 #include "UiWidgets.h"
+#include <ElaCalendarPicker.h>
 #include <ElaPushButton.h>
 #include <ElaScrollPageArea.h>
 #include <ElaText.h>
@@ -19,8 +20,9 @@ namespace AppUi {
 QVBoxLayout* pageContent(QWidget* parent, const QString& title, int titleSize)
 {
     auto* body = new QVBoxLayout(parent);
-    body->setContentsMargins(24, 20, 24, 20);
-    body->setSpacing(16);
+    body->setContentsMargins(Metrics::PageHorizontalMargin, Metrics::PageVerticalMargin,
+                             Metrics::PageHorizontalMargin, Metrics::PageVerticalMargin);
+    body->setSpacing(Metrics::PageSpacing);
     if (!title.isEmpty()) {
         auto* heading = text(title, parent, titleSize);
         heading->setObjectName(QStringLiteral("_ctlPageTitle"));
@@ -31,7 +33,7 @@ QVBoxLayout* pageContent(QWidget* parent, const QString& title, int titleSize)
 }
 void configureCard(ElaScrollPageArea* area)
 {
-    area->setBorderRadius(8);
+    area->setBorderRadius(Metrics::CardRadius);
     area->setMinimumHeight(0);
     area->setMaximumHeight(QWIDGETSIZE_MAX);
     area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
@@ -39,13 +41,14 @@ void configureCard(ElaScrollPageArea* area)
 void configureCardLayout(QVBoxLayout* body)
 {
     body->setSizeConstraint(QLayout::SetMinimumSize);
-    body->setContentsMargins(16, 14, 16, 14);
-    body->setSpacing(12);
+    body->setContentsMargins(Metrics::CardHorizontalPadding, Metrics::CardVerticalPadding,
+                             Metrics::CardHorizontalPadding, Metrics::CardVerticalPadding);
+    body->setSpacing(Metrics::CardSpacing);
 }
 void configureActionButton(ElaPushButton* button, bool accent)
 {
     sizeActionButton(button);
-    button->setBorderRadius(6);
+    button->setBorderRadius(Metrics::ControlRadius);
     button->setCursor(Qt::PointingHandCursor);
     button->setProperty("appUiPrimary", accent);
     if (accent) primary(button);
@@ -61,11 +64,21 @@ void configureActionButton(ElaPushButton* button, bool accent)
     }
     button->update();
 }
+SettingsRow* addRow(QVBoxLayout* body, const QString& title, QWidget* editor, const QString& description)
+{
+    auto* row = new SettingsRow(body->parentWidget());
+    row->setTitle(title);
+    if (!description.isEmpty()) row->setDescription(description);
+    if (editor) row->attachEditor(editor);
+    body->addWidget(row);
+    return row;
+}
 SettingsSection::SettingsSection(QWidget* parent) : QWidget(parent)
 {
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0); outer->setSpacing(8);
-    heading_ = text({}, this, 16);
+    heading_ = text({}, this, Metrics::SectionTitleSize);
+    auto font = heading_->font(); font.setWeight(QFont::Medium); heading_->setFont(font);
     heading_->setObjectName(QStringLiteral("_ctlSectionTitle")); heading_->hide();
     outer->addWidget(heading_);
     auto* area = new ElaScrollPageArea(this);
@@ -78,11 +91,11 @@ void SettingsSection::setTitle(const QString& value) { heading_->setText(value);
 SettingsRow::SettingsRow(QWidget* parent) : QWidget(parent)
 {
     body_ = new QBoxLayout(QBoxLayout::LeftToRight, this);
-    body_->setContentsMargins(0, 0, 0, 0); body_->setSpacing(20);
+    body_->setContentsMargins(0, 0, 0, 0); body_->setSpacing(Metrics::RowSpacing);
     labels_ = new QWidget(this); labels_->setObjectName(QStringLiteral("_ctlRowLabels"));
-    auto* labels = new QVBoxLayout(labels_); labels->setContentsMargins(0, 0, 0, 0); labels->setSpacing(6);
-    title_ = text({}, labels_, 14); title_->setObjectName(QStringLiteral("_ctlRowTitle"));
-    description_ = text({}, labels_, 12); description_->setObjectName(QStringLiteral("_ctlRowDescription")); description_->hide();
+    auto* labels = new QVBoxLayout(labels_); labels->setContentsMargins(0, 0, 0, 0); labels->setSpacing(4);
+    title_ = text({}, labels_, Metrics::BodyTextSize); title_->setObjectName(QStringLiteral("_ctlRowTitle"));
+    description_ = caption({}, labels_); description_->setObjectName(QStringLiteral("_ctlRowDescription")); description_->hide();
     labels->addWidget(title_); labels->addWidget(description_);
     body_->addWidget(labels_, 1, Qt::AlignVCenter);
 }
@@ -101,10 +114,24 @@ bool SettingsRow::attachEditor(QWidget* editor)
     } else if (const auto* slider = qobject_cast<QSlider*>(editor);
                slider && slider->orientation() == Qt::Horizontal && slider->tickPosition() == QSlider::NoTicks) {
         editor->setMinimumHeight(qMax(editor->minimumHeight(), ElaWidgetToolsSize::DefaultControlHeight));
+    } else if (editor->metaObject()->className() == QByteArray("QWidget")) {
+        for (auto* child : editor->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (qobject_cast<QLineEdit*>(child) || qobject_cast<QComboBox*>(child) ||
+                qobject_cast<QAbstractSpinBox*>(child) || qobject_cast<ElaCalendarPicker*>(child)) {
+                child->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+            }
+        }
     }
-    expanding_ = qobject_cast<QLineEdit*>(editor) || editor->metaObject()->className() == QByteArray("QWidget");
-    editorWidth_ = expanding_ ? 240 : qobject_cast<QComboBox*>(editor) ? 180 :
-        qobject_cast<QDateTimeEdit*>(editor) ? 180 : qobject_cast<QAbstractSpinBox*>(editor) ? 150 : 0;
+    const bool isComposite = editor->metaObject()->className() == QByteArray("QWidget");
+    const bool compositeExpanding = isComposite &&
+        (!editor->findChildren<QLineEdit*>().isEmpty() || !editor->findChildren<QComboBox*>().isEmpty());
+    expanding_ = qobject_cast<QLineEdit*>(editor) || compositeExpanding;
+    editorWidth_ = qobject_cast<QLineEdit*>(editor) ? 240
+        : compositeExpanding ? qMax(240, editor->sizeHint().expandedTo(editor->minimumSizeHint()).width())
+        : qobject_cast<QComboBox*>(editor) ? 180
+        : qobject_cast<ElaCalendarPicker*>(editor) ? 180
+        : qobject_cast<QDateTimeEdit*>(editor) ? 180
+        : qobject_cast<QAbstractSpinBox*>(editor) ? 150 : 0;
     editorMinimumWidth_ = editor->minimumWidth();
     editorMaximumWidth_ = qMax(editorMinimumWidth_, editor->maximumWidth());
     if (!editorWidth_)
@@ -165,22 +192,26 @@ bool SettingsActions::canSetPrimary(ElaPushButton* button, bool primary) const
 {
     if (!primary) return true;
     for (const auto& other : actions_)
-        if (other && other != button && other->property("primary").toBool()) return false;
+        if (other && other != button && other->property("appUiPrimary").toBool()) return false;
     return true;
 }
 int SettingsActions::actionCount() const { int count = 0; for (const auto& action : actions_) if (action) ++count; return count; }
 bool SettingsActions::insertAction(ElaPushButton* button, int index)
 {
-    if (!canSetPrimary(button, button->property("primary").toBool())) return false;
+    const bool isPrimary = button->property("appUiPrimary").toBool() || button->property("primary").toBool();
+    if (!canSetPrimary(button, isPrimary)) return false;
     removeAction(button);
     actions_.removeAll(nullptr);
     const int at = index < 0 ? actions_.size() : qMin(index, int(actions_.size()));
     actions_.insert(at, button); buttons_->insertWidget(at + 1, button);
-    configureActionButton(button, button->property("primary").toBool()); return true;
+    button->setProperty("appUiPrimary", isPrimary);
+    configureActionButton(button, isPrimary); return true;
 }
 void SettingsActions::removeAction(ElaPushButton* button) { buttons_->removeWidget(button); actions_.removeAll(button); }
 void SettingsActions::setPrimary(ElaPushButton* button, bool primary)
 {
-    button->setProperty("primary", primary); configureActionButton(button, primary);
+    button->setProperty("appUiPrimary", primary);
+    button->setProperty("primary", primary);
+    configureActionButton(button, primary);
 }
 }

@@ -34,6 +34,7 @@ signals:
     void committed(quint64 revision);
     void courseBarChanged();
     void courseBarAppearanceChanged();
+    void trayMenuChanged();
 
 private:
     ConfigManager() = default;

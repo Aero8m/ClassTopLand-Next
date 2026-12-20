@@ -3,6 +3,7 @@
 #include "../../Ui/UiWidgets.h"
 #include <ElaCheckBox.h>
 #include <ElaComboBox.h>
+#include <ElaFlowLayout.h>
 #include <ElaLineEdit.h>
 #include <ElaListView.h>
 #include <ElaPivot.h>
@@ -82,10 +83,10 @@ void selectId(ElaListView *view, QStandardItemModel *model, const QString &id)
 
 QVBoxLayout *section(QWidget *parent, const QString &title)
 {
-    auto *layout = new QVBoxLayout(parent);
-    layout->setContentsMargins(0, 4, 0, 4);
-    layout->addWidget(AppUi::text(title, parent, 16));
-    return layout;
+    auto *outer = new QVBoxLayout(parent);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(AppUi::Metrics::PageSpacing);
+    return AppUi::section(outer, title);
 }
 
 QString diff(const QString &before, const QString &after)
@@ -174,9 +175,10 @@ QWidget *AgentSettingsTab::makeProviders()
     columns->setContentsMargins(0, 0, 0, 0);
     columns->setSpacing(14);
     auto *side = new QWidget(page);
-    side->setFixedWidth(136);
+    side->setFixedWidth(156);
     auto *sideLayout = new QVBoxLayout(side);
     sideLayout->setContentsMargins(0, 0, 0, 0);
+    sideLayout->setSpacing(AppUi::Metrics::ActionSpacing);
     auto *add = AppUi::button(u"新增供应商"_s, side);
     sideLayout->addWidget(add);
     providers_ = list(side, providersModel_, u"供应商"_s);
@@ -185,25 +187,36 @@ QWidget *AgentSettingsTab::makeProviders()
     columns->addWidget(side);
 
     auto *detail = new QWidget(page);
-    auto *form = section(detail, u"供应商配置"_s);
+    auto *detailRoot = new QVBoxLayout(detail);
+    detailRoot->setContentsMargins(0, 0, 0, 0);
+    detailRoot->setSpacing(AppUi::Metrics::PageSpacing);
+    auto *form = AppUi::section(detailRoot, u"供应商配置"_s);
     auto *fields = new QGridLayout;
+    fields->setHorizontalSpacing(14);
+    fields->setVerticalSpacing(10);
     fields->setColumnStretch(1, 1);
     preset_ = new ElaComboBox(detail);
+    preset_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     for (const auto &preset : agentPresets()) preset_->addItem(preset.label, preset.id);
     name_ = new ElaLineEdit(detail);
+    name_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     address_ = new ElaLineEdit(detail);
+    address_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     key_ = new ElaLineEdit(detail);
+    key_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     key_->setEchoMode(QLineEdit::Password);
     const QList<QPair<QString, QWidget *>> editors{{u"预设"_s, preset_}, {u"名称"_s, name_},
                                                    {u"Base URL"_s, address_}, {u"API Key"_s, key_}};
     for (int row = 0; row < editors.size(); ++row) {
-        auto *label = AppUi::text(editors.at(row).first, detail, 12);
+        auto *label = AppUi::text(editors.at(row).first, detail);
+        label->setWordWrap(false);
         label->setBuddy(editors.at(row).second);
         fields->addWidget(label, row, 0);
         fields->addWidget(editors.at(row).second, row, 1);
     }
     form->addLayout(fields);
     auto *saveRow = new QHBoxLayout;
+    saveRow->setSpacing(AppUi::Metrics::ActionSpacing);
     save_ = AppUi::button(u"保存供应商"_s, detail, true);
     removeProvider_ = AppUi::button(u"移除"_s, detail);
     saveRow->addWidget(save_);
@@ -211,34 +224,29 @@ QWidget *AgentSettingsTab::makeProviders()
     saveRow->addStretch();
     form->addLayout(saveRow);
 
-    form->addWidget(AppUi::text(u"已配置的模型"_s, detail, 16));
+    auto *modelsCard = AppUi::section(detailRoot, u"已配置的模型"_s);
     models_ = list(detail, modelsModel_, u"已配置的模型"_s);
-    models_->setMinimumHeight(104);
-    form->addWidget(models_, 1);
-    auto *modelsRow = new QHBoxLayout;
-    auto *addModel = AppUi::button(u"添加"_s, detail);
-    auto *editModel = AppUi::button(u"编辑"_s, detail);
-    auto *deleteModel = AppUi::button(u"删除"_s, detail);
-    auto *makeDefault = AppUi::button(u"设为默认"_s, detail);
-    for (auto *button : {addModel, editModel, deleteModel, makeDefault}) {
-        button->setMinimumWidth(56);
-        modelsRow->addWidget(button);
-    }
-    modelsRow->addStretch();
-    form->addLayout(modelsRow);
-    auto *online = new QHBoxLayout;
-    fetch_ = AppUi::button(u"获取模型"_s, detail);
-    test_ = AppUi::button(u"测试对话"_s, detail);
-    testTool_ = AppUi::button(u"测试工具"_s, detail);
-    for (auto *button : {fetch_, test_, testTool_}) {
-        button->setMinimumWidth(75);
-        online->addWidget(button);
-    }
-    online->addStretch();
-    form->addLayout(online);
-    providerStatus_ = AppUi::text({}, detail, 12);
+    models_->setMinimumHeight(112);
+    modelsCard->addWidget(models_, 1);
+    auto *modelsRow = new ElaFlowLayout(0, AppUi::Metrics::ActionSpacing, AppUi::Metrics::ActionSpacing);
+    modelsRow->setIsAnimation(false);
+    auto *addModel = AppUi::compactButton(u"添加"_s, detail);
+    auto *editModel = AppUi::compactButton(u"编辑"_s, detail);
+    auto *deleteModel = AppUi::compactButton(u"删除"_s, detail);
+    auto *makeDefault = AppUi::compactButton(u"设为默认"_s, detail);
+    for (auto *button : {addModel, editModel, deleteModel, makeDefault}) modelsRow->addWidget(button);
+    modelsCard->addLayout(modelsRow);
+    auto *online = new ElaFlowLayout(0, AppUi::Metrics::ActionSpacing, AppUi::Metrics::ActionSpacing);
+    online->setIsAnimation(false);
+    fetch_ = AppUi::compactButton(u"获取模型"_s, detail);
+    test_ = AppUi::compactButton(u"测试对话"_s, detail);
+    testTool_ = AppUi::compactButton(u"测试工具"_s, detail);
+    for (auto *button : {fetch_, test_, testTool_}) online->addWidget(button);
+    modelsCard->addLayout(online);
+    providerStatus_ = AppUi::caption({}, detail);
     providerStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    form->addWidget(providerStatus_);
+    detailRoot->addWidget(providerStatus_);
+    detailRoot->addStretch();
     columns->addWidget(detail, 1);
 
     connect(add, &ElaPushButton::clicked, this, [this] {
@@ -475,31 +483,32 @@ void AgentSettingsTab::showCandidates(const QList<AgentModelEntry> &models, bool
 QWidget *AgentSettingsTab::makeWorkspaces()
 {
     auto *page = new QWidget;
-    auto *layout = section(page, u"工作区"_s);
-    layout->addWidget(AppUi::text(u"会话可从这里配置的目录中选择工作区，新会话默认使用默认工作区（首次为用户目录）。读取内容、写入内容和命令输出会发送给该会话的模型。"_s, page, 12));
+    auto *root = new QVBoxLayout(page);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(AppUi::Metrics::PageSpacing);
+    auto *layout = AppUi::section(root, u"工作区"_s);
+    layout->addWidget(AppUi::caption(u"会话可从这里配置的目录中选择工作区，新会话默认使用默认工作区（首次为用户目录）。读取内容、写入内容和命令输出会发送给该会话的模型。"_s, page));
     workspaces_ = list(page, workspacesModel_, u"工作区目录"_s);
     workspaces_->setMinimumHeight(132);
     layout->addWidget(workspaces_);
     auto *buttons = new QHBoxLayout;
+    buttons->setSpacing(AppUi::Metrics::ActionSpacing);
     auto *add = AppUi::button(u"添加目录"_s, page);
     auto *makeDefault = AppUi::button(u"设为默认"_s, page);
     auto *remove = AppUi::button(u"移除目录"_s, page);
     for (auto *button : {add, makeDefault, remove}) buttons->addWidget(button);
     buttons->addStretch();
     layout->addLayout(buttons);
-    workspaceStatus_ = AppUi::text({}, page, 12);
+    workspaceStatus_ = AppUi::caption({}, page);
     layout->addWidget(workspaceStatus_);
-    layout->addWidget(AppUi::text(u"会话历史"_s, page, 16));
-    auto *historyRow = new QHBoxLayout;
-    historyRow->addWidget(AppUi::text(u"将会话历史保存到本机"_s, page, 13));
+
+    auto *historyCard = AppUi::section(root, u"会话历史"_s);
     auto *history = new ElaToggleSwitch(page);
     history->setIsToggled(service_->saveHistory());
-    historyRow->addWidget(history);
-    historyRow->addStretch();
-    layout->addLayout(historyRow);
+    AppUi::addRow(historyCard, u"将会话历史保存到本机"_s, history);
     auto *clear = AppUi::button(u"清除本机会话历史"_s, page);
-    layout->addWidget(clear, 0, Qt::AlignLeft);
-    layout->addStretch();
+    historyCard->addWidget(clear, 0, Qt::AlignLeft);
+    root->addStretch();
     connect(add, &ElaPushButton::clicked, this, [this] {
         const auto path = QFileDialog::getExistingDirectory(this, u"添加工作区"_s);
         if (path.isEmpty()) return;
@@ -575,18 +584,20 @@ QWidget *AgentSettingsTab::makeSessions()
     layout->setSpacing(8);
 
     auto *header = new QHBoxLayout;
-    header->setSpacing(8);
-    header->addWidget(AppUi::text(u"筛选、重命名、AI 生成标题，或勾选多个会话批量删除。"_s, page, 12), 1);
-    sessionsSummary_ = AppUi::text({}, page, 12);
+    header->setSpacing(AppUi::Metrics::ActionSpacing);
+    header->addWidget(AppUi::caption(u"筛选、重命名、AI 生成标题，或勾选多个会话批量删除。"_s, page), 1);
+    sessionsSummary_ = AppUi::caption({}, page);
     header->addWidget(sessionsSummary_);
     layout->addLayout(header);
 
     auto *filters = new QHBoxLayout;
-    filters->setSpacing(8);
+    filters->setSpacing(AppUi::Metrics::ActionSpacing);
     sessionsSearch_ = new ElaLineEdit(page);
+    sessionsSearch_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     sessionsSearch_->setPlaceholderText(u"搜索会话名称或工作区…"_s);
     sessionsSearch_->setClearButtonEnabled(true);
     sessionsWorkspace_ = new ElaComboBox(page);
+    sessionsWorkspace_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     sessionsWorkspace_->setMinimumWidth(140);
     sessionsClickToggle_ = new ElaCheckBox(u"点击行勾选"_s, page);
     sessionsClickToggle_->setToolTip(u"开启后点击任意列即可勾选或取消勾选会话"_s);
@@ -614,28 +625,25 @@ QWidget *AgentSettingsTab::makeSessions()
     sessionsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     sessionsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
 
-    sessionsEmpty_ = AppUi::text(u"暂无匹配的会话"_s, sessionsBody_, 13);
+    sessionsEmpty_ = AppUi::caption(u"暂无匹配的会话"_s, sessionsBody_);
     sessionsEmpty_->setAlignment(Qt::AlignCenter);
 
     sessionsBody_->addWidget(sessionsEmpty_);
     sessionsBody_->addWidget(tableHost);
     layout->addWidget(sessionsBody_, 1);
 
-    auto *actions = new QHBoxLayout;
-    actions->setSpacing(8);
-    sessionsSelectAll_ = AppUi::button(u"全选"_s, page);
-    sessionsRename_ = AppUi::button(u"重命名"_s, page);
-    sessionsAutoTitle_ = AppUi::button(u"AI 生成标题"_s, page);
-    sessionsDelete_ = AppUi::button(u"删除所选"_s, page);
-    sessionsClearIdle_ = AppUi::button(u"清理闲置"_s, page);
-    for (auto *btn : {sessionsSelectAll_, sessionsRename_, sessionsAutoTitle_, sessionsDelete_, sessionsClearIdle_}) {
-        btn->setMinimumWidth(68);
+    auto *actions = new ElaFlowLayout(0, AppUi::Metrics::ActionSpacing, AppUi::Metrics::ActionSpacing);
+    actions->setIsAnimation(false);
+    sessionsSelectAll_ = AppUi::compactButton(u"全选"_s, page);
+    sessionsRename_ = AppUi::compactButton(u"重命名"_s, page);
+    sessionsAutoTitle_ = AppUi::compactButton(u"AI 生成标题"_s, page);
+    sessionsDelete_ = AppUi::compactButton(u"删除所选"_s, page);
+    sessionsClearIdle_ = AppUi::compactButton(u"清理闲置"_s, page);
+    for (auto *btn : {sessionsSelectAll_, sessionsRename_, sessionsAutoTitle_, sessionsDelete_, sessionsClearIdle_})
         actions->addWidget(btn);
-    }
-    actions->addStretch();
     layout->addLayout(actions);
 
-    sessionsStatus_ = AppUi::text({}, page, 12);
+    sessionsStatus_ = AppUi::caption({}, page);
     sessionsStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     sessionsStatus_->hide();
     layout->addWidget(sessionsStatus_);
@@ -901,13 +909,13 @@ QWidget *AgentSettingsTab::makeDrafts()
 {
     auto *page = new QWidget;
     auto *layout = section(page, u"旧草稿恢复"_s);
-    layout->addWidget(AppUi::text(u"插件现已直接编辑源文件。本页仅用于将旧草稿恢复到插件源目录；恢复前自动备份，不自动启用。"_s, page, 13));
+    layout->addWidget(AppUi::caption(u"插件现已直接编辑源文件。本页仅用于将旧草稿恢复到插件源目录；恢复前自动备份，不自动启用。"_s, page));
     auto *row = new QHBoxLayout;
     drafts_ = list(page, draftsModel_, u"插件草稿列表"_s);
     drafts_->setMinimumHeight(92);
     row->addWidget(drafts_, 1);
     layout->addLayout(row);
-    draftStatus_ = AppUi::text({}, page, 13);
+    draftStatus_ = AppUi::caption({}, page);
     draftStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(draftStatus_);
     auto *tabs = new ElaTabWidget(page);

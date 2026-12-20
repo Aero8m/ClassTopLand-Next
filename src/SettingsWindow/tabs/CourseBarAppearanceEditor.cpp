@@ -36,8 +36,8 @@ public:
         setAutoDefault(false);
         setCheckable(true);
         setCursor(Qt::PointingHandCursor);
-        setBorderRadius(6);
-        setFixedHeight(34);
+        setBorderRadius(Metrics::ControlRadius);
+        setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
@@ -102,17 +102,18 @@ Editor::Editor(QWidget* parent, CourseBarComponentRegistry* registry)
     setAttribute(Qt::WA_DeleteOnClose);
     setIsStayTop(false);
     setIsFixedSize(false);
-    setAppBarHeight(38);
     setWindowButtonFlags(ElaAppBarType::CloseButtonHint);
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(14, 8, 14, 12);
-    root->setSpacing(7);
+    root->setContentsMargins(Metrics::CardHorizontalPadding, 12, Metrics::CardHorizontalPadding, Metrics::CardVerticalPadding);
+    root->setSpacing(10);
     auto* header = new QHBoxLayout;
-    title_ = text({}, this, 17);
+    header->setSpacing(Metrics::ActionSpacing);
+    title_ = text({}, this, Metrics::SectionTitleSize);
     title_->setTextFormat(Qt::PlainText);
     title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     header->addWidget(title_, 1);
     auto* backdrop = new ElaComboBox(this);
+    backdrop->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     backdrop->addItems({tr("模拟桌面"), tr("浅色背景"), tr("深色背景")});
     header->addWidget(backdrop);
     header->addWidget(text(tr("通知预览"), this));
@@ -123,8 +124,7 @@ Editor::Editor(QWidget* parent, CourseBarComponentRegistry* registry)
     preview_ = new CourseBarPreview(this);
     preview_->setToolTip(tr("模拟背景下的样式示例，实际模糊效果取决于系统和桌面。"));
     root->addWidget(preview_);
-    warning_ = text(tr("当前背景下文字对比度较低，可调整文字颜色或背景不透明度。"), this, 13);
-    warning_->setWordWrap(true);
+    warning_ = warningText(tr("当前背景下文字对比度较低，可调整文字颜色或背景不透明度。"), this);
     root->addWidget(warning_);
     connect(backdrop, &ElaComboBox::currentIndexChanged, this, [this](int i) {
         preview_->backdrop = i;
@@ -135,19 +135,15 @@ Editor::Editor(QWidget* parent, CourseBarComponentRegistry* registry)
         updatePreview();
     });
 
-    scroll_ = new ElaScrollArea(this);
-    scroll_->setWidgetResizable(true);
-    scroll_->setFrameShape(QFrame::NoFrame);
-    scroll_->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
-    scroll_->viewport()->setAutoFillBackground(false);
+    scroll_ = transparentScrollArea(this);
     auto* body = new ElaScrollPageArea(scroll_);
-    body->setMinimumHeight(0);
-    body->setMaximumHeight(QWIDGETSIZE_MAX);
+    configureCard(body);
     auto* content = new QVBoxLayout(body);
     content->setSizeConstraint(QLayout::SetMinAndMaxSize);
-    content->setContentsMargins(10, 8, 10, 10);
-    content->setSpacing(7);
+    content->setContentsMargins(12, 10, 12, 12);
+    content->setSpacing(8);
     auto* filters = new QHBoxLayout;
+    filters->setSpacing(Metrics::ActionSpacing);
     filter_ = new ElaPivot(body);
     filter_->setTextPixelSize(15);
     filter_->setPivotSpacing(16);
@@ -155,13 +151,13 @@ Editor::Editor(QWidget* parent, CourseBarComponentRegistry* registry)
     filter_->setCurrentIndex(0);
     filters->addWidget(filter_);
     filters->addStretch();
-    rename_ = button(tr("重命名"), body);
-    remove_ = button(tr("删除"), body);
+    rename_ = compactButton(tr("重命名"), body);
+    remove_ = compactButton(tr("删除"), body);
     filters->addWidget(rename_);
     filters->addWidget(remove_);
     content->addLayout(filters);
     grid_ = new QGridLayout;
-    grid_->setSpacing(7);
+    grid_->setSpacing(8);
     for (int i = 0; i < 3; ++i) grid_->setColumnStretch(i, 1);
     content->addLayout(grid_);
     buildFields(content);
@@ -171,6 +167,7 @@ Editor::Editor(QWidget* parent, CourseBarComponentRegistry* registry)
     root->addWidget(scroll_, 1);
 
     auto* footer = new QHBoxLayout;
+    footer->setSpacing(Metrics::ActionSpacing);
     auto* reset = button(tr("恢复默认"), this);
     auto* save = button(tr("另存为预设"), this);
     auto* cancel = button(tr("取消"), this);
@@ -275,29 +272,15 @@ void Editor::updatePreview()
 
 void Editor::editPersonal(bool rename)
 {
-    auto* dialog = new ElaDialog(this);
-    dialog->setWindowTitle(rename ? tr("重命名预设") : tr("另存为预设"));
-    dialog->setWindowModality(Qt::WindowModal);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setIsStayTop(false);
-    dialog->setWindowButtonFlags(ElaAppBarType::CloseButtonHint);
-    auto* layout = new QVBoxLayout(dialog);
-    layout->setContentsMargins(20, 20, 20, 20);
-    auto* name = new ElaLineEdit(dialog);
+    auto* dialog = new FormDialog(this, rename ? tr("重命名预设") : tr("另存为预设"));
+    auto* name = dialog->line(tr("预设名称"), rename ? currentName(draft_, presets_) : QString());
     name->setObjectName("personalPresetName");
     name->setMaxLength(64);
     name->setPlaceholderText(tr("预设名称"));
-    if (rename) name->setText(currentName(draft_, presets_));
-    layout->addWidget(name);
-    layout->addWidget(text(tr("点击外观编辑器中的「应用」后保存。"), dialog, 13));
-    auto* confirm = button(tr("确定"), dialog, true);
-    confirm->setEnabled(!name->text().trimmed().isEmpty());
-    layout->addWidget(confirm);
-    connect(name, &ElaLineEdit::textChanged, confirm, [confirm](const QString& s) {
-        confirm->setEnabled(!s.trimmed().isEmpty());
-    });
-    connect(confirm, &ElaPushButton::clicked, dialog, [this, dialog, name, rename] {
+    dialog->message(tr("点击外观编辑器中的「应用」后保存。"));
+    dialog->submit = [this, name, rename] {
         const auto title = name->text().trimmed();
+        if (title.isEmpty()) return tr("预设名称不能为空");
         if (rename) {
             for (auto& p : draft_.customAppearancePresets)
                 if (p.id == draft_.appearanceSource) p.name = title;
@@ -307,11 +290,9 @@ void Editor::editPersonal(bool rename)
         }
         filter_->setCurrentIndex(3);
         rebuildCards();
-        dialog->accept();
-    });
-    dialog->resize(360, 180);
-    dialog->show();
-    name->setFocus();
+        return QString();
+    };
+    run(dialog);
 }
 
 void Editor::apply()
@@ -340,10 +321,11 @@ QHBoxLayout* Editor::row(const QString& label)
 void Editor::number(const QString& label, int& target, int min, int max, const QString& suffix)
 {
     auto* spin = new ElaSpinBox(this);
+    spin->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     spin->setAccessibleName(label);
     spin->setRange(min, max);
     spin->setSuffix(suffix);
-    spin->setFixedWidth(140);
+    spin->setFixedWidth(150);
     row(label)->addWidget(spin);
     bindings_.append([spin, &target] {
         const QSignalBlocker block(spin);
@@ -428,11 +410,10 @@ void Editor::buildFields(QVBoxLayout* layout)
         auto* expand = new SectionButton(name, this);
         layout->addWidget(expand);
         auto* panel = new ElaScrollPageArea(this);
-        panel->setMinimumHeight(0);
-        panel->setMaximumHeight(QWIDGETSIZE_MAX);
+        configureCard(panel);
         fields_ = new QVBoxLayout(panel);
-        fields_->setContentsMargins(16, 12, 16, 12);
-        fields_->setSpacing(9);
+        configureCardLayout(fields_);
+        fields_->setSpacing(10);
         layout->addWidget(panel);
         panel->hide();
         connect(expand, &ElaPushButton::toggled, this, [this, panel, expand](bool open) {
@@ -454,6 +435,7 @@ void Editor::buildFields(QVBoxLayout* layout)
     const QString percent = QStringLiteral(" %");
     group(tr("背景与边框"));
     auto* mode = new ElaComboBox(this);
+    mode->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     mode->addItem(tr("亚克力模糊"), "acrylic");
     mode->addItem(tr("纯色"), "solid");
     mode->addItem(tr("透明"), "transparent");
@@ -475,6 +457,7 @@ void Editor::buildFields(QVBoxLayout* layout)
     number(tr("边框粗细"), s.border.width, 0, 5, px);
     group(tr("字体与文字"));
     auto* fonts = new ElaComboBox(this);
+    fonts->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     fonts->setFixedWidth(250);
     fonts->addItems(QFontDatabase::families());
     row(tr("字体"))->addWidget(fonts);
@@ -513,7 +496,7 @@ void Editor::buildFields(QVBoxLayout* layout)
     number(tr("通知字号"), s.notification.fontSize, 12, 38, px);
     color(tr("通知背景"), s.notification.color);
     color(tr("通知文字"), s.notification.textColor, false);
-    layout->addWidget(text(tr("尺寸以 49 px 栏高为基准，随课程条高度缩放。"), this, 13));
+    layout->addWidget(caption(tr("尺寸以 49 px 栏高为基准，随课程条高度缩放。"), this));
 }
 }
 

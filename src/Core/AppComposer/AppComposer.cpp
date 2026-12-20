@@ -417,6 +417,21 @@ void AppComposer::showTrayMenu()
     if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
     if (!trayMenu_) {
         trayMenu_ = std::make_unique<TaskbarTrayMenu>();
+        trayMenu_->setTrayMenuConfig(ConfigManager::instance().config().trayMenuConfig);
+        connect(&ConfigManager::instance(), &ConfigManager::trayMenuChanged, trayMenu_.get(), [this] {
+            if (trayMenu_) trayMenu_->setTrayMenuConfig(ConfigManager::instance().config().trayMenuConfig);
+        });
+        connect(trayMenu_.get(), &TaskbarTrayMenu::trayMenuConfigSaveRequested, this,
+                [this](const TrayMenuConfig& trayConfig) {
+            auto candidate = ConfigManager::instance().config();
+            candidate.trayMenuConfig = trayConfig;
+            QString error;
+            if (!ConfigManager::instance().commit(candidate, &error)) {
+                if (trayMenu_) trayMenu_->showLayoutSaveError(error);
+                return;
+            }
+            if (trayMenu_) trayMenu_->confirmLayoutSaved(candidate.trayMenuConfig);
+        });
         auto refreshButtons = [this] { trayMenu_->setPluginButtons(plugins_->panelButtons()); };
         connect(plugins_.get(), &PluginManager::panelChanged, trayMenu_.get(), refreshButtons);
         connect(plugins_.get(), &PluginManager::contributionsChanged, trayMenu_.get(), refreshButtons);

@@ -24,8 +24,8 @@ UpdateSettingsTab::UpdateSettingsTab(UpdateService* update, QWidget* parent) : E
 {
     using namespace AppUi;
     setObjectName(QStringLiteral("updateSettingsTab"));
-    auto* layout = page(this, tr("更新"), 24);
-    auto* version = card(layout, tr("当前运行版本"));
+    auto* layout = page(this, tr("更新"));
+    auto* version = section(layout, tr("当前运行版本"));
     const int build = UpdateService::currentBuild();
     const QString buildId = CloudOperations::buildId();
     const QString versionText = build > 0
@@ -44,7 +44,7 @@ UpdateSettingsTab::UpdateSettingsTab(UpdateService* update, QWidget* parent) : E
         return;
     }
 
-    auto* status = text({}, this);
+    auto* status = caption({}, this);
     status->setObjectName(QStringLiteral("updateStatus"));
     status->setTextFormat(Qt::PlainText);
     version->addWidget(status);
@@ -55,22 +55,19 @@ UpdateSettingsTab::UpdateSettingsTab(UpdateService* update, QWidget* parent) : E
 
     auto* actions = new SettingsActions(this);
     auto* check = button(tr("检查更新"), actions);
-    auto* install = button(tr("下载并安装"), actions);
+    auto* install = button(tr("下载并安装"), actions, true);
     auto* cancel = button(tr("取消下载"), actions);
     actions->insertAction(check);
     actions->insertAction(install);
-    actions->setPrimary(install, true);
     actions->insertAction(cancel);
     version->addWidget(actions);
 
     auto* automatic = new ElaToggleSwitch(this);
     automatic->setObjectName(QStringLiteral("automaticUpdates"));
     automatic->setAccessibleName(tr("自动更新"));
-    auto* preference = new SettingsRow(this);
-    preference->setTitle(tr("自动更新"));
-    preference->setDescription(tr("后台检查并下载新版本，在通过托盘退出时安装。Windows 可能需要管理员授权。"));
-    preference->attachEditor(automatic);
-    card(layout)->addWidget(preference);
+    auto* preferenceBody = section(layout, tr("更新偏好"));
+    addRow(preferenceBody, tr("自动更新"), automatic,
+           tr("后台检查并下载新版本，在通过托盘退出时安装。Windows 可能需要管理员授权。"));
 
     auto* releaseNotes = new SettingsSection(this);
     releaseNotes->setTitle(tr("更新日志"));

@@ -7,6 +7,7 @@
 #include "DesktopCountdownConfig.h"
 #include "PluginConfig.h"
 #include "ReminderConfig.h"
+#include "TrayMenuConfig.h"
 struct Config
 {
     QString profileName = QStringLiteral("Default");
@@ -17,6 +18,7 @@ struct Config
     PluginConfig pluginConfig;
     QJsonObject agentConfig;
     ReminderConfig reminderConfig;
+    TrayMenuConfig trayMenuConfig;
     bool automaticUpdates = false;
     QString switchedProfile;
 };

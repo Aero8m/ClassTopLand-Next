@@ -1,4 +1,5 @@
 #include "OnboardingOverlay.h"
+#include "../Core/ThemeManager/ThemeManager.h"
 #include "../Ui/UiWidgets.h"
 
 #include <ElaPushButton.h>
@@ -53,22 +54,22 @@ public:
         section_->setIsBold(true);
         header->addWidget(section_);
         header->addStretch();
-        progress_ = AppUi::text({}, this, 13);
+        progress_ = AppUi::caption({}, this);
         header->addWidget(progress_);
-        skipPage_ = AppUi::button(tr("跳过本页"), this);
-        skipPage_->setMinimumWidth(88);
+        skipPage_ = AppUi::compactButton(tr("跳过本页"), this);
         header->addWidget(skipPage_);
         layout->addLayout(header);
-        title_ = AppUi::text({}, this, 22);
+        title_ = AppUi::text({}, this, AppUi::Metrics::DialogTitleSize);
         title_->setIsBold(true);
         layout->addWidget(title_);
-        body_ = AppUi::text({}, this, 15);
+        body_ = AppUi::text({}, this, AppUi::Metrics::BodyTextSize);
         layout->addWidget(body_);
         layout->addSpacing(6);
         auto* actions = new QHBoxLayout;
-        skip_ = AppUi::button(tr("跳过引导"), this);
-        back_ = AppUi::button(tr("上一步"), this);
-        next_ = AppUi::button(tr("打开档案编辑"), this, true);
+        actions->setSpacing(AppUi::Metrics::ActionSpacing);
+        skip_ = AppUi::compactButton(tr("跳过引导"), this);
+        back_ = AppUi::compactButton(tr("上一步"), this);
+        next_ = AppUi::compactButton(tr("打开档案编辑"), this, true);
         for (auto* button : {skip_, back_, next_})
             button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         actions->addWidget(skip_);
@@ -80,6 +81,8 @@ public:
         connect(skipPage_, &ElaPushButton::clicked, parent, &OnboardingOverlay::skipPage);
         connect(back_, &ElaPushButton::clicked, parent, &OnboardingOverlay::back);
         connect(next_, &ElaPushButton::clicked, parent, &OnboardingOverlay::next);
+        connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     }
 
     void setContent(int step, const QString& title, const QString& body, const QString& section)
@@ -97,7 +100,7 @@ public:
         back_->setVisible(step > 1);
         next_->setText(step == 1 ? tr("开始体验") : last ? tr("打开档案编辑") : tr("下一步"));
         for (auto* button : {skip_, back_, next_})
-            button->setMinimumWidth(button->fontMetrics().horizontalAdvance(button->text()) + 24);
+            AppUi::sizeCompactButton(button);
         AppUi::primary(next_);
         update();
     }
@@ -158,6 +161,8 @@ OnboardingOverlay::OnboardingOverlay()
     shortcut(Qt::Key_Return, &OnboardingOverlay::next);
     shortcut(Qt::Key_Enter, &OnboardingOverlay::next);
     shortcut(Qt::Key_Escape, &OnboardingOverlay::skip);
+    connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+    connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
 }
 
 void OnboardingOverlay::present(int step, const QString& title, const QString& body,

@@ -1,5 +1,6 @@
 #include "AgentWindow.h"
 
+#include "../Core/ThemeManager/ThemeManager.h"
 #include "../Ui/MarkdownDocument.h"
 #include "../Ui/UiWidgets.h"
 #include "../Core/Plugins/PluginWorkspace.h"
@@ -23,16 +24,14 @@
 #include <QCursor>
 #include <QFileInfo>
 #include <QFontDatabase>
-#include <QFrame>
-#include <QLabel>
 #include <QMouseEvent>
-#include <QPlainTextEdit>
 #include <QDir>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QScopedValueRollback>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStyleOptionToolButton>
 #include <QTextCursor>
@@ -66,7 +65,7 @@ QColor chatBackground(ElaThemeType::ThemeMode mode)
 
 QColor warningColor(ElaThemeType::ThemeMode mode)
 {
-    return mode == ElaThemeType::Dark ? QColor(237, 148, 85) : QColor(166, 77, 19);
+    return ElaThemeColor(mode, StatusWarning);
 }
 
 QString reasoningPreview(const QString &text)
@@ -105,16 +104,17 @@ public:
         setMinimumHeight(0);
         setMaximumHeight(QWIDGETSIZE_MAX);
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     }
 protected:
     void paintEvent(QPaintEvent *) override
     {
-        const bool dark = eTheme->getThemeMode() == ElaThemeType::Dark;
+        const auto mode = eTheme->getThemeMode();
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setBrush(dark ? QColor(51, 51, 51) : QColor(255, 255, 255));
-        painter.setPen(dark ? QColor(66, 66, 66) : QColor(220, 220, 220));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 22, 22);
+        painter.setBrush(ElaThemeColor(mode, BasicBase));
+        painter.setPen(ElaThemeColor(mode, BasicBorder));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 18, 18);
     }
 };
 
@@ -133,6 +133,7 @@ public:
         for (const auto &line : text.split(u'\n'))
             preferredWidth_ = qMax(preferredWidth_, qMin(620, metrics.horizontalAdvance(line) + 34));
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     }
     QSize sizeHint() const override
     {
@@ -168,6 +169,7 @@ public:
         setCursor(Qt::PointingHandCursor);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     }
 protected:
     void paintEvent(QPaintEvent *) override
@@ -213,9 +215,7 @@ public:
         auto *inputLayout = new QVBoxLayout(input_);
         inputLayout->setContentsMargins(0, 0, 0, 0);
         auto *heading = new QHBoxLayout;
-        location_ = new QLabel(input_);
-        location_->setWordWrap(true);
-        location_->setTextFormat(Qt::PlainText);
+        location_ = AppUi::caption({}, input_);
         heading->addWidget(location_, 1);
         copy_ = new ElaToolButton(input_);
         copy_->setText(u"复制"_s);
@@ -223,9 +223,7 @@ public:
         copy_->setFixedSize(44, controlHeight);
         heading->addWidget(copy_, 0, Qt::AlignTop);
         inputLayout->addLayout(heading);
-        command_ = new QLabel(input_);
-        command_->setTextFormat(Qt::PlainText);
-        command_->setWordWrap(true);
+        command_ = AppUi::text({}, input_, 13);
         command_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         auto mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         mono.setPixelSize(13);
@@ -233,10 +231,9 @@ public:
         command_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         inputLayout->addWidget(command_);
         layout->addWidget(input_);
-        separator_ = new QFrame(this);
-        separator_->setFrameShape(QFrame::HLine);
+        separator_ = AppUi::divider(Qt::Horizontal, this);
         layout->addWidget(separator_);
-        output_ = new QPlainTextEdit(this);
+        output_ = new ElaPlainTextEdit(this);
         output_->setObjectName(u"agentToolOutput"_s);
         output_->setReadOnly(true);
         output_->setFont(mono);
@@ -244,9 +241,7 @@ public:
         output_->setLineWrapMode(QPlainTextEdit::NoWrap);
         output_->setFixedHeight(64);
         layout->addWidget(output_);
-        status_ = new QLabel(this);
-        status_->setWordWrap(true);
-        status_->setTextFormat(Qt::PlainText);
+        status_ = AppUi::caption({}, this);
         layout->addWidget(status_);
         connect(copy_, &ElaToolButton::clicked, this, [this] { QApplication::clipboard()->setText(script_); });
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { refreshTheme(); });
@@ -286,30 +281,26 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override
     {
-        const bool dark = eTheme->getThemeMode() == ElaThemeType::Dark;
+        const auto mode = eTheme->getThemeMode();
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setBrush(dark ? QColor(30, 30, 30) : QColor(247, 247, 247));
-        painter.setPen(dark ? QColor(57, 57, 57) : QColor(221, 221, 221));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 12, 12);
+        painter.setBrush(ElaThemeColor(mode, BasicBase));
+        painter.setPen(ElaThemeColor(mode, BasicBorder));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), AppUi::Metrics::CardRadius, AppUi::Metrics::CardRadius);
     }
 
 private:
     void refreshTheme()
     {
         const auto mode = eTheme->getThemeMode();
-        const bool dark = mode == ElaThemeType::Dark;
+        const QColor surface = ElaThemeColor(mode, BasicBase);
+        const QColor ink = ElaThemeColor(mode, BasicText);
         auto palette = output_->palette();
-        palette.setColor(QPalette::Base, dark ? QColor(30, 30, 30) : QColor(247, 247, 247));
-        palette.setColor(QPalette::Text, ElaThemeColor(mode, BasicText));
+        palette.setColor(QPalette::Base, surface);
+        palette.setColor(QPalette::Text, ink);
         output_->setPalette(palette);
-        output_->setStyleSheet(u"QPlainTextEdit { background-color:%1; color:%2; border:0; }"_s.arg(
-            palette.color(QPalette::Base).name(), palette.color(QPalette::Text).name()));
-        separator_->setStyleSheet(u"color:%1;"_s.arg(dark ? u"#393939"_s : u"#dddddd"_s));
-        const auto style = u"color:%1;background:transparent;"_s.arg(ElaThemeColor(mode, BasicText).name());
-        command_->setStyleSheet(style);
-        const auto muted = u"color:%1;background:transparent;"_s.arg(ElaThemeColor(mode, BasicDetailsText).name());
-        location_->setStyleSheet(muted); status_->setStyleSheet(muted);
+        output_->setStyleSheet(u"#agentToolOutput { background-color:%1; color:%2; border:0; }"_s.arg(
+            surface.name(QColor::HexArgb), ink.name(QColor::HexArgb)));
         update();
     }
     void setOutput(QString text)
@@ -337,10 +328,10 @@ private:
         bar->setValue(follow ? bar->maximum() : position);
     }
     QWidget *input_;
-    QLabel *location_, *command_, *status_;
+    ElaText *location_, *command_, *status_;
     ElaToolButton *copy_;
-    QFrame *separator_;
-    QPlainTextEdit *output_;
+    QWidget *separator_;
+    ElaPlainTextEdit *output_;
     QString script_;
 };
 
@@ -352,6 +343,7 @@ public:
         setFixedSize(controlHeight, controlHeight);
         setCursor(Qt::PointingHandCursor);
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     }
 protected:
     void paintEvent(QPaintEvent *) override
@@ -403,6 +395,7 @@ public:
         setFixedSize(controlHeight, controlHeight);
         setCursor(Qt::PointingHandCursor);
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
+        connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     }
 protected:
     void paintEvent(QPaintEvent *) override
@@ -466,10 +459,9 @@ public:
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(16, 12, 16, 12);
         layout->setSpacing(6);
-        status_ = AppUi::text(u"等待审批"_s, this, 12);
-        status_->setTextFormat(Qt::PlainText);
+        status_ = AppUi::warningText(u"等待审批"_s, this);
         layout->addWidget(status_);
-        summary_ = AppUi::text({}, this, 15);
+        summary_ = AppUi::text({}, this, AppUi::Metrics::BodyTextSize);
         summary_->setTextFormat(Qt::PlainText);
         summary_->setWordWrap(true);
         summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -534,21 +526,21 @@ protected:
     {
         const auto mode = eTheme->getThemeMode();
         auto border = warningColor(mode);
-        border.setAlpha(mode == ElaThemeType::Dark ? 110 : 80);
+        border.setAlpha(mode == ElaThemeType::Dark ? 120 : 90);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(border, 1));
-        painter.setBrush(mode == ElaThemeType::Dark ? QColor(31, 31, 31) : QColor(255, 250, 243));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 10, 10);
+        painter.setBrush(ElaThemeColor(mode, StatusWarningBackground));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), AppUi::Metrics::CardRadius, AppUi::Metrics::CardRadius);
     }
 
 private:
     void applyTheme()
     {
         const auto mode = eTheme->getThemeMode();
-        status_->setStyleSheet(u"color:%1;background:transparent;"_s.arg(warningColor(mode).name()));
         description_->setStyleSheet(u"#agentApprovalDetails { color:%1;background-color:%2;border:0; }"_s.arg(
-            ElaThemeColor(mode, BasicText).name(), mode == ElaThemeType::Dark ? u"#1f1f1f"_s : u"#fffaf3"_s));
+            ElaThemeColor(mode, BasicText).name(QColor::HexArgb),
+            ElaThemeColor(mode, StatusWarningBackground).name(QColor::HexArgb)));
     }
     ElaText *status_, *summary_;
     ElaPlainTextEdit *description_;
@@ -975,20 +967,11 @@ AgentWindow::AgentWindow(AgentService *service, QWidget *parent)
     : ElaWindow(parent), service_(service), pendingWorkspace_(service->defaultWorkspace()),
       pendingModel_(service->defaultModel())
 {
-    setWindowTitle(u"AI Agent"_s);
-    setIsDefaultClosed(false);
-    setUserInfoCardVisible(false);
+    AppUi::configureMainWindow(this, u"AI Agent"_s);
     // 会话标题较长，按窗口比例限制导航宽度，放大后允许显示更多内容。
     setNavigationBarMaximumWidthRatio(0.28);
-    setNavigationBarDisplayMode(ElaNavigationType::Maximal);
-    setIsAllowPageOpenInNewWindow(false);
     setIsCentralStackedWidgetTransparent(true);
     setStackSwitchMode(ElaWindowType::Popup);
-    for (const auto flag : {ElaAppBarType::StayTopButtonHint, ElaAppBarType::RouteBackButtonHint,
-                            ElaAppBarType::RouteForwardButtonHint, ElaAppBarType::ThemeChangeButtonHint})
-        setWindowButtonFlag(flag, false);
-    resize(AppUi::defaultWindowSize);
-    setMinimumSize(AppUi::defaultWindowSize);
     connect(this, &ElaWindow::closeButtonClicked, this, [this] { close(); });
 
     newPage_ = new QWidget(this);
@@ -1024,7 +1007,7 @@ AgentWindow::AgentWindow(AgentService *service, QWidget *parent)
     header->addWidget(more_);
     layout->addLayout(header);
 
-    notice_ = AppUi::text({}, chat_, 13);
+    notice_ = AppUi::warningText({}, chat_);
     notice_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     notice_->hide();
     layout->addWidget(notice_);
@@ -2365,6 +2348,12 @@ void AgentWindow::notify(const QString &message)
 {
     notice_->setText(message);
     notice_->setVisible(!message.isEmpty());
+}
+
+void AgentWindow::showEvent(QShowEvent *event)
+{
+    ElaWindow::showEvent(event);
+    AppUi::syncWindowBackdropOnShow(this);
 }
 
 void AgentWindow::closeEvent(QCloseEvent *event)

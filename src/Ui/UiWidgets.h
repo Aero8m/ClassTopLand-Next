@@ -1,6 +1,8 @@
 #pragma once
 
 #include <ElaContentDialog.h>
+#include <ElaWidgetToolsDef.h>
+#include <QColor>
 #include <QHash>
 #include "SettingsLayout.h"
 #include <QSize>
@@ -21,6 +23,24 @@ class QVBoxLayout;
 
 namespace AppUi {
 inline constexpr QSize defaultWindowSize{850, 550};
+
+namespace Metrics {
+inline constexpr int PageTitleSize = 24;
+inline constexpr int SectionTitleSize = 16;
+inline constexpr int DialogTitleSize = 20;
+inline constexpr int BodyTextSize = 14;
+inline constexpr int CaptionTextSize = 12;
+inline constexpr int CardRadius = 8;
+inline constexpr int ControlRadius = 6;
+inline constexpr int PageHorizontalMargin = 24;
+inline constexpr int PageVerticalMargin = 20;
+inline constexpr int PageSpacing = 16;
+inline constexpr int CardHorizontalPadding = 16;
+inline constexpr int CardVerticalPadding = 14;
+inline constexpr int CardSpacing = 12;
+inline constexpr int RowSpacing = 20;
+inline constexpr int ActionSpacing = 8;
+}
 
 // Keeps stable page IDs for reopening while Ela owns the actual navigation.
 class LazyPages final : public QObject {
@@ -46,16 +66,28 @@ private:
     QHash<QString, Page> pages_;
 };
 
+// Shared top-level ElaWindow setup and Windows backdrop restoration on reopen.
+void configureMainWindow(ElaWindow* window, const QString& title);
+void syncWindowBackdropOnShow(QWidget* window);
+
 // Touch gestures only; mouse selection, editing and drag/drop remain available.
 void enableTouchScrolling(QAbstractScrollArea* area, Qt::Orientations directions = Qt::Vertical);
 // Let an interactive canvas handle touches without ancestor scrolling or tap buffering.
 void excludeFromTouchScrolling(QWidget* widget);
-QVBoxLayout* page(ElaScrollPage* page, const QString& title, int titleSize = 28);
-QVBoxLayout* card(QVBoxLayout* layout, const QString& title = {}, int titleSize = 18);
+ElaScrollArea* transparentScrollArea(QWidget* parent = nullptr, Qt::Orientations touchDirections = Qt::Vertical);
+QWidget* divider(Qt::Orientation orientation = Qt::Horizontal, QWidget* parent = nullptr);
+
+QVBoxLayout* page(ElaScrollPage* page, const QString& title, int titleSize = Metrics::PageTitleSize);
+QVBoxLayout* card(QVBoxLayout* layout, const QString& title = {}, int titleSize = Metrics::SectionTitleSize);
 // Settings section: a 16px heading above the card, separated by 8px.
 QVBoxLayout* section(QVBoxLayout* layout, const QString& title);
-ElaText* text(const QString& value, QWidget* parent = nullptr, int size = 14);
+ElaText* text(const QString& value, QWidget* parent = nullptr, int size = Metrics::BodyTextSize);
+ElaText* caption(const QString& value, QWidget* parent = nullptr);
+ElaText* errorText(const QString& value = {}, QWidget* parent = nullptr);
+ElaText* warningText(const QString& value = {}, QWidget* parent = nullptr);
+QColor primaryTextColor(ElaThemeType::ThemeMode mode);
 ElaPushButton* button(const QString& title, QWidget* parent = nullptr, bool primary = false);
+ElaPushButton* compactButton(const QString& title, QWidget* parent = nullptr, bool primary = false);
 void primary(ElaPushButton* button);
 ElaTableView* table(QVBoxLayout* layout, const QStringList& headers, QStandardItemModel*& model);
 void appendRow(QStandardItemModel* model, const QStringList& values, int sourceIndex);

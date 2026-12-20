@@ -223,10 +223,12 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
     });
     const auto title = QStringLiteral("插件市场");
     auto *header = new QWidget(this);
-    auto *headerLayout = AppUi::pageContent(header, title, 28);
-    headerLayout->setContentsMargins(pageMargin, 20, pageMargin, 12);
+    auto *headerLayout = AppUi::pageContent(header, title, AppUi::Metrics::PageTitleSize);
+    headerLayout->setContentsMargins(pageMargin, AppUi::Metrics::PageVerticalMargin, pageMargin, 12);
     auto *searchRow = new QHBoxLayout;
+    searchRow->setSpacing(AppUi::Metrics::ActionSpacing);
     search_ = new ElaLineEdit(header);
+    search_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     search_->setAccessibleName(QStringLiteral("搜索插件"));
     search_->setPlaceholderText(QStringLiteral("输入插件名称或 ID"));
     search_->setMaxLength(128);
@@ -238,7 +240,7 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
 
     auto *transfer = AppUi::card(headerLayout, {});
     transferPanel_ = transfer->parentWidget();
-    transferStatus_ = AppUi::text({}, transferPanel_, 13);
+    transferStatus_ = AppUi::caption({}, transferPanel_);
     transfer->addWidget(transferStatus_);
     progress_ = new ElaProgressBar(transferPanel_);
     progress_->setAccessibleName(QStringLiteral("插件包下载进度"));
@@ -267,18 +269,20 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
     detailHeader->setSpacing(12);
     detailIcon_ = new PluginIconCard(48, 30, detailPanel_);
     detailHeader->addWidget(detailIcon_, 0, Qt::AlignVCenter);
-    detailTitle_ = AppUi::text({}, detailPanel_, 20);
+    detailTitle_ = AppUi::text({}, detailPanel_, AppUi::Metrics::DialogTitleSize);
     detailHeader->addWidget(detailTitle_, 1, Qt::AlignVCenter);
     details->addLayout(detailHeader);
-    detailBody_ = AppUi::text({}, detailPanel_, 14);
+    detailBody_ = AppUi::text({}, detailPanel_, AppUi::Metrics::BodyTextSize);
     detailBody_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     details->addWidget(detailBody_);
-    detailStatus_ = AppUi::text({}, detailPanel_, 13);
+    detailStatus_ = AppUi::caption({}, detailPanel_);
     details->addWidget(detailStatus_);
     retryDetail_ = AppUi::button(QStringLiteral("重试详情"), detailPanel_);
     details->addWidget(retryDetail_, 0, Qt::AlignLeft);
     auto *installRow = new QHBoxLayout;
+    installRow->setSpacing(AppUi::Metrics::ActionSpacing);
     versions_ = new ElaComboBox(detailPanel_);
+    versions_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     versions_->setAccessibleName(QStringLiteral("插件版本"));
     versions_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     versions_->setMinimumContentsLength(12);
@@ -289,7 +293,7 @@ PluginMarketPage::PluginMarketPage(Install install, QWidget *parent)
     details->addLayout(installRow);
     detailPanel_->hide();
 
-    catalogStatus_ = AppUi::text({}, content, 14);
+    catalogStatus_ = AppUi::caption({}, content);
     body->addWidget(catalogStatus_);
     more_ = AppUi::button(QStringLiteral("加载更多"), content);
     body->addWidget(more_, 0, Qt::AlignHCenter);

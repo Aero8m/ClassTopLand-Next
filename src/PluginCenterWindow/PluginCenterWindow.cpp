@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QMimeData>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QTemporaryFile>
 #include <QTimer>
@@ -37,19 +38,9 @@ PluginCenterWindow::PluginCenterWindow(PluginManager *manager, PluginUiHost *ui,
                                        CloudSyncService *cloud)
     : ElaWindow(parent), manager_(manager), ui_(ui), cloud_(cloud)
 {
-    setWindowTitle(QStringLiteral("插件中心"));
+    AppUi::configureMainWindow(this, QStringLiteral("插件中心"));
     setAcceptDrops(true);
-    setIsDefaultClosed(false);
     connect(this, &ElaWindow::closeButtonClicked, this, [this] { close(); });
-    setWindowButtonFlag(ElaAppBarType::StayTopButtonHint, false);
-    setWindowButtonFlag(ElaAppBarType::RouteBackButtonHint, false);
-    setWindowButtonFlag(ElaAppBarType::RouteForwardButtonHint, false);
-    setWindowButtonFlag(ElaAppBarType::ThemeChangeButtonHint, false);
-    setUserInfoCardVisible(false);
-    setNavigationBarDisplayMode(ElaNavigationType::Maximal);
-    setIsAllowPageOpenInNewWindow(false);
-    resize(AppUi::defaultWindowSize);
-    setMinimumSize(AppUi::defaultWindowSize);
     auto *management = new PluginSettingsTab(manager, ui, this);
     management_ = management;
     connect(management, &PluginSettingsTab::installPackageRequested, this, [this](const QString &path) {
@@ -370,6 +361,12 @@ bool PluginCenterWindow::navigate(const QString &plugin, const QString &page,
     currentKey_ = owner;
     navigation(container->property("ElaPageKey").toString());
     return true;
+}
+
+void PluginCenterWindow::showEvent(QShowEvent *event)
+{
+    ElaWindow::showEvent(event);
+    AppUi::syncWindowBackdropOnShow(this);
 }
 
 void PluginCenterWindow::closeEvent(QCloseEvent *event)
