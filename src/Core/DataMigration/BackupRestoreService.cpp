@@ -300,12 +300,16 @@ QString restore(const QDir& root, const Backup& backup, const Options& options, 
                 const auto id = QJsonDocument::fromJson(read(path)).object()["id"].toString();
                 if (!id.isEmpty()) installed[id] = dir;
             }
+            QSet<QString> skippedVersions;
             for (auto it = backup.pluginFolders.begin(); it != backup.pluginFolders.end(); ++it) {
                 const auto& id = it.key();
                 const auto folder = installed.value(id, it.value());
-                const bool conflict = installed.contains(id) || config.pluginConfig.plugins.contains(id) ||
+                const bool conflict = plugins.exists(folder) || installed.contains(id) || config.pluginConfig.plugins.contains(id) ||
                     QFileInfo::exists(root.filePath(u"plugin-data/"_s + id));
-                if (conflict && !options.replace.contains(id)) continue;
+                if (conflict && !options.replace.contains(id)) {
+                    skippedVersions.insert(backup.config.pluginConfig.plugins.value(id).activeRevision);
+                    continue;
+                }
                 require(!plugins.exists(folder) || installed.value(id) == folder, u"其他插件已占用目录："_s + folder);
                 prefixes[u"plugins/"_s + it.value() + '/'] = u"plugins/"_s + folder + '/';
                 for (const auto& category : {u"plugin-data/"_s, u"plugin-history/"_s})
@@ -325,9 +329,11 @@ QString restore(const QDir& root, const Backup& backup, const Options& options, 
             // Preserve detached plugin data and historical revisions on a fresh device.
             // Never overwrite existing stores outside the explicitly selected plugins.
             for (auto it = backup.files.begin(); it != backup.files.end(); ++it) {
+                if (it.key().count('/') < 2) continue;
                 const auto category = it.key().section('/', 0, 0);
                 if (category != u"plugin-data"_s && category != u"plugin-history"_s && category != u"plugin-versions"_s) continue;
                 const auto folder = it.key().section('/', 1, 1);
+                if (category == u"plugin-versions"_s && skippedVersions.contains(folder)) continue;
                 if (category != u"plugin-versions"_s && (backup.pluginFolders.contains(folder) ||
                     installed.contains(folder) || config.pluginConfig.plugins.contains(folder))) continue;
                 const auto relative = category + '/' + folder;
@@ -338,7 +344,7 @@ QString restore(const QDir& root, const Backup& backup, const Options& options, 
             const auto& path = it.key();
             const auto first = path.section('/', 0, 0);
             const auto prefix = path.section('/', 0, pluginRoots.contains(first) ? 1 : 0) + '/';
-            if (prefixes.contains(prefix)) changes[prefixes.value(prefix) + path.mid(prefix.size())] = it.value();
+            if (path.startsWith(prefix) && prefixes.contains(prefix)) changes[prefixes.value(prefix) + path.mid(prefix.size())] = it.value();
             else if (options.other && !ignored(path) && !pluginRoots.contains(first.toLower()) &&
                      !QStringList{u"agent"_s, u"cloud"_s, u"profiles"_s, u"mainconfig.json"_s}.contains(first.toLower())) {
                 if (!QFileInfo::exists(checkedPath(root, path))) changes[path] = it.value();
@@ -362,11 +368,16 @@ QString restore(const QDir& root, const Backup& backup, const Options& options, 
             const auto folder = prefix.chopped(1);
             if (QFileInfo::exists(checkedPath(root, folder))) collect(root, folder, previous, size);
         }
-        for (const auto& path : previous.keys()) if (!changes.contains(path)) obsolete.append(path);
+        QSet<QString> oldPaths, newPaths;
+        for (const auto& path : changes.keys()) newPaths.insert(path.toCaseFolded());
+        for (const auto& path : previous.keys()) {
+            oldPaths.insert(path.toCaseFolded());
+            if (!newPaths.contains(path.toCaseFolded())) obsolete.append(path);
+        }
         for (const auto& path : changes.keys()) {
             const auto target = checkedPath(root, path);
             if (!QFileInfo::exists(target)) missing.append(path);
-            else if (!previous.contains(path)) previous[path] = read(target);
+            else if (!oldPaths.contains(path.toCaseFolded())) previous[path] = read(target);
         }
         previous[missingFile] = QJsonDocument(Array::fromStringList(missing)).toJson();
         if (options.credentials) {

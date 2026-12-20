@@ -125,7 +125,7 @@ WindowInterceptionSettingsTab::WindowInterceptionSettingsTab(WindowInterceptionS
 
 bool WindowInterceptionSettingsTab::hasUnsavedInput() const
 {
-    return title_->isModified();
+    return title_ && title_->isModified();
 }
 
 std::optional<InterceptedWindow> WindowInterceptionSettingsTab::selectedWindow() const

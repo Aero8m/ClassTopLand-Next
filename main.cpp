@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QJsonDocument>
+#include "src/Core/ApplicationServices.h"
 #include <QDir>
 #include <QFile>
 #include <QLoggingCategory>
@@ -125,9 +127,18 @@ int main(int argc, char* argv[])
     const QString configPath = QDir(startup.dataDirectory).filePath(QStringLiteral("MainConfig.json"));
     // Bootstrap before Qt creates native windows. Malformed config is reported
     // by AppComposer's existing startup path, without prompting for elevation.
+    Config startupConfig;
+    const auto readStartupConfig = [&] {
+        QFile file(configPath);
+        if (!file.exists()) return true;
+        if (!file.open(QIODevice::ReadOnly)) return false;
+        const auto document = QJsonDocument::fromJson(file.readAll());
+        return file.error() == QFileDevice::NoError && document.isObject() &&
+               ConfigManager::decode(document.object(), startupConfig);
+    };
     if (UiAccess::supported() && !startup.handshake && !QFileInfo::exists(Migration::journal(QDir(startup.dataDirectory))) &&
-        ConfigManager::instance().load(configPath, nullptr, ConfigManager::LoadDiagnostics::Deferred)) {
-        const bool requested = ConfigManager::instance().config().courseBarConfig.uiAccessEnabled;
+        readStartupConfig()) {
+        const bool requested = startupConfig.courseBarConfig.uiAccessEnabled;
         if (requested != UiAccess::enabled()) {
             UiAccess::Restart restart;
             auto handoffArguments = runtimeArguments;
@@ -137,16 +148,22 @@ int main(int argc, char* argv[])
                 return 0;
             }
             qCWarning(lcStartup) << "Falling back to the current UIAccess mode, enabled" << UiAccess::enabled();
-            Config fallback = ConfigManager::instance().config();
-            fallback.courseBarConfig.uiAccessEnabled = UiAccess::enabled();
-            startupUiAccessOverride = fallback.courseBarConfig.uiAccessEnabled;
-            QString saveError;
-            if (!ConfigManager::instance().commit(fallback, &saveError))
+            startupUiAccessOverride = UiAccess::enabled();
+        }
+    }
+    QApplication a(argc, argv);
+    ApplicationServices services;
+    if (startupUiAccessOverride) {
+        auto& manager = ConfigManager::instance();
+        QString saveError;
+        if (manager.load(configPath, &saveError)) {
+            Config fallback = manager.config();
+            fallback.courseBarConfig.uiAccessEnabled = *startupUiAccessOverride;
+            if (!manager.commit(fallback, &saveError))
                 startupError += QStringLiteral("\n无法保存回退设置：%1\n本次运行仍使用实际可用的置顶模式，未修改磁盘配置。")
                                     .arg(saveError);
         }
     }
-    QApplication a(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
     QApplication::setApplicationName(QStringLiteral("ClassTopLand Next"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/icon.png")));

@@ -1,4 +1,5 @@
 #include "ProfileExchange.h"
+#include <QCryptographicHash>
 #include "../DataMigration/Converters.h"
 #include "../DateSchedule/DateSchedule.h"
 #include <QFile>
@@ -524,7 +525,7 @@ QString yamlString(const YAML::Node& map, const char* key, const QString& path, 
 {
     const auto node = map[key];
     const QString field = path + QLatin1Char('.') + QString::fromLatin1(key);
-    if (!node.IsDefined() && optional) return {};
+    if (optional && (!node.IsDefined() || node.IsNull())) return {};
     if (!node.IsScalar()) invalid(field, QStringLiteral("必须是字符串"));
     const QString text = QString::fromStdString(node.Scalar());
     // Quoted scalars have tag "!"; plain scalars need YAML's basic type resolution.
@@ -782,7 +783,7 @@ bool ProfileExchange::readFile(const QString& path, Format format, Profile& resu
 }
 
 bool ProfileExchange::readImportFile(const QString& path, Profile& result, Format& detectedFormat,
-                                     QStringList* warnings, QString* error)
+                                     QStringList* warnings, QString* error, QByteArray* digest)
 {
     if (error) error->clear();
     if (warnings) warnings->clear();
@@ -793,6 +794,7 @@ bool ProfileExchange::readImportFile(const QString& path, Profile& result, Forma
     if (!file.open(QIODevice::ReadOnly)) return fileFailure("Profile import", "open", file, error);
     const QByteArray bytes = file.readAll();
     if (file.error() != QFileDevice::NoError) return fileFailure("Profile import", "read", file, error);
+    if (digest) *digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     Format format = Format::CsesYaml;
     if (suffix == QStringLiteral("json")) {
         QJsonParseError parseError;

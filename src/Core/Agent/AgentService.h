@@ -158,6 +158,7 @@ private:
     AgentFiles files_;
     PluginPreview preview_;
     QString activeAction_;
+    quint64 actionSerial_ = 0;
     QMap<QString, QString> checkpoints_;
     QHash<QString, QByteArray> pluginFingerprints_;
     QSet<QString> authorizedPlugins_;

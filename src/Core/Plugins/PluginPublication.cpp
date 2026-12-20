@@ -174,6 +174,15 @@ void PluginManager::finishUninstallation()
                                              : (Plugins::validId(id) ? id : QString()));
 
     QString failure;
+    if (isDuplicate && (record->source.isEmpty() ||
+        QFileInfo(record->source).isSymLink() || QFileInfo(record->source).isJunction() ||
+        QFileInfo(record->source).fileName() != transaction->key.mid(id.size() + 1) ||
+        Plugins::Manifest::read(record->source).id != id)) {
+        scan();
+        emit changed();
+        if (transaction->completion) transaction->completion(QStringLiteral("冲突插件的源目录已变化，请重新确认"));
+        return;
+    }
     if (!record->source.isEmpty()) {
         if (!removeManagedDirectory(pluginsDirectory(), record->source, QStringLiteral("插件目录"), &failure)) {
             scan();
@@ -321,7 +330,7 @@ bool PluginManager::beginPublication(const Package &package, PublishMode mode, P
     const auto id = package.manifest.id;
     const auto source = QFileInfo(package.source);
     if (source.isSymLink() || source.isJunction() ||
-        source.absolutePath() != QFileInfo(pluginsDirectory()).canonicalFilePath() ||
+        QFileInfo(source.absolutePath()) != QFileInfo(pluginsDirectory()) ||
         (source.exists() ? !source.isDir() || !Plugins::within(pluginsDirectory(), package.source) : !prepareSource))
         return fail(error, QStringLiteral("插件源包必须位于 plugins 的直接子目录"));
     for (const auto &record : records_)

@@ -565,7 +565,7 @@ void PluginMarketPage::loadDetail()
             const auto data = QJsonDocument::fromJson(reply.body).object().value(QStringLiteral("data")).toObject();
             if (data.value(QStringLiteral("plugin_id")).toString() != pluginId ||
                 data.value(QStringLiteral("manifest_version")).toInt() != 3 ||
-                data.value(QStringLiteral("api_version")).toInt() != 2)
+                !Plugins::supportsApi(data.value(QStringLiteral("api_version")).toInt()))
             {
                 detailStatus_->setText(QStringLiteral("插件详情无效或需要较新的插件 API"));
                 retryDetail_->show();

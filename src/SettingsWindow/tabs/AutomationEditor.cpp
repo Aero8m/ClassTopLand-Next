@@ -694,7 +694,7 @@ FlowEditor::FlowEditor(bool tests, const QJsonArray& nodes, const QJsonArray& pl
     add_->setEnabled(depth_ <= 12);
     outer->addWidget(add_, 0, Qt::AlignLeft);
     outer->addStretch(1);
-    connect(add_, &ElaPushButton::clicked, this, [this] { addNode(); });
+    connect(add_, &ElaPushButton::clicked, this, [this] { addNode(); notifyChanged(); });
     for (const auto& value : nodes) addNode(value.toObject());
 }
 
@@ -1594,9 +1594,8 @@ struct RuleEditor::Impl
         QPointer<QWidget> safe(widget);
         QTimer::singleShot(0, q, [this, safe] {
             if (!safe || !scroll) return;
-            QWidget* viewport = scroll->viewport();
-            const QPoint point = safe->mapTo(viewport, QPoint(0, 0));
-            scroll->ensureVisible(point.x(), point.y(), 24, 80);
+            if (scroll->widget() && scroll->widget()->isAncestorOf(safe))
+                scroll->ensureWidgetVisible(safe, 24, 80);
             if (safe->isEnabled()) safe->setFocus();
         });
     }

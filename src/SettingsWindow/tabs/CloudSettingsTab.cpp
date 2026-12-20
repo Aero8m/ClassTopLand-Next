@@ -326,6 +326,5 @@ void CloudSettingsTab::resetState()
 void CloudSettingsTab::showEvent(QShowEvent* event)
 {
     ElaScrollPage::showEvent(event);
-    originEdited_ = false;
     refresh();
 }

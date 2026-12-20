@@ -168,7 +168,11 @@ void PluginManager::scan()
     for (const auto &entry :
          QDir(pluginsDirectory()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
     {
-        auto manifest = Plugins::Manifest::read(entry.absoluteFilePath());
+        Plugins::Manifest manifest;
+        if (entry.isSymLink() || entry.isJunction())
+            manifest.failure = QStringLiteral("插件目录不能是链接");
+        else
+            manifest = Plugins::Manifest::read(entry.absoluteFilePath());
         if (!Plugins::within(pluginsDirectory(), entry.absoluteFilePath()))
             manifest.failure = QStringLiteral("插件目录路径越界");
         auto key = manifest.id.isEmpty() ? entry.fileName() : manifest.id;
@@ -184,11 +188,12 @@ void PluginManager::scan()
             original.failure = QStringLiteral("存在重复插件 ID");
             manifest.failure = original.failure;
             discovered[key] = original;
-            discovered.insert(key + QLatin1Char('@') + entry.fileName(), manifest);
+            key += QLatin1Char('@') + entry.fileName();
+            discovered.insert(key, manifest);
         }
         else
             discovered.insert(key, manifest);
-        if (!sources.contains(key)) sources.insert(key, entry.canonicalFilePath());
+        sources.insert(key, entry.absoluteFilePath());
     }
     for (auto it = discovered.begin(); it != discovered.end(); ++it)
     {

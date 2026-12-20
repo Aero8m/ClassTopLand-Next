@@ -75,6 +75,7 @@ add_library(classtopland_core STATIC
         src/Core/DateSchedule/DateSchedule.cpp
         src/Core/DateSchedule/DateSchedule.h
         src/Core/ConfigManager/ConfigManager.cpp
+        src/Core/ApplicationServices.h
         src/Core/ConfigManager/ConfigManager.h
         src/Core/CourseRefreshService/CourseRefreshService.cpp
         src/Core/CourseRefreshService/CourseRefreshService.h
@@ -412,7 +413,7 @@ target_link_libraries(ClassTopLand-Next
         Qt::Core
         Qt::Gui
         Qt::Widgets
-        Qt::Qml
+        Qt6::QmlPrivate
         Qt::Network
         CURL::libcurl
         Qt::UiTools

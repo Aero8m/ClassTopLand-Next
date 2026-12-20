@@ -187,6 +187,7 @@ bool CloudSyncService::start(QString* error)
 
 void CloudSyncService::stop()
 {
+    ++receiptEpoch_;
     ruleSession_.clear();
     if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
@@ -253,6 +254,8 @@ void CloudSyncService::report(const QString& message, const QString& detail)
 bool CloudSyncService::persist(const Cloud::State& state, QString* error)
 {
     if (!store_.save(state, error)) return false;
+    if (state_.origin != state.origin || state_.deviceId != state.deviceId || state_.deviceSecret != state.deviceSecret)
+        ++receiptEpoch_;
     if (state_.enabled != state.enabled || state_.origin != state.origin || state_.deviceId != state.deviceId ||
         state_.deviceSecret != state.deviceSecret || state_.pendingPairSecret != state.pendingPairSecret ||
         state_.cloudProfileId != state.cloudProfileId)
@@ -342,6 +345,13 @@ bool CloudSyncService::ensureCloudProfile(QString* error)
             cloudProfileExists_ = true;
             return true;
         }
+        const auto& manager = ProfileManager::instance();
+        if (!validProfileId(state_.cloudProfileId) || isCurrentCloudProfile())
+            return fail(error, readError);
+        const QDir profiles(manager.profilesDirectory());
+        const QFileInfo file(profiles.filePath(state_.cloudProfileId + QStringLiteral(".json")));
+        if (!profiles.isReadable() || file.exists() || file.isSymLink())
+            return fail(error, readError);
     }
     QString createdId;
     QString createError;
@@ -356,6 +366,7 @@ bool CloudSyncService::ensureCloudProfile(QString* error)
     }
     Cloud::State next = state_;
     next.cloudProfileId = createdId;
+    next.channel(Cloud::profileKey()) = {};
     QString saveError;
     if (!persist(next, &saveError)) return fail(error, saveError);
     refreshCloudProfileInfo();
@@ -450,10 +461,10 @@ void CloudSyncService::beginCycle(bool manual)
     const quint64 token = cycleToken_;
     setStatus(Cloud::Status::Syncing);
     qCDebug(lcCloud) << "Starting sync cycle, manual" << manual;
-    if (state_.cloudProfileId.isEmpty()) {
-        QString profileError;
-        if (!ensureCloudProfile(&profileError))
-            report(QStringLiteral("Could not create the cloud profile"));
+    QString profileError;
+    if (!ensureCloudProfile(&profileError)) {
+        finishCycle(token, profileError, backoffMs_, QStringLiteral("Could not prepare the cloud profile"));
+        return;
     }
     if (!recoverUpdate()) {
         finishCycle(token, tr("无法保存远程更新恢复状态"), backoffMs_, QStringLiteral("Could not recover remote update state"));
@@ -765,27 +776,34 @@ bool CloudSyncService::unbind(QString* error)
 
 bool CloudSyncService::resetState(QString* error)
 {
-    if (pluginDownload_) pluginDownload_->cancel();
-    screen_->stop();
     if (error) error->clear();
-    if (updater_) updater_->finishManaged();
-    if (timer_) timer_->stop();
-    if (api_) api_->abortAll();
-    ++cycleToken_;
-    inFlight_ = false;
-    pairing_ = false;
-    if (pairingCompletion_) finishPairing(false, tr("配对已取消"));
-    if (lockHeld_) {
-        store_.releaseLock();
-        lockHeld_ = false;
-    }
+    if (status_ == Cloud::Status::Locked) return fail(error, tr("集控状态已由其他实例锁定"));
+    const bool alreadyLocked = lockHeld_;
+    if (!alreadyLocked && !store_.acquireLock(error)) return false;
+    lockHeld_ = true;
     const QString path = store_.statePath();
     if (QFileInfo::exists(path)) {
         const QString backup = path + QStringLiteral(".corrupt-") +
-                               QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-        if (!QFile::rename(path, backup))
+                               QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmsszzz"));
+        if (!QFile::rename(path, backup)) {
+            if (!alreadyLocked) {
+                store_.releaseLock();
+                lockHeld_ = false;
+            }
             return fail(error, tr("无法备份损坏的集控状态文件"));
+        }
     }
+    ++cycleToken_;
+    ++receiptEpoch_;
+    inFlight_ = false;
+    pairing_ = false;
+    if (timer_) timer_->stop();
+    if (api_) api_->abortAll();
+    if (pluginDownload_) pluginDownload_->cancel();
+    screen_->stop();
+    if (updater_) updater_->finishManaged();
+    if (pairingCompletion_) finishPairing(false, tr("配对已取消"));
+    blockSignature_.clear();
     store_.removePending(Cloud::profileKey());
     store_.removePending(Cloud::displayKey());
     started_ = false;
@@ -917,9 +935,9 @@ void CloudSyncService::doSync(quint64 token)
                            CloudPower::readBootId(this, [this](const QString& id) { powerBootId_ = id; });
                        }
                        pendingSyncAfterMs_ =
-                           qBound(kMinSyncDelayMs,
+                           qBound(kMinSyncDelayMs / 1000,
                                   data.value(QStringLiteral("sync_after_seconds")).toInt(25),
-                                  kMaxSyncDelayMs);
+                                  kMaxSyncDelayMs / 1000) * 1000;
                        const QJsonObject channels =
                            data.value(QStringLiteral("channels")).toObject();
                        const std::array<Cloud::Target, 2> targets{
@@ -1275,17 +1293,27 @@ void CloudSyncService::executeOperation(quint64 token, const QJsonObject& task)
             QPointer<CloudSyncService> guard(this);
             const auto credential = bearer();
             const auto url = Cloud::apiUrl(state_.origin, QStringLiteral("/device/operations/%1/result").arg(id));
-            if (!automation_->runPublished(rule, [guard, credential, url](bool ok) {
-                if (!guard || !guard->state_.enabled || guard->bearer() != credential) return;
-                const QJsonObject receipt{{QStringLiteral("status"), ok ? QStringLiteral("applied") : QStringLiteral("failed")},
+            struct Receipt {
+                bool runningSent = false;
+                QJsonObject result;
+            };
+            auto receipt = std::make_shared<Receipt>();
+            const auto publish = [guard, credential, url, receipt, epoch = receiptEpoch_] {
+                if (!guard || guard->receiptEpoch_ != epoch || guard->bearer() != credential ||
+                    !receipt->runningSent || receipt->result.isEmpty()) return;
+                guard->postRuleResult(epoch, url, credential, receipt->result, 2);
+            };
+            if (!automation_->runPublished(rule, [receipt, publish](bool ok) {
+                receipt->result = {{QStringLiteral("status"), ok ? QStringLiteral("applied") : QStringLiteral("failed")},
                     {QStringLiteral("reason"), ok ? tr("规则执行完毕") : tr("动作失败或规则已取消")}};
-                guard->api_->postJson(url, credential, receipt, [guard](const CloudApi::Reply& reply) {
-                    if (guard && !reply.ok()) guard->report(QStringLiteral("Could not report automation result"));
-                });
+                publish();
             }))
                 return complete(QStringLiteral("conflict"), tr("规则已停用、正在运行或不符合执行条件"));
             api_->postJson(url, credential, {{QStringLiteral("status"), QStringLiteral("running")}},
-                           [](const CloudApi::Reply&) {});
+                           [receipt, publish](const CloudApi::Reply&) {
+                               receipt->runningSent = true;
+                               publish();
+                           });
             finishCycle(token, {}, pendingSyncAfterMs_);
             return;
         }
@@ -1375,6 +1403,20 @@ void CloudSyncService::executeOperation(quint64 token, const QJsonObject& task)
     complete(QStringLiteral("failed"), tr("客户端不支持该操作"));
 }
 
+void CloudSyncService::postRuleResult(quint64 epoch, const QUrl& url, const QByteArray& credential,
+                                      const QJsonObject& result, int retries)
+{
+    if (!started_ || epoch != receiptEpoch_ || credential != bearer() || !Cloud::isSameOrigin(state_.origin, url)) return;
+    api_->postJson(url, credential, result, [this, epoch, url, credential, result, retries](const CloudApi::Reply& reply) {
+        if (reply.ok() || epoch != receiptEpoch_) return;
+        if (retries && (!reply.transportError.isEmpty() || reply.status >= 500)) {
+            QTimer::singleShot(2000, this, [this, epoch, url, credential, result, retries] {
+                postRuleResult(epoch, url, credential, result, retries - 1);
+            });
+        } else report(QStringLiteral("Could not report automation result"));
+    });
+}
+
 void CloudSyncService::sendOperationResult(quint64 token, const QString& id, const QString& status,
                                           const QString& reason, const QString& bootId)
 {
@@ -1439,6 +1481,12 @@ void CloudSyncService::processChannel(quint64 token, const Cloud::Target& target
     }
     if (target.generation <= state_.channels.value(kind).appliedGeneration) {
         blockSignature_.remove(kind);
+        done();
+        return;
+    }
+    const auto displaySignature = target.assignmentId + QLatin1Char('|') + target.versionId;
+    if (kind == Cloud::displayKey() && blockSignature_.value(kind) == displaySignature &&
+        reminderEditorDirty_ && reminderEditorDirty_()) {
         done();
         return;
     }
@@ -1601,7 +1649,7 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
             failChannel(token, target, attempt, QStringLiteral("validation_failed"), error, done);
             return;
         }
-        if (state_.cloudProfileId.isEmpty() && !ensureCloudProfile(&error)) {
+        if (!ensureCloudProfile(&error)) {
             failChannel(token, target, attempt, QStringLiteral("save_failed"), error, done);
             return;
         }
@@ -1716,6 +1764,8 @@ void CloudSyncService::completeChannel(quint64 token, const Cloud::Target& targe
         return;
     }
     state_ = next;
+    if (target.kind == Cloud::displayKey() && result == QStringLiteral("blocked") && reason == QStringLiteral("local_edit"))
+        blockSignature_.insert(target.kind, target.assignmentId + QLatin1Char('|') + target.versionId);
     if (applied) {
         store_.removePending(target.kind);
         retryAfter_.remove(target.kind);

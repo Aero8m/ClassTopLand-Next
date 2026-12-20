@@ -271,7 +271,6 @@ void PluginIo::http(const std::shared_ptr<Transfer> &transfer)
     }
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setTransferTimeout(15000);
     const auto headers = transfer->options.value(QStringLiteral("headers")).toObject();
     for (auto it = headers.begin(); it != headers.end(); ++it)
     {

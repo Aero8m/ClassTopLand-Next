@@ -1,4 +1,5 @@
 #include "PluginPreview.h"
+#include "../ApplicationServices.h"
 #include "../../TaskbarTrayMenu/TaskbarTrayMenu.h"
 #include "../../Ui/Plugins/PluginWindowManager.h"
 #include "../../Ui/Plugins/PluginWindow.h"
@@ -54,7 +55,12 @@ PluginPreview::PluginPreview(QObject *parent) : QObject(parent)
 #endif
     connect(&process_, &QProcess::readyReadStandardOutput, this, &PluginPreview::consume);
     connect(&process_, &QProcess::readyReadStandardError, this, [this] { process_.readAllStandardError(); });
-    connect(&process_, &QProcess::finished, this, [this] { failAll(QStringLiteral("预览进程已结束")); });
+    connect(&process_, &QProcess::finished, this, [this] {
+        plugin_.clear();
+        fingerprint_.clear();
+        directory_.reset();
+        failAll(QStringLiteral("预览进程已结束"));
+    });
     connect(&process_, &QProcess::errorOccurred, this, [this] { failAll(process_.errorString()); });
 }
 PluginPreview::~PluginPreview()
@@ -225,6 +231,7 @@ void PluginPreview::consume()
 int runPluginPreview(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    ApplicationServices services;
     app.setQuitOnLastWindowClosed(false);
     PreviewWindowFilter windows;
     app.installEventFilter(&windows);
@@ -289,6 +296,7 @@ int runPluginPreview(int argc, char **argv)
             panel->setAttribute(Qt::WA_ShowWithoutActivating);
         }
         panel->setPluginButtons(manager.panelButtons());
+        if (!panel->screen()) return static_cast<TaskbarTrayMenu*>(nullptr);
         panel->setFixedSize(panel->panelSize(panel->screen()->availableGeometry()));
         panel->show();
         return panel.get();
@@ -391,6 +399,8 @@ int runPluginPreview(int argc, char **argv)
                         ui.windows()->setSuppressed(request.value("arguments").toObject().value("hidden").toBool());
                         result = ui.windows()->suppressed();
                     }
+                    else if ((operation == "buttons" || operation == "clickButton") && !manager.record(plugin))
+                        failure = QStringLiteral("插件记录不存在");
                     else if (operation == "buttons")
                         result = manager.record(plugin)->panel.buttons();
                     else if (operation == "clickButton")

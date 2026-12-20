@@ -1,5 +1,13 @@
 #include "PluginRuntime.h"
 #include "PluginWatchdog.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <private/qqmljsengine_p.h>
+#include <private/qqmljslexer_p.h>
+#include <private/qqmljsparser_p.h>
+#include <private/qqmljsast_p.h>
 #include <QAbstractEventDispatcher>
 #include <QJSEngine>
 #include <QJSValue>
@@ -9,6 +17,67 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QSet>
+
+// Resolve dependencies against the approved inventory, never against an importer-supplied URL.
+// Qt's module grammar permits static imports and re-exports. Stage only verified bytes,
+// replacing each specifier with a generated sibling name before QJSEngine sees the source.
+static bool prepareModules(const Plugins::Manifest &manifest, const QTemporaryDir &modules, QString &error)
+{
+    using namespace QQmlJS;
+    error = QStringLiteral("无法创建隔离模块目录");
+    if (!modules.isValid()) return false;
+    const QDir root(manifest.directory);
+    QStringList pending{root.relativeFilePath(manifest.entry)};
+    for (qsizetype index = 0; index < pending.size(); ++index) {
+        const QString path = pending.at(index);
+        error = QStringLiteral("模块不在授权快照内或内容已变化：%1").arg(path);
+        QFile file(root.filePath(path));
+        if (!manifest.fileHashes.contains(path) || !Plugins::within(manifest.directory, file.fileName()) ||
+            !file.open(QIODevice::ReadOnly)) return false;
+        const auto bytes = file.read(2 * 1024 * 1024 + 1);
+        if (bytes.size() > 2 * 1024 * 1024 || !bytes.isValidUtf8() ||
+            QCryptographicHash::hash(bytes, QCryptographicHash::Sha256) != manifest.fileHashes.value(path))
+            return false;
+        QString code = QString::fromUtf8(bytes);
+        Engine engine;
+        Lexer lexer(&engine);
+        lexer.setCode(code, 1, false);
+        Parser parser(&engine);
+        if (!parser.parseModule()) {
+            error = path + QStringLiteral("：") + parser.errorMessage();
+            return false;
+        }
+        const auto module = AST::cast<AST::ESModule *>(parser.rootNode());
+        if (!module) return false;
+        QList<SourceLocation> locations;
+        for (auto *item = module->body; item; item = item->next) {
+            if (auto *node = AST::cast<AST::ImportDeclaration *>(item->statement))
+                locations.append(node->fromClause ? node->fromClause->moduleSpecifierToken : node->moduleSpecifierToken);
+            else if (auto *node = AST::cast<AST::ExportDeclaration *>(item->statement); node && node->fromClause)
+                locations.append(node->fromClause->moduleSpecifierToken);
+        }
+        while (!locations.isEmpty()) {
+            const auto loc = locations.takeLast();
+            if (loc.length < 3 || loc.end() > code.size()) return false;
+            const auto spec = code.mid(loc.offset + 1, loc.length - 2);
+            if ((!spec.startsWith(QStringLiteral("./")) && !spec.startsWith(QStringLiteral("../"))) ||
+                spec.contains(QLatin1Char('\\')) || spec.contains(QLatin1Char(':')) ||
+                spec.contains(QChar::Null)) return false;
+            const auto dep = QDir::cleanPath(QFileInfo(path).path() + QLatin1Char('/') + spec);
+            if (!manifest.fileHashes.contains(dep)) return false;
+            if (!pending.contains(dep)) pending.append(dep);
+            code.replace(loc.offset, loc.length, QStringLiteral("\"./%1.mjs\"").arg(pending.indexOf(dep)));
+        }
+        QFile output(modules.filePath(QString::number(index) + QStringLiteral(".mjs")));
+        const auto staged = code.toUtf8();
+        if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+            output.write(staged) != staged.size() || !output.flush()) {
+            error = output.errorString();
+            return false;
+        }
+    }
+    return true;
+}
 
 class PluginWorker;
 class PluginBridge final : public QObject
@@ -115,9 +184,15 @@ void PluginWorker::load()
         return;
     }
 
+    QTemporaryDir modules;
+    QString error;
+    if (!prepareModules(manifest_, modules, error)) {
+        fail(error);
+        return;
+    }
     if (!watch_.beginScript())
         return;
-    module_ = engine_->importModule(manifest_.entry);
+    module_ = engine_->importModule(modules.filePath(QStringLiteral("0.mjs")));
     const auto moduleResult = watch_.finishScript();
     if (moduleResult == Result::Stopped)
         return;

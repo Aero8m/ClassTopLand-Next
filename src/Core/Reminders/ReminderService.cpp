@@ -90,19 +90,21 @@ void ReminderService::reloadSettings()
     const auto after = signatures(config.reminderConfig, rules);
     config_.audio = config.reminderConfig.audio;
     if (before == after && config_.enable == config.reminderConfig.enable && barEnabled_ == config.courseBarConfig.enable) return;
-    if (config_.enable != config.reminderConfig.enable || barEnabled_ != config.courseBarConfig.enable)
+    const bool globalChange = config_.enable != config.reminderConfig.enable || barEnabled_ != config.courseBarConfig.enable;
+    config_ = config.reminderConfig;
+    rules_ = rules;
+    barEnabled_ = config.courseBarConfig.enable;
+    const auto generation = ++revision_;
+    previous_ = clock_();
+    if (globalChange)
         emit invalidated({QStringLiteral("*")}, true);
     for (auto it = before.cbegin(); it != before.cend(); ++it) {
+        if (generation != revision_) return;
         if (!after.contains(it.key()) || after.value(it.key()) != it.value()) {
             const bool disabled = !after.contains(it.key()) || !after.value(it.key()).value(QStringLiteral("enabled")).toBool();
             emit invalidated({it.key()}, disabled);
         }
     }
-    config_ = config.reminderConfig;
-    rules_ = rules;
-    barEnabled_ = config.courseBarConfig.enable;
-    ++revision_;
-    previous_ = clock_();
 }
 
 QList<ReminderNotification> ReminderService::schedule(const CourseRefreshService::TableSnapshot& table,
@@ -117,6 +119,7 @@ QList<ReminderNotification> ReminderService::schedule(const CourseRefreshService
             const auto& course = table.classes[index];
             occurrence += QLatin1Char('/') + course.startTime.toString(Qt::ISODate) + QLatin1Char('/') + course.endTime.toString(Qt::ISODate);
         }
+        occurrence += QLatin1Char('/') + QString::number(when.toMSecsSinceEpoch());
         ReminderNotification item{key, occurrence, text, when, table.revision, 0, index};
         if (soundIndex >= 0) {
             item.soundIndex = soundIndex;

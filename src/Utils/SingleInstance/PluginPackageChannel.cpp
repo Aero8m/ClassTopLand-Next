@@ -1,5 +1,6 @@
 #include "PluginPackageChannel.h"
 #include "../../Core/Plugins/PluginPackageArchive.h"
+#include <QPointer>
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -15,6 +16,7 @@
 
 namespace {
 constexpr qsizetype MaxRequest = 128 * 1024;
+constexpr qsizetype MaxResponse = 128 * 1024;
 constexpr int Timeout = 5000;
 
 QString channelName(const QString &dataDirectory)
@@ -46,13 +48,22 @@ PluginPackageChannel::PluginPackageChannel(const QString &dataDirectory, Receive
             QTimer::singleShot(Timeout, socket, [socket] { socket->abort(); });
             const auto handle = [socket, receive] {
                 if (!socket->canReadLine() && socket->bytesAvailable() <= MaxRequest) return;
+                QObject::disconnect(socket, &QLocalSocket::readyRead, socket, nullptr);
+                QPointer<QLocalSocket> guard(socket);
                 const auto line = socket->readLine(MaxRequest + 1);
                 QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
                 const QString path = decoder.decode(QByteArrayView(line).chopped(line.endsWith('\n') ? 1 : 0));
                 const auto error = !line.endsWith('\n') || decoder.hasError() || path.contains(QChar::Null) ||
                     !QDir::isAbsolutePath(path) || !Plugins::PackageArchive::hasSuffix(path)
                     ? QStringLiteral("无效的插件包路径") : receive(path);
-                socket->write(error.isEmpty() ? QByteArray("OK\n") : "ERROR " + error.toUtf8() + '\n');
+                if (!guard) return;
+                QByteArray response = "OK\n";
+                if (!error.isEmpty()) {
+                    response = "ERROR64 " + error.toUtf8().toBase64() + '\n';
+                    if (response.size() > MaxResponse)
+                        response = "ERROR " + QStringLiteral("插件安装错误信息过长，请查看日志").toUtf8() + '\n';
+                }
+                socket->write(response);
                 socket->disconnectFromServer();
             };
             connect(socket, &QLocalSocket::readyRead, socket, handle);
@@ -78,6 +89,7 @@ QString PluginPackageChannel::forward(const QString &dataDirectory, const QStrin
     QElapsedTimer timer;
     timer.start();
     QLocalSocket socket;
+    socket.setReadBufferSize(MaxResponse + 1);
     while (timer.elapsed() < Timeout) {
         socket.connectToServer(name);
         if (socket.state() == QLocalSocket::ConnectedState || socket.waitForConnected(150)) break;
@@ -91,11 +103,16 @@ QString PluginPackageChannel::forward(const QString &dataDirectory, const QStrin
         AllowSetForegroundWindow(pid);
 #endif
     if (socket.write(request) != request.size()) return unavailable();
-    while (!socket.canReadLine() && timer.elapsed() < Timeout && socket.bytesAvailable() < 4096) {
+    while (!socket.canReadLine() && timer.elapsed() < Timeout && socket.bytesAvailable() < MaxResponse) {
         const auto remaining = qMax(0, Timeout - int(timer.elapsed()));
         if (!socket.waitForReadyRead(remaining)) break;
     }
-    const auto response = socket.readLine(4096);
+    if (!socket.canReadLine()) return unavailable();
+    const auto response = socket.readLine(MaxResponse + 1);
+    if (response.startsWith("ERROR64 ") && response.endsWith('\n')) {
+        const auto decoded = QByteArray::fromBase64(response.mid(8).chopped(1), QByteArray::AbortOnBase64DecodingErrors);
+        return decoded.isEmpty() ? unavailable() : QString::fromUtf8(decoded);
+    }
     if (response == "OK\n") return {};
     if (response.startsWith("ERROR ") && response.endsWith('\n'))
         return QString::fromUtf8(QByteArrayView(response).sliced(6, response.size() - 7));

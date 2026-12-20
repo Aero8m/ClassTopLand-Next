@@ -27,6 +27,7 @@
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QStyleOptionButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <utility>
@@ -823,6 +824,11 @@ void AgentSettingsTab::reloadSessions()
         holderLayout->setContentsMargins(0, 0, 0, 0);
         holderLayout->setAlignment(Qt::AlignCenter);
         auto *box = new ElaCheckBox(holder);
+        // Ela's indicator is inset even when the checkbox has no label.
+        QStyleOptionButton option;
+        option.initFrom(box);
+        const auto indicator = box->style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, box);
+        box->setFixedWidth(indicator.width() + 2 * indicator.left());
         box->setChecked(checkedSessions_.contains(item.id));
         box->setEnabled(item.id != activeId);
         if (item.id == activeId) box->setToolTip(u"运行中的会话不可多选删除"_s);
@@ -963,6 +969,7 @@ void AgentSettingsTab::switchPage(int index)
 void AgentSettingsTab::openDraft(const QString &session)
 {
     cancelProviderRequests();
+    if (pivot_->getPivotTitle().size() <= draftsPageIndex) pivot_->appendPivot(u"旧草稿恢复"_s);
     pivot_->setCurrentIndex(draftsPageIndex);
     switchPage(draftsPageIndex);
     reloadDrafts(session);

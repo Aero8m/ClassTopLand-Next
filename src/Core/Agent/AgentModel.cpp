@@ -166,17 +166,7 @@ void AgentModel::consume()
         if (reply_->isFinished()) finish();
         return;
     }
-    qsizetype processed = 0;
-    while (reply_->bytesAvailable() > 0 && processed < 4 * readChunkBytes && error_.isEmpty() && !ended_) {
-        const auto data = reply_->read(readChunkBytes);
-        if (data.isEmpty()) break;
-        processed += data.size();
-        bytes_ += data.size();
-        if (bytes_ > maxWireBytes) {
-            error_ = QStringLiteral("模型流式传输超过 128 MiB，请拆分任务后重试");
-            break;
-        }
-        buffer_ += data;
+    const auto parseLines = [this, reading] {
         for (auto newline = buffer_.indexOf('\n'); newline >= 0 && !ended_ && error_.isEmpty();
              newline = buffer_.indexOf('\n')) {
             auto line = buffer_.left(newline);
@@ -196,10 +186,30 @@ void AgentModel::consume()
                 event_ += line;
             }
         }
+    };
+    qsizetype processed = 0;
+    while (reply_->bytesAvailable() > 0 && processed < 4 * readChunkBytes && error_.isEmpty() && !ended_) {
+        const auto data = reply_->read(readChunkBytes);
+        if (data.isEmpty()) break;
+        processed += data.size();
+        bytes_ += data.size();
+        if (bytes_ > maxWireBytes) {
+            error_ = QStringLiteral("模型流式传输超过 128 MiB，请拆分任务后重试");
+            break;
+        }
+        buffer_ += data;
+        parseLines();
+        if (!reading || reply_ != reading) return;
         if (buffer_.size() + event_.size() > maxEventBytes)
             error_ = QStringLiteral("单个模型流式事件超过 4 MiB");
     }
     if (!error_.isEmpty() || ended_ || (reply_->isFinished() && reply_->bytesAvailable() == 0)) {
+        if (!ended_ && error_.isEmpty() && reply_->error() == QNetworkReply::NoError &&
+            (!buffer_.isEmpty() || !event_.isEmpty())) {
+            buffer_ += "\n\n";
+            parseLines();
+            if (!reading || reply_ != reading) return;
+        }
         finish();
     } else if (reply_->bytesAvailable() > 0 && !readScheduled_) {
         readScheduled_ = true;
@@ -224,7 +234,8 @@ void AgentModel::receiveEvent()
     QJsonParseError parse;
     const auto document = QJsonDocument::fromJson(data, &parse);
     if (parse.error != QJsonParseError::NoError || !document.isObject() ||
-        document.object().contains(QStringLiteral("error"))) {
+        (document.object().contains(QStringLiteral("error")) &&
+         !document.object().value(QStringLiteral("error")).isNull())) {
         error_ = QStringLiteral("模型返回无效的流式事件或服务错误");
         return;
     }

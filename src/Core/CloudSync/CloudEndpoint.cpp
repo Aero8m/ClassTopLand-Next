@@ -97,6 +97,12 @@ bool Cloud::resolveApiPath(const QString& origin, const QString& relativePath, Q
     if (target.hasFragment()) return fail(error, QStringLiteral("下载地址不能包含片段"));
     if (!isSameOrigin(origin, target))
         return fail(error, QStringLiteral("下载地址不属于已配置的服务器"));
+    const auto decoded = target.path(QUrl::FullyDecoded);
+    if (decoded.contains(QLatin1Char('\\')) || decoded.contains(QLatin1Char('%')) ||
+        decoded.contains(QChar::Null) || decoded.split(QLatin1Char('/')).contains(QStringLiteral("..")) ||
+        target.path(QUrl::FullyEncoded).contains(QStringLiteral("%2F"), Qt::CaseInsensitive))
+        return fail(error, QStringLiteral("下载路径无效"));
+    target = target.adjusted(QUrl::NormalizePathSegments);
     if (!target.path().startsWith(QStringLiteral("/api/v1/")))
         return fail(error, QStringLiteral("下载地址不属于设备接口"));
     result = target;

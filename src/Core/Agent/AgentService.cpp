@@ -918,10 +918,15 @@ void AgentService::requestStep()
         if (exchanges.size() > historyCount) kept.insert(exchanges.size() - 1);
         for(const auto index:sdk) kept.insert(index);
         QString summary;
+        qsizetype turnStart = 0;
         const auto assemble = [&] {
-            QJsonArray compact{message(u"system"_s, instructions), turn_.first()};
+            QJsonArray compact{message(u"system"_s, instructions)};
             if (!summary.isEmpty()) compact.append(message(u"user"_s, summary));
-            for (qsizetype i = 0; i < exchanges.size(); ++i) if (kept.contains(i))
+            for (qsizetype i = 0; i < historyCount; ++i) if (kept.contains(i))
+                for (const auto &entry : exchanges.at(i).messages) compact.append(entry);
+            turnStart = compact.size();
+            compact.append(turn_.first());
+            for (qsizetype i = historyCount; i < exchanges.size(); ++i) if (kept.contains(i))
                 for (const auto &entry : exchanges.at(i).messages) compact.append(entry);
             return compact;
         };
@@ -949,7 +954,8 @@ void AgentService::requestStep()
         messages = assemble();
         history_ = {};
         turn_ = {};
-        for (qsizetype i = 1; i < messages.size(); ++i) turn_.append(messages.at(i));
+        for (qsizetype i = 1; i < turnStart; ++i) history_.append(messages.at(i));
+        for (qsizetype i = turnStart; i < messages.size(); ++i) turn_.append(messages.at(i));
     }
     const auto sessionHash = QCryptographicHash::hash(
         (connection_.id + u'|' + active_ + u'|' + endpoint(connection_)).toUtf8(), QCryptographicHash::Sha256);
@@ -1201,6 +1207,8 @@ void AgentService::complete(const QString &status, bool success)
     if (!busy()) return;
     if (finishing_) return;
     finishing_ = true;
+    ++generation_;
+    preview_.stop();
     if (auto *item = findSession(active_)) item->resumable = !success;
     for (auto it = checkpoints_.begin(); it != checkpoints_.end(); ++it) {
         QString failure;

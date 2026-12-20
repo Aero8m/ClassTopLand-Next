@@ -581,6 +581,7 @@ void CourseBar::showNotification(const QStringList& messages)
 
 void CourseBar::showReminder(const ReminderNotification& reminder)
 {
+    if (reminder.text.trimmed().isEmpty()) return;
     Notification notification;
     notification.durationMs = reminder.durationMs;
     notification.reminderKey = reminder.key;
@@ -588,7 +589,7 @@ void CourseBar::showReminder(const ReminderNotification& reminder)
     notification.tableRevision = reminder.tableRevision;
     notification.eventKey = reminder.occurrence;
     notification.messages = {reminder.text};
-    if (!notification.messages.isEmpty()) enqueueNotification(notification);
+    enqueueNotification(notification);
 }
 
 void CourseBar::invalidateReminders(const QStringList& keys, bool dismissCurrent)

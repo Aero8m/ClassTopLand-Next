@@ -1,4 +1,5 @@
 #include "AutomationRun.h"
+#include <QElapsedTimer>
 #include "../ConfigManager/ConfigManager.h"
 #include "../Plugins/PluginActionRegistry.h"
 #include "Platform.h"
@@ -34,9 +35,30 @@ void AutomationRun::cancel()
     }
     deleteLater();
 }
+void AutomationRun::runBeforeSleep()
+{
+    beforeSleep_ = true;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    continuation_ = [this] { step(); };
+    while (!canceled_ && continuation_ && elapsed.elapsed() < 100) {
+        auto next = std::move(continuation_);
+        continuation_ = {};
+        next();
+    }
+    if (!canceled_) {
+        owner_->report(name_ + tr("：休眠前执行超时或遇到等待、异步动作，已停止"));
+        owner_->finish(this);
+    }
+}
+
 void AutomationRun::later(int ms)
 {
     if (canceled_) return;
+    if (beforeSleep_) {
+        if (!ms) continuation_ = [this] { step(); };
+        return;
+    }
     if (owner_->asleep_) {
         owner_->finish(this);
         return;
@@ -70,6 +92,7 @@ void AutomationRun::result(bool ok, const QString& value, int code)
 }
 void AutomationRun::plugin(const QJsonObject& node, std::function<void(QJsonValue)> done, bool condition)
 {
+    if (beforeSleep_) return;
     if (!owner_->plugins_) {
         owner_->finish(this);
         return;
@@ -99,6 +122,8 @@ void AutomationRun::group(QJsonArray tests, int i, bool all, Decision done)
     test(tests.at(i).toObject(), [this, tests, i, all, done](bool pass) {
         if (pass != all)
             done(pass);
+        else if (beforeSleep_)
+            continuation_ = [this, tests, i, all, done] { group(tests, i + 1, all, done); };
         else
             QTimer::singleShot(0, this, [this, tests, i, all, done] {
                 if (!canceled_) group(tests, i + 1, all, done);
@@ -219,6 +244,8 @@ void AutomationRun::step()
     const auto b = expand(node.value("b").toString());
     const auto c = expand(node.value("c").toString());
     save_ = node.value("save").toString();
+    if (beforeSleep_ && (t == "wait" || t == "get" || t == "post" || t == "cmd" ||
+                         t == "powershell" || t == "speech" || t == "audio" || t == "plugin")) return;
     if (t == "stop") {
         successful = true;
         owner_->finish(this);

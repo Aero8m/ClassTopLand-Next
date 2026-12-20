@@ -8,6 +8,13 @@
 #include "PluginConfig.h"
 #include "ReminderConfig.h"
 #include "TrayMenuConfig.h"
+inline bool validProfileId(const QString& id)
+{
+    return !id.trimmed().isEmpty() && id != QStringLiteral(".") && id != QStringLiteral("..") &&
+           !id.contains(QLatin1Char('/')) && !id.contains(QLatin1Char('\\')) &&
+           !id.contains(QLatin1Char(':')) && !id.contains(QChar::Null);
+}
+
 struct Config
 {
     QString profileName = QStringLiteral("Default");

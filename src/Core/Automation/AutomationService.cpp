@@ -136,7 +136,7 @@ void AutomationService::launch(const ReminderRule& rule, int index)
     runs_.insert(rule.id, run);
     emit status(rule.name + tr("：开始执行"));
     if (asleep_)
-        run->step();
+        run->runBeforeSleep();
     else
         QTimer::singleShot(0, run, &AutomationRun::step);
 }

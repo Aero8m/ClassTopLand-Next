@@ -97,9 +97,14 @@ bool writeWindowsOutput(DWORD handleId, std::string_view record)
     DWORD mode = 0;
     if (GetConsoleMode(handle, &mode)) {
         const QString wide = QString::fromUtf8(record.data(), static_cast<qsizetype>(record.size()));
-        DWORD written = 0;
-        return WriteConsoleW(handle, wide.utf16(), static_cast<DWORD>(wide.size()), &written, nullptr)
-            && written == static_cast<DWORD>(wide.size());
+        for (qsizetype offset = 0; offset < wide.size();) {
+            auto count = static_cast<DWORD>(qMin<qsizetype>(8192, wide.size() - offset));
+            if (offset + count < wide.size() && wide.at(offset + count - 1).isHighSurrogate()) --count;
+            DWORD written = 0;
+            if (!WriteConsoleW(handle, wide.utf16() + offset, count, &written, nullptr) || !written) return false;
+            offset += written;
+        }
+        return true;
     }
     while (!record.empty()) {
         const auto count = static_cast<DWORD>(std::min<std::size_t>(record.size(), 32768));
@@ -252,7 +257,7 @@ bool Logger::log(Level level, const QString& message)
 
 bool Logger::log(Level level, const char* message)
 {
-    return log(level, std::string_view(message));
+    return message && log(level, std::string_view(message));
 }
 
 bool Logger::print(Level level, std::string_view message)
@@ -276,7 +281,7 @@ bool Logger::print(Level level, const QString& message)
 
 bool Logger::print(Level level, const char* message)
 {
-    return print(level, std::string_view(message));
+    return message && print(level, std::string_view(message));
 }
 
 bool Logger::flush()

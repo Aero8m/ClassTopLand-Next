@@ -14,6 +14,7 @@
 #endif
 
 #include <QWidget>
+#include "../../Core/ApplicationServices.h"
 #include <QDebug>
 
 #ifdef CTL_COMPOSITION_BACKDROP
@@ -45,9 +46,13 @@ void ensureDispatcher()
     check(factory->GetForCurrentThread(&queue));
     if (queue) return;
     // A thread can have only one dispatcher. Keep it alive between presets.
-    static thread_local ComPtr<SystemUI::IDispatcherQueueController> controller;
+    struct Dispatcher final : QObject {
+        ComPtr<SystemUI::IDispatcherQueueController> controller;
+    };
+    auto dispatcher = std::make_unique<Dispatcher>();
     check(CreateDispatcherQueueController({sizeof(DispatcherQueueOptions), DQTYPE_THREAD_CURRENT, DQTAT_COM_STA},
-                                          &controller));
+                                          &dispatcher->controller));
+    ApplicationServices::own(dispatcher.release());
 }
 }
 

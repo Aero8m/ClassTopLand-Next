@@ -35,8 +35,13 @@ QString key(const QString &path)
 QJsonObject AgentFiles::read(const QString &root, const QJsonObject &args, QString *error)
 {
     const auto relative = args.value(QStringLiteral("path")).toString();
-    const auto path = AgentPlatform::safePath(root, relative, false, error);
+    const auto path = AgentPlatform::safePath(root, relative, true, error);
     if (path.isEmpty()) return {};
+    if (!QFileInfo::exists(path)) {
+        observed_[key(path)] = QByteArrayLiteral("missing");
+        fail(error, QStringLiteral("[NOT_FOUND] 文件不存在：%1").arg(path));
+        return {};
+    }
     if (!QFileInfo(path).isFile() || QFileInfo(path).size() > 16*1024*1024) { fail(error, QStringLiteral("[UNSUPPORTED_FILE] 文件不可读或超过16 MiB")); return {}; }
     const auto before = hash(path, error);
     if (before.isEmpty()) return {};
@@ -75,7 +80,8 @@ QJsonObject AgentFiles::search(const QString &root, const QJsonObject &args, boo
     if (path.isEmpty()) return {};
     if (!QFileInfo(path).isDir()) { fail(error, QStringLiteral("[NOT_DIRECTORY] 搜索目标不是目录")); return {}; }
     const auto pattern = args.value(QStringLiteral("pattern")).toString();
-    const auto glob = args.value(QStringLiteral("glob")).toString(QStringLiteral("*"));
+    auto glob = args.value(QStringLiteral("glob")).toString();
+    if (glob.isEmpty()) glob = QStringLiteral("*");
     if (contents && pattern.isEmpty()) { fail(error, QStringLiteral("[INVALID_ARGUMENT] 搜索内容不能为空")); return {}; }
     const QRegularExpression matcher(QRegularExpression::wildcardToRegularExpression(glob), QRegularExpression::CaseInsensitiveOption);
     const int offset = args.value(QStringLiteral("offset")).toInt(0), limit = args.value(QStringLiteral("limit")).toInt(100);
@@ -100,7 +106,8 @@ QJsonObject AgentFiles::search(const QString &root, const QJsonObject &args, boo
         }
         const auto rel = root.isEmpty() ? file : QDir(root).relativeFilePath(file);
         if (rel.split(QLatin1Char('/')).contains(QStringLiteral(".git"))) continue;
-        if (matcher.match(QFileInfo(file).fileName()).hasMatch() || matcher.match(rel).hasMatch()) paths.append(rel);
+        if (matcher.match(QFileInfo(file).fileName()).hasMatch() ||
+            matcher.match(QDir(path).relativeFilePath(file)).hasMatch()) paths.append(rel);
         if (paths.size() > 10000) { fail(error, QStringLiteral("搜索超过 10000 个文件，请缩小目录")); return {}; }
     }
     paths.sort();
@@ -113,6 +120,10 @@ QJsonObject AgentFiles::search(const QString &root, const QJsonObject &args, boo
             return {};
         }
         if (contents && timer.elapsed() > 8000) {
+            if (matches.isEmpty()) {
+                fail(error, QStringLiteral("[TIMEOUT] 搜索超时，请缩小搜索目录或匹配范围"));
+                return {};
+            }
             more = true;
             break;
         }

@@ -1,6 +1,6 @@
 
 (function(host,apiVersion) {
-    let callbacks={},subscriptions={},serial=0,pages={},components={},views={},actions={},activeActions={},guard='',currentView='';
+    let callbacks=Object.create(null),subscriptions=Object.create(null),serial=0,pages=Object.create(null),components=Object.create(null),views=Object.create(null),actions=Object.create(null),activeActions=Object.create(null),guard='',currentView='';
     function scoped(token,fn,args,view) {let previous=guard,previousView=currentView;guard=token;currentView=view||'';try{return fn.apply(undefined,args);}finally{guard=previous;currentView=previousView;}}
     function request(method,args,callback,retain) {
         args=args||{};if(guard)args._guard=guard;
@@ -33,7 +33,7 @@
         v.on=function(object,signal,fn){
             if(typeof fn!=='function')throw new Error('Signal handler required');
             let key=object+'/'+signal,id=String(++serial),item=views[v.instanceId];
-            if(!item.signals[key]){item.signals[key]={};viewRequest(v,'subscribe',{object:object,signal:signal});}
+            if(!item.signals[key]){item.signals[key]=Object.create(null);viewRequest(v,'subscribe',{object:object,signal:signal});}
             item.signals[key][id]=fn;
             return {dispose:function(){if(!v.active)return;let handlers=item.signals[key];if(!handlers)return;delete handlers[id];if(!Object.keys(handlers).length){delete item.signals[key];viewRequest(v,'unsubscribe',{object:object,signal:signal});}}};
         };
@@ -176,7 +176,7 @@
         }
         if(name==='ui.barrier') {request('ui.barrierReady',{instanceId:event.instanceId,token:event.token},function(){});}
         else if(name==='ui.created') {
-            let item={signals:{},controller:{},view:null};views[event.instanceId]=item;item.view=makeView(event);
+            let item={signals:Object.create(null),controller:{},view:null};views[event.instanceId]=item;item.view=makeView(event);
             if(event.kind==='window'){
                 item.windowHandlers=Object.create(null);
                 item.window=makeWindow(event);
@@ -196,7 +196,17 @@
         } else if(name==='ui.guard') {
             let item=views[event.instanceId];if(item)scoped(event.token,function(){runLifecycle(item,event.operation,function(error){request('ui.guardComplete',{instanceId:event.instanceId,error:error||null},function(){});});},[],event.instanceId);
         } else if(name==='ui.destroyed') {
-            let item=views[event.instanceId];if(item){if(typeof item.controller.destroy==='function')scoped('',item.controller.destroy,[],event.instanceId);item.view.active=false;delete views[event.instanceId];Object.keys(callbacks).forEach(function(id){if(callbacks[id].view===event.instanceId){delete callbacks[id];host.cancel(id);}});Object.keys(subscriptions).forEach(function(id){if(subscriptions[id].view===event.instanceId)delete subscriptions[id];});}
+            let item=views[event.instanceId];
+            if(item) {
+                try {
+                    if(typeof item.controller.destroy==='function')scoped('',item.controller.destroy,[],event.instanceId);
+                } finally {
+                    item.view.active=false;
+                    delete views[event.instanceId];
+                    Object.keys(callbacks).forEach(function(id){if(callbacks[id].view===event.instanceId){delete callbacks[id];host.cancel(id);}});
+                    Object.keys(subscriptions).forEach(function(id){if(subscriptions[id].view===event.instanceId)delete subscriptions[id];});
+                }
+            }
         } else if(name==='actions.invoke') {
             let canceled=false,done=false,listeners=[],handler=actions[event.actionId];
             let call={requestId:event.requestId,origin:event.origin,isCanceled:function(){return canceled;},onCancel:function(fn){listeners.push(fn);}};

@@ -91,7 +91,7 @@ Windows x64 版本支持在「设置 → 更新」中检查并安装更新（源
 
 ## 从源码构建
 
-Windows x64 构建环境要求：MSVC 2022、Qt 6.9.3（`msvc2022_64`，含 `Qt Multimedia`、`Qt TextToSpeech`、`Qt WebSockets`）、CMake 4.0 或更新版本，以及 Ninja。请在已启用 x64 工具链的 Visual Studio 2022 Developer PowerShell 中执行：
+Windows x64 构建环境要求：MSVC 2022、Qt 6.9.3（`msvc2022_64`，含 `Qt Qml` 及匹配版本的私有头文件、`Qt Multimedia`、`Qt TextToSpeech`、`Qt WebSockets`）、CMake 4.0 或更新版本，以及 Ninja。请在已启用 x64 工具链的 Visual Studio 2022 Developer PowerShell 中执行：
 
 ```powershell
 git clone --recurse-submodules https://github.com/Aero8m/ClassTopLand-Next.git

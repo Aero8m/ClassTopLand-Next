@@ -84,7 +84,9 @@ Result resolve(const Profile& profile, const QDate& date, const QString& weekId,
     const QDate referenceDate = weekOneMonday.isValid() ? weekOneMonday : profile.semesterStartDate;
     const QDate firstMonday = referenceDate.isValid()
         ? referenceDate.addDays(1 - referenceDate.dayOfWeek()) : QDate{};
-    if (!weekday) {
+    if (weekIndex < -1 || weekIndex >= profile.schedules.size())
+        return fail(QStringLiteral("Week schedule index is out of range"));
+    if (!weekday && weekIndex == -1) {
         if (const auto* record = find(profile, date); record && sourceMatches(profile, *record)) {
             result.classes = sorted(record->classes);
             result.sourceWeekScheduleId = record->sourceWeekScheduleId;
@@ -102,8 +104,6 @@ Result resolve(const Profile& profile, const QDate& date, const QString& weekId,
     weekday = weekday ? weekday : date.dayOfWeek();
     result.sourceWeekday = weekday;
     int selected = weekIndex;
-    if (selected < -1 || selected >= profile.schedules.size())
-        return fail(QStringLiteral("Week schedule index is out of range"));
     const QString selection = weekId.isEmpty() ? profile.activeWeekScheduleId : weekId;
     if (selected == -1 && !selection.isEmpty()) {
         for (qsizetype i = 0; i < profile.schedules.size(); ++i)

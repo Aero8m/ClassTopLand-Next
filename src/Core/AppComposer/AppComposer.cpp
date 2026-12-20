@@ -105,6 +105,9 @@ bool AppComposer::initInstances()
     // init profile manager
     const QString profilePath = QDir(dataDirectory_).filePath(
         QStringLiteral("profiles/%1.json").arg(ConfigManager::instance().config().profileName));
+    if (QFileInfo(profilePath).isSymLink() || QFileInfo(QFileInfo(profilePath).absolutePath()).isJunction() ||
+        QFileInfo(QFileInfo(profilePath).absolutePath()).isSymLink())
+        return showStartupError(QStringLiteral("档案路径不能是链接"));
     const bool createProfile = !QFileInfo::exists(profilePath);
     if (!ProfileManager::instance().load(profilePath, &error)) {
         return showStartupError(QStringLiteral("档案加载失败：%1\n%2").arg(profilePath, error));

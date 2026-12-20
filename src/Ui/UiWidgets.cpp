@@ -770,7 +770,10 @@ void FormDialog::widget(QWidget* content)
 }
 void FormDialog::onMiddleButtonClicked()
 {
-    const QString failure = submit ? submit() : QString();
+    QPointer<FormDialog> guard(this);
+    const auto action = submit;
+    const QString failure = action ? action() : QString();
+    if (!guard) return;
     if (!failure.isEmpty()) {
         error_->setText(failure);
         error_->show();
@@ -785,7 +788,10 @@ void FormDialog::onMiddleButtonClicked()
 }
 bool run(FormDialog* dialog)
 {
+    if (!dialog) return false;
+    QPointer<FormDialog> guard(dialog);
     dialog->exec();
+    if (!guard) return false;
     const bool result = dialog->confirmed;
     // Retire after the button handler has returned from the nested event loop.
     QTimer::singleShot(0, dialog, &QObject::deleteLater);
@@ -793,6 +799,7 @@ bool run(FormDialog* dialog)
 }
 bool confirm(QWidget* parent, const QString& title, const QString& message)
 {
+    if (!parent) return false;
     auto* dialog = new FormDialog(parent, title);
     dialog->message(message);
     return run(dialog);
@@ -816,8 +823,11 @@ void UnsavedDialog::onRightButtonClicked() { choice_ = UnsavedChoice::Save; }
 
 UnsavedChoice unsaved(QWidget* parent, const QString& message)
 {
+    if (!parent) return UnsavedChoice::Cancel;
     auto* dialog = new UnsavedDialog(parent, message);
+    QPointer<UnsavedDialog> guard(dialog);
     dialog->exec();
+    if (!guard) return UnsavedChoice::Cancel;
     const auto choice = dialog->choice();
     QTimer::singleShot(0, dialog, &QObject::deleteLater);
     return choice;

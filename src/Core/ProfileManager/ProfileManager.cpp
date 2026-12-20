@@ -1,4 +1,6 @@
 #include "ProfileManager.h"
+#include "../ApplicationServices.h"
+#include "../Model/Config.h"
 #include "../Model/Automation.h"
 #include "../ConfigManager/ConfigManager.h"
 #include "../ProfileValidation/ProfileOperations.h"
@@ -46,8 +48,12 @@ bool writeProfileFile(const QString& path, const Profile& candidate, QString* er
 
 ProfileManager& ProfileManager::instance()
 {
-    static ProfileManager manager;
-    return manager;
+    static QPointer<ProfileManager> manager;
+    if (!manager) {
+        manager = new ProfileManager;
+        ApplicationServices::own(manager);
+    }
+    return *manager;
 }
 
 bool ProfileManager::load(const QString& filePath, QString* error)
@@ -230,8 +236,7 @@ QString ProfileManager::managedPath(const QString& id, QString* error) const
         fail(error, QStringLiteral("No profile file path has been loaded"));
         return {};
     }
-    if (id.trimmed().isEmpty() || id == QStringLiteral(".") || id == QStringLiteral("..") ||
-        id.contains(QLatin1Char('/')) || id.contains(QLatin1Char('\\')) || id.contains(QLatin1Char(':'))) {
+    if (!validProfileId(id)) {
         fail(error, QStringLiteral("Invalid profile file name"));
         return {};
     }

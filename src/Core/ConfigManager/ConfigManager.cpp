@@ -1,4 +1,5 @@
 #include "ConfigManager.h"
+#include "../ApplicationServices.h"
 #include <QLoggingCategory>
 
 #include <QDir>
@@ -140,6 +141,9 @@ bool readTrayEntries(const QJsonObject& object, const QString& key, const QStrin
 
 bool validate(const Config& config, QString* error)
 {
+    if (!validProfileId(config.profileName) ||
+        (!config.switchedProfile.isEmpty() && !validProfileId(config.switchedProfile)))
+        return fail(error, QStringLiteral("Invalid profile file name"));
     if (!Reminders::validate(config.reminderConfig, error)) return false;
     const auto& countdown = config.desktopCountdownConfig;
     if (countdown.enable && !countdown.targetDateTime.isValid())
@@ -290,7 +294,10 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
     const QJsonValue profileName = data.value(QStringLiteral("profileName"));
     if (!profileName.isString()) return fail(error, QStringLiteral("config.profileName must be a string"));
     config.profileName = profileName.toString();
-    config.switchedProfile = data.value(QStringLiteral("switchedProfile")).toString();
+    const auto switched = data.value(QStringLiteral("switchedProfile"));
+    if (!switched.isUndefined() && !switched.isString())
+        return fail(error, QStringLiteral("config.switchedProfile must be a string"));
+    config.switchedProfile = switched.toString();
     const auto agent = data.value(QStringLiteral("agentConfig"));
     if (!agent.isUndefined() && !agent.isObject()) return fail(error, QStringLiteral("agentConfig must be an object"));
     config.agentConfig = agent.toObject();
@@ -588,8 +595,12 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
 
 ConfigManager& ConfigManager::instance()
 {
-    static ConfigManager manager;
-    return manager;
+    static QPointer<ConfigManager> manager;
+    if (!manager) {
+        manager = new ConfigManager;
+        ApplicationServices::own(manager);
+    }
+    return *manager;
 }
 
 bool ConfigManager::load(const QString& filePath, QString* error, LoadDiagnostics diagnostics)

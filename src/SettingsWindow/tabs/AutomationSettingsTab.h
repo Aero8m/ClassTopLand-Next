@@ -33,7 +33,7 @@ private:
     void rebuildList();
     void refreshFromProfile();
     bool leaveEditor();
-    void openRule(const QString& id);
+    void openRule(QString id);
     void addRule();
     void discardCurrent();
     QString saveCurrent(const ReminderRule& value);

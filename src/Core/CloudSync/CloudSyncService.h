@@ -167,6 +167,9 @@ private:
     QString powerBootId_;
     AutomationService* automation_ = nullptr;
     QString ruleSession_;
+    quint64 receiptEpoch_ = 0;
+    void postRuleResult(quint64 epoch, const QUrl& url, const QByteArray& credential,
+                        const QJsonObject& result, int retries);
     qint64 lastRulePoll_ = 0;
     quint64 cycleToken_ = 0;
     int backoffMs_ = 10000;

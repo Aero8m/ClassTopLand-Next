@@ -312,8 +312,8 @@ QScrollArea* transparentScrollArea(QWidget* parent)
 
 QPoint boundedPosition(QPoint position, const QRect& available, const QSize& size)
 {
-    position.setX(qBound(available.left(), position.x(), available.right() - size.width() + 1));
-    position.setY(qBound(available.top(), position.y(), available.bottom() - size.height() + 1));
+    position.setX(qBound(available.left(), position.x(), qMax(available.left(), available.right() - size.width() + 1)));
+    position.setY(qBound(available.top(), position.y(), qMax(available.top(), available.bottom() - size.height() + 1)));
     return position;
 }
 
@@ -562,14 +562,21 @@ private:
     protected:
         void mousePressEvent(QMouseEvent* event) override
         {
-            if (draggable_ && event->button() == Qt::LeftButton)
+            pressed_ = draggable_ && event->button() == Qt::LeftButton;
+            if (pressed_)
                 pressPos_ = event->pos();
             ElaScrollPageArea::mousePressEvent(event);
         }
 
+        void mouseReleaseEvent(QMouseEvent* event) override
+        {
+            pressed_ = false;
+            ElaScrollPageArea::mouseReleaseEvent(event);
+        }
+
         void mouseMoveEvent(QMouseEvent* event) override
         {
-            if (!draggable_ || !(event->buttons() & Qt::LeftButton)) {
+            if (!pressed_ || !draggable_ || !(event->buttons() & Qt::LeftButton)) {
                 ElaScrollPageArea::mouseMoveEvent(event);
                 return;
             }
@@ -577,6 +584,7 @@ private:
                 ElaScrollPageArea::mouseMoveEvent(event);
                 return;
             }
+            pressed_ = false;
             list_->startRowDrag(this, index_);
         }
 
@@ -584,6 +592,7 @@ private:
         ReorderList* list_;
         int index_;
         bool draggable_;
+        bool pressed_ = false;
         QPoint pressPos_;
     };
 
@@ -599,7 +608,7 @@ private:
         drag.setMimeData(mime);
         const QPixmap snapshot = row->grab();
         drag.setPixmap(snapshot);
-        drag.setHotSpot(QPoint(24, snapshot.height() / 2));
+        drag.setHotSpot(QPoint(24, row->height() / 2));
         drag.exec(Qt::MoveAction);
         insertion_ = -1;
         update();
@@ -1066,6 +1075,7 @@ void TaskbarTrayMenu::rebuildBuiltinShortcuts()
 {
     while (auto* item = shortcutsGrid_->takeAt(0)) {
         if (auto* w = item->widget()) {
+            w->setObjectName({});
             w->hide();
             w->deleteLater();
         }
@@ -1568,7 +1578,14 @@ void TaskbarTrayMenu::hideMenu()
     if (!isVisible() || hiding_) return;
     ++presentationRevision_;
     hiding_ = true;
-    const QRect available = screen()->availableGeometry();
+    auto* currentScreen = screen() ? screen() : QApplication::primaryScreen();
+    if (!currentScreen) {
+        visibilityAnimation_->stop();
+        hiding_ = false;
+        hide();
+        return;
+    }
+    const QRect available = currentScreen->availableGeometry();
     const QPoint position = boundedPosition(pos() + animationOffset_, available, size());
     startTransition(position, 0.0, CloseDuration);
 }

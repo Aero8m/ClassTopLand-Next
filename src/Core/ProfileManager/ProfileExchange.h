@@ -16,7 +16,7 @@ bool readFile(const QString& path, Format format, Profile& result,
 // Import only: JSON is identified by its contents; native persistence stays explicit.
 // Failure also leaves detectedFormat unchanged.
 bool readImportFile(const QString& path, Profile& result, Format& detectedFormat,
-                    QStringList* warnings = nullptr, QString* error = nullptr);
+                    QStringList* warnings = nullptr, QString* error = nullptr, QByteArray* digest = nullptr);
 // Tables JSON exports one week. An empty ID is accepted only for a single week.
 bool serialize(const Profile& profile, Format format, QByteArray& contents,
                QStringList* warnings = nullptr, QString* error = nullptr,

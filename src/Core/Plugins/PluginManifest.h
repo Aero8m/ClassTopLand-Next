@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QString>
+#include <QHash>
 #include <QStringList>
 #include <optional>
 class QUrl;
@@ -12,6 +13,7 @@ namespace Plugins
 constexpr int MaxMessageBytes = 256 * 1024;
 constexpr int MaxPlugins = 16;
 QJsonObject error(const QString &code, const QString &message);
+inline bool supportsApi(int version) { return version == 2 || version == 3; }
 bool validId(const QString &id);
 bool within(const QString &root, const QString &path);
 QString origin(const QUrl &url);
@@ -33,6 +35,7 @@ struct Manifest
     ElaIconType::IconName iconName = ElaIconType::PuzzlePiece;
     QJsonObject permissions, contributions;
     QByteArray fingerprint;
+    QHash<QString, QByteArray> fileHashes;
     QJsonArray uiDiagnostics;
     bool valid() const
     {

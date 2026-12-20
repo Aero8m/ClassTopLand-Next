@@ -702,10 +702,23 @@ bool CourseBarSettingsTab::save(const CourseBarConfig& candidate, int selection,
             if (preparingRemoval_) return false;
             preparingRemoval_ = true;
             const QPointer<CourseBarSettingsTab> self(this);
-            registry_->prepareRemoval(removed, [self, candidate, selection, resetAll](bool allowed) {
+            const auto revision = ConfigManager::instance().revision();
+            registry_->prepareRemoval(removed, [self, candidate, selection, resetAll, removed, revision](bool allowed) {
                 if (!self) return;
                 self->preparingRemoval_ = false;
-                if (allowed) self->save(candidate, selection, resetAll, true);
+                if (!allowed) return;
+                auto& manager = ConfigManager::instance();
+                if (resetAll) {
+                    if (revision != manager.revision()) {
+                        AppUi::error(self, tr("设置已变化，请重新确认重置"));
+                        return;
+                    }
+                    self->save(candidate, selection, true, true);
+                    return;
+                }
+                auto latest = manager.config().courseBarConfig;
+                latest.components.removeIf([&removed](const auto& item) { return removed.contains(item.instanceId); });
+                self->save(latest, selection, false, true);
             });
             return false;
         }

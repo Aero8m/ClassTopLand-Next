@@ -364,39 +364,62 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
                 sendResult({}, u"[INVALID_ARGUMENT] 仅支持 .json / .yaml / .yml 档案文件"_s);
                 return;
             }
-            Profile candidate;
-            ProfileExchange::Format format = ProfileExchange::Format::NativeJson;
-            QStringList warnings;
-            if (!ProfileExchange::readImportFile(target, candidate, format, &warnings, &error)) {
-                sendResult({}, error);
-                return;
-            }
-            const auto customName = args.value(u"name"_s).toString().trimmed();
-            if (!customName.isEmpty()) candidate.name = customName;
-            if (!ProfileExchange::validateTransfer(candidate, &error)) { sendResult({}, error); return; }
-            const auto formatText = format == ProfileExchange::Format::NativeJson ? u"原生 JSON"_s
-                : format == ProfileExchange::Format::ClassTopLandTablesJson ? u"ClassTopLand tables.json"_s : u"CSES YAML"_s;
-            ask(u"导入外部档案"_s, u"文件：%1\n格式：%2\n档案名称：%3"_s.arg(target, formatText, candidate.name),
-                [this, candidate, warnings](bool allow) {
-                    if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
-                    QString createdId, err;
-                    if (!ProfileManager::instance().createProfile(candidate, createdId, &err)) {
-                        sendResult({}, err);
-                        return;
-                    }
-                    emit profilesChanged();
-                    if (host_.refreshSettingsProfiles) host_.refreshSettingsProfiles();
-                    sendResult(json(QJsonObject{{u"id"_s, createdId}, {u"name"_s, candidate.name},
-                                              {u"warnings"_s, QJsonArray::fromStringList(warnings)}}));
-                }, true);
+            authorizeFileAccess({target}, false, target, {}, [this, target, args](bool allowed) {
+                if (!allowed) { sendResult({}, u"用户拒绝"_s); return; }
+                QString error;
+                if (AgentPlatform::resolvePath(directoryForTurn_, target, false, &error) != target) {
+                    sendResult({}, u"[CONFLICT] 导入路径已变化"_s); return;
+                }
+                Profile candidate;
+                ProfileExchange::Format format = ProfileExchange::Format::NativeJson;
+                QStringList warnings;
+                QByteArray digest;
+                if (!ProfileExchange::readImportFile(target, candidate, format, &warnings, &error, &digest)) {
+                    sendResult({}, error);
+                    return;
+                }
+                const auto customName = args.value(u"name"_s).toString().trimmed();
+                if (!customName.isEmpty()) candidate.name = customName;
+                if (!ProfileExchange::validateTransfer(candidate, &error)) { sendResult({}, error); return; }
+                const auto formatText = format == ProfileExchange::Format::NativeJson ? u"原生 JSON"_s
+                    : format == ProfileExchange::Format::ClassTopLandTablesJson ? u"ClassTopLand tables.json"_s : u"CSES YAML"_s;
+                ask(u"导入外部档案"_s, u"文件：%1\n格式：%2\n档案名称：%3"_s.arg(target, formatText, candidate.name),
+                    [this, candidate, warnings, target, digest](bool allow) {
+                        if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
+                        QString createdId, err;
+                        QFile file(target);
+                        QCryptographicHash check(QCryptographicHash::Sha256);
+                        if (AgentPlatform::resolvePath(directoryForTurn_, target, false, &err) != target ||
+                            !file.open(QIODevice::ReadOnly) || !check.addData(&file) || check.result() != digest) {
+                            sendResult({}, u"[CONFLICT] 导入文件已变化，请重新确认"_s);
+                            return;
+                        }
+                        if (!ProfileManager::instance().createProfile(candidate, createdId, &err)) {
+                            sendResult({}, err);
+                            return;
+                        }
+                        emit profilesChanged();
+                        if (host_.refreshSettingsProfiles) host_.refreshSettingsProfiles();
+                        sendResult(json(QJsonObject{{u"id"_s, createdId}, {u"name"_s, candidate.name},
+                                                  {u"warnings"_s, QJsonArray::fromStringList(warnings)}}));
+                    }, true);
+            });
             return;
         }
         if (op == u"export"_s) {
             QString error;
             const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(), true, &error);
             if (target.isEmpty()) { sendResult({}, error); return; }
-            if (manager.isManagedExportPath(target)) {
-                sendResult({}, u"[PROTECTED_PATH] 不能覆盖应用配置或受管理的档案文件，请选择其他位置"_s);
+            const auto safeExport = [this, target] {
+                QString reason;
+                if (!AgentPlatform::canExecute() || permission_ == Permission::ReadOnly ||
+                    covered(deniedWriteRoots_, target) || covered(deniedReadRoots_, target)) return false;
+                return AgentPlatform::resolvePath(directoryForTurn_, target, true, &reason) == target &&
+                       !ProfileManager::instance().isManagedExportPath(target) &&
+                       !inside(plugins_->pluginsDirectory(), target) && writableTarget(target, &reason);
+            };
+            if (!safeExport()) {
+                sendResult({}, u"[PROTECTED_PATH] 当前权限或目标路径不允许导出档案，请检查授权和保存位置"_s);
                 return;
             }
             const auto formatText = args.value(u"format"_s).toString(u"native_json"_s);
@@ -422,10 +445,10 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
                 return;
             }
             ask(u"导出档案到外部文件"_s, u"档案：%1\n格式：%2\n目标：%3"_s.arg(candidate.name, formatText, target),
-                [this, target, contents, formatText, warnings](bool allow) {
+                [this, target, contents, formatText, warnings, safeExport](bool allow) {
                     if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
-                    if (ProfileManager::instance().isManagedExportPath(target)) {
-                        sendResult({}, u"[PROTECTED_PATH] 不能覆盖应用配置或受管理的档案文件，请选择其他位置"_s);
+                    if (!safeExport()) {
+                        sendResult({}, u"[PROTECTED_PATH] 当前权限或目标路径不允许导出档案，请检查授权和保存位置"_s);
                         return;
                     }
                     QString err;
@@ -560,11 +583,14 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         const auto target=args.value(u"plugin"_s).toString(),action=args.value(u"action"_s).toString();const auto generation=generation_;
         ask(u"调用插件业务动作"_s,target+u"/"_s+action+u"\n"_s+args.value(u"arguments_json"_s).toString(),[this,generation,target,action,document](bool allow){
             if(!allow){sendResult({},u"用户拒绝"_s);return;}
-            activeAction_=plugins_->actions()->invoke(target,action,document.array().first(),this,
-                [this,generation](const QJsonObject &error,const QJsonValue &result){
-                    if(generation!=generation_||!busy())return;
+            const auto serial = ++actionSerial_;
+            const auto invocation = plugins_->actions()->invoke(target,action,document.array().first(),this,
+                [this,generation,serial](const QJsonObject &error,const QJsonValue &result){
+                    if (generation != generation_ || serial != actionSerial_ || !busy()) return;
+                    ++actionSerial_;
                     activeAction_.clear();sendResult(json(QJsonObject{{u"result"_s,result}}),error.isEmpty()?QString():error.value(u"code"_s).toString()+u": "_s+error.value(u"message"_s).toString());
                 },u"agent"_s);
+            if (serial == actionSerial_ && generation == generation_) activeAction_ = invocation;
         });return;
     }
     if(name==u"preview_plugin"_s){
@@ -725,7 +751,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
     const auto path = args.value(u"path"_s).toString();
     if (name == u"list_directory"_s || name == u"read_file"_s || name == u"find_files"_s || name == u"search_files"_s) {
         QString error;
-        const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(u"."_s), false, &error);
+        const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(u"."_s), name == u"read_file"_s, &error);
         if (target.isEmpty()) { sendResult({}, error); return; }
         auto resolved = args; resolved.insert(u"path"_s, target);
         authorizeFileAccess({target}, false, target, {}, [this, name, resolved, target](bool allow) {

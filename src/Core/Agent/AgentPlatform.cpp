@@ -268,6 +268,12 @@ QString safePath(const QString &root, const QString &relative, bool allowMissing
     }
     auto current = path;
     while (!QFileInfo::exists(current) && !QFileInfo(current).isSymLink()) {
+        const auto attributes = GetFileAttributesW(QDir::toNativeSeparators(current).toStdWString().c_str());
+        const auto reason = GetLastError();
+        if (attributes != INVALID_FILE_ATTRIBUTES || (reason != ERROR_FILE_NOT_FOUND && reason != ERROR_PATH_NOT_FOUND)) {
+            fail(error, QStringLiteral("[INVALID_PATH] 无法确认路径是否存在：%1").arg(current));
+            return {};
+        }
         if (!allowMissing || QFileInfo(current).absolutePath() == current) {
             fail(error, QStringLiteral("[NOT_FOUND] 文件或目录不存在：%1").arg(path)); return {};
         }

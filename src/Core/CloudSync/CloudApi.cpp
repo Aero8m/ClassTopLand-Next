@@ -122,8 +122,10 @@ void CloudApi::send(QNetworkReply* reply, Handler handler)
                 } else if (!redirect.isEmpty()) {
                     result.transportError = QStringLiteral("服务器返回了未预期的重定向");
                     result.transportDiagnostic = QStringLiteral("Unexpected server redirect");
-                } else if (reply->error() != QNetworkReply::NoError && result.status == 0) {
+                } else if (reply->error() != QNetworkReply::NoError &&
+                           (result.status == 0 || (result.status >= 200 && result.status < 300))) {
                     result.transportError = reply->errorString();
+                    if (result.transportError.isEmpty()) result.transportError = QStringLiteral("传输中断");
                     if (reply->error() == QNetworkReply::ConnectionRefusedError) {
                         result.transportDiagnostic = QStringLiteral("Connection refused");
                     } else {

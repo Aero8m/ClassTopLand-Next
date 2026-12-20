@@ -6,6 +6,7 @@ class AutomationRun final : public QObject
 public:
     AutomationRun(AutomationService* owner, const ReminderRule& rule, int index);
     void step();
+    void runBeforeSleep();
     void cancel();
     const QString id;
     std::function<void(bool)> completed;
@@ -33,4 +34,6 @@ private:
     QHash<QString, QString> vars_;
     int budget_ = 4096;
     bool canceled_ = false;
+    bool beforeSleep_ = false;
+    std::function<void()> continuation_;
 };

@@ -246,18 +246,30 @@ void DesktopCountdown::updateGeometryAndFonts()
     if (available.isEmpty()) return;
     const QString title = tr("距离%1").arg(config_.labelTag);
     const QString fullEnglish = english_->text();
-    const QStringList key{title, prefix_->text(), number_->text(), unit_->text(), tail_->text(), fullEnglish,
+    const auto digitPattern = [](QString text) {
+        for (auto& ch : text) if (ch.isDigit()) ch = QLatin1Char('8');
+        return text;
+    };
+    const auto actualNumber = number_->text();
+    const auto numberPattern = digitPattern(actualNumber);
+    const auto tailPattern = digitPattern(tail_->text());
+    const QStringList key{title, prefix_->text(), numberPattern, unit_->text(), tailPattern,
+        config_.englishTag, QString::number(expired_),
         QString::number(available.width()), QString::number(available.height()),
         QString::number(config_.scalePercent), QString::number(logicalDpiX()),
         QString::number(logicalDpiY()), QString::number(devicePixelRatioF()),
         QString::number(config_.useLegacyPlacement)};
     if (layoutKey_ != key) {
         layoutKey_ = key;
+        const auto actualTail = tail_->text();
+        displayedEnglish_.clear();
+        number_->setText(numberPattern);
+        tail_->setText(tailPattern);
         const auto& families = fontFamilies();
-        qreal scale = config_.scalePercent / 100.0;
+        qreal scale = qBound(0.05, config_.scalePercent / 100.0, 2.0);
         QRect bounds;
         const auto labels = {title_, prefix_, number_, unit_, tail_, english_};
-        do {
+        for (int pass = 0; pass < 32; ++pass) {
             const auto font = [&](int family, qreal points) {
                 QFont result(families.at(family));
                 result.setPointSizeF(points * scale);
@@ -294,7 +306,7 @@ void DesktopCountdown::updateGeometryAndFonts()
             place(english_, 230, 190, 351, 61);
             place(accent_, 209, 120, 6, 131);
             title_->setText(QFontMetricsF(title_->font(), title_).elidedText(title, Qt::ElideRight, title_->width()));
-            QStringList lines = fullEnglish.split(QLatin1Char('\n'));
+            QStringList lines = digitPattern(fullEnglish).split(QLatin1Char('\n'));
             const QFontMetricsF englishMetrics(english_->font(), english_);
             for (auto& line : lines)
                 line = englishMetrics.elidedText(line, Qt::ElideRight, english_->width());
@@ -307,17 +319,26 @@ void DesktopCountdown::updateGeometryAndFonts()
             bounds = ink.toAlignedRect();
             if (bounds.width() <= available.width() && bounds.height() <= available.height()) break;
             // Re-measure after fitting: font hinting and integer anchors do not scale exactly.
+            if (scale <= 0.05) break;
             scale *= qMin(0.95, qMin(available.width() / qreal(bounds.width()),
                                     available.height() / qreal(bounds.height())));
-        } while (true);
+            scale = qMax(0.05, scale);
+        }
         for (auto* label : labels) label->move(label->pos() - bounds.topLeft());
         accent_->move(accent_->pos() - bounds.topLeft());
         contentBounds_.translate(-bounds.topLeft());
-        resize(bounds.size());
+        resize(bounds.size().boundedTo(available.size()));
         if (!config_.useLegacyPlacement) trimTransparentRight(this);
+        number_->setText(actualNumber);
+        tail_->setText(actualTail);
         title_->setToolTip(title);
+    }
+    if (english_->toolTip() != fullEnglish || displayedEnglish_.isEmpty()) {
+        const QFontMetricsF metrics(english_->font(), english_);
+        auto lines = fullEnglish.split(QLatin1Char('\n'));
+        for (auto& line : lines) line = metrics.elidedText(line, Qt::ElideRight, english_->width());
+        displayedEnglish_ = lines.join(QLatin1Char('\n'));
         english_->setToolTip(fullEnglish);
-        displayedEnglish_ = english_->text();
     }
     english_->setText(displayedEnglish_);
     // DayTimer positions its whole canvas against the full screen, retaining
@@ -325,10 +346,10 @@ void DesktopCountdown::updateGeometryAndFonts()
     if (config_.useLegacyPlacement) {
         const int x = screenGeometry.right() + 1 - width();
         const int y = screenGeometry.top() + qRound((screenGeometry.height() - height()) * 0.95);
-        move(qBound(available.left() - contentBounds_.left(), x,
-                    available.right() - contentBounds_.right()),
-             qBound(available.top() - contentBounds_.top(), y,
-                    available.bottom() - contentBounds_.bottom()));
+        const int left = available.left() - contentBounds_.left();
+        const int top = available.top() - contentBounds_.top();
+        move(qBound(left, x, qMax(left, available.right() - contentBounds_.right())),
+             qBound(top, y, qMax(top, available.bottom() - contentBounds_.bottom())));
     } else {
         // Include the screen origin: secondary screens may have negative coordinates.
         move(qMax(available.left(), available.right() + 1 - width() - config_.rightMargin),

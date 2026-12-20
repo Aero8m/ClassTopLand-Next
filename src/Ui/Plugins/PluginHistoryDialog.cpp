@@ -41,10 +41,15 @@ void AppUi::showPluginHistory(PluginWorkspace *workspace, const QString &plugin,
     update();
     const QPointer<QWidget> context(parent);
     dialog->submit = [workspace, plugin, select, context, taskBusy] {
+        if (!context) return QStringLiteral("已取消回滚");
+        const auto version = select->currentData().toString();
+        QPointer<ElaComboBox> selection(select);
         if (taskBusy && taskBusy()) return QStringLiteral("请先停止正在运行的 Agent 任务");
         if (!AppUi::confirm(context, QStringLiteral("确认回滚"), QStringLiteral("恢复所选版本的代码和资源？当前源文件会先备份。"))) return QStringLiteral("已取消回滚");
+        if (!context || !selection || selection->currentData().toString() != version)
+            return QStringLiteral("已取消回滚");
         QString error;
-        if (!workspace->rollback(plugin, select->currentData().toString(), [context](const QString &failure) {
+        if (!workspace->rollback(plugin, version, [context](const QString &failure) {
             if (!context) return;
             if (failure.isEmpty()) ElaMessageBar::success(ElaMessageBarType::TopRight, QStringLiteral("回滚完成"), QStringLiteral("插件代码和资源已恢复"), 4000, context->window());
             else AppUi::error(context, failure);

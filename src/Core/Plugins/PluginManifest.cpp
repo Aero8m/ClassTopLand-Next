@@ -273,7 +273,7 @@ Manifest Manifest::read(const QString &directory)
         return bad(QStringLiteral("插件 ID、名称或版本无效"));
     m.apiVersion = value.value(QStringLiteral("apiVersion")).toInt();
     if (value.value(QStringLiteral("manifestVersion")) != QJsonValue(3) ||
-        (m.apiVersion != 2 && m.apiVersion != 3))
+        !supportsApi(m.apiVersion))
         return bad(QStringLiteral("需要升级：仅支持插件 manifestVersion=3、apiVersion=2 或 3；有页面的插件必须声明 contributions.mainPage"));
     const bool hasSidebarIcon = value.contains(QStringLiteral("sidebarIcon"));
     if (hasSidebarIcon)
@@ -456,6 +456,9 @@ Manifest Manifest::read(const QString &directory)
             return bad(QStringLiteral("contributions.mainPage 必须引用 pages 中唯一的主页面 ID"));
     }
     const auto entry = value.value(QStringLiteral("entry")).toString();
+    if (!QDir::isRelativePath(entry) || entry.contains(QLatin1Char(':')) ||
+        entry.contains(QLatin1Char('\\')) || entry.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+        return bad(QStringLiteral("入口必须位于包内"));
     m.entry = QFileInfo(QDir(directory).filePath(entry)).canonicalFilePath();
     if (entry.isEmpty() || !within(directory, m.entry) || !QFileInfo(m.entry).isFile() ||
         QFileInfo(m.entry).size() > 2 * 1024 * 1024)
@@ -482,6 +485,7 @@ Manifest Manifest::read(const QString &directory)
         hash.addData(path.toUtf8());
         hash.addData(QByteArrayView("\0", 1));
         hash.addData(content.result());
+        m.fileHashes.insert(path, content.result());
     }
     m.fingerprint = hash.result().toHex();
     return m;

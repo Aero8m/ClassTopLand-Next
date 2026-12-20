@@ -265,9 +265,11 @@ QJsonArray PluginWorkspace::versions(const QString &plugin, QString *error) cons
 }
 bool PluginWorkspace::changed(const QString &plugin, const QString &version, QString *error) const
 {
+    if (error) error->clear();
     const auto root = versionDirectory(plugin, version);
     if (root.isEmpty()) { fail(error, QStringLiteral("版本不存在")); return false; }
     const auto record = readJson(QDir(root).filePath(QStringLiteral("record.json")), error);
+    if (record.isEmpty()) return false;
     const auto current = fingerprint(sourcePath(plugin), error);
     return !current.isEmpty() && current != record.value(QStringLiteral("fingerprint")).toString().toLatin1();
 }
@@ -303,12 +305,17 @@ QString PluginWorkspace::difference(const QString &plugin, const QString &versio
 }
 bool PluginWorkspace::finish(const QString &plugin, const QString &version, const QString &status, QString *error)
 {
+    QString localError;
+    if (!error) error = &localError;
+    error->clear();
     const auto root = versionDirectory(plugin, version);
     if (root.isEmpty()) return fail(error, QStringLiteral("版本不存在"));
     const auto path = QDir(root).filePath(QStringLiteral("record.json"));
     auto record = readJson(path, error);
     if (record.isEmpty()) return false;
-    if (!changed(plugin, version, error) && (!error || error->isEmpty())) {
+    const auto current = fingerprint(sourcePath(plugin), error);
+    if (current.isEmpty()) return false;
+    if (current == record.value(QStringLiteral("fingerprint")).toString().toLatin1()) {
         if (!QDir(root).removeRecursively()) return fail(error, QStringLiteral("无法删除未变化的备份"));
     } else {
         record.insert(QStringLiteral("status"), status);
@@ -332,6 +339,9 @@ bool PluginWorkspace::finish(const QString &plugin, const QString &version, cons
 }
 bool PluginWorkspace::prune(const QString &plugin, QString *error)
 {
+    QString localError;
+    if (!error) error = &localError;
+    error->clear();
     const auto records = versions(plugin, error);
     if (error && !error->isEmpty()) return false;
     const auto active = ConfigManager::instance().config().pluginConfig.plugins.value(plugin).activeRevision;
@@ -428,7 +438,7 @@ PluginWorkspace::ArchiveInstall PluginWorkspace::prepareInstall(const QString &a
     }
     const auto target = QFileInfo(sourcePath(id));
     if (root.isEmpty() || pluginsRoot.isSymLink() || pluginsRoot.isJunction() ||
-        !Plugins::within(directory_, root) || target.absolutePath() != root ||
+        !Plugins::within(directory_, root) || QFileInfo(target.absolutePath()) != pluginsRoot ||
         !Plugins::PackageArchive::validFileName(target.fileName()) || target.isSymLink() || target.isJunction() ||
         (target.exists() && (!record || !target.isDir() || record->manifest.id != id))) {
         fail(error, QStringLiteral("插件源路径不可用，或已被其他文件占用"));
@@ -461,7 +471,7 @@ bool PluginWorkspace::install(const ArchiveInstall &reviewed, bool fromAgent,
         const QFileInfo source(package.source);
         const auto preference = ConfigManager::instance().config().pluginConfig.plugins.value(id);
         if (root.isEmpty() || pluginsRoot.isSymLink() || pluginsRoot.isJunction() ||
-            !Plugins::within(directory_, root) || root != source.absolutePath() ||
+            !Plugins::within(directory_, root) || pluginsRoot != QFileInfo(source.absolutePath()) ||
             preference.activeRevision != reviewed.previousRevision || source.isSymLink() || source.isJunction() ||
             (source.exists() != !reviewed.previousFingerprint.isEmpty()) ||
             (source.exists() && fingerprint(package.source, failure) != reviewed.previousFingerprint))
@@ -608,7 +618,8 @@ bool PluginWorkspace::rollback(const QString &plugin, const QString &version, Pl
     if (root.isEmpty()) return fail(error, QStringLiteral("版本不存在"));
     const auto record = readJson(QDir(root).filePath(QStringLiteral("record.json")), error);
     const auto target = QDir(root).filePath(QStringLiteral("package"));
-    if (record.isEmpty() || fingerprint(target, error) != record.value(QStringLiteral("fingerprint")).toString().toLatin1())
+    const auto expected = record.value(QStringLiteral("fingerprint")).toString().toLatin1();
+    if (expected.isEmpty() || fingerprint(target, error) != expected)
         return fail(error, QStringLiteral("备份包校验失败，未修改源文件"));
     // Reject incompatible snapshots before touching source files or creating a recovery journal.
     const auto candidate = Plugins::Manifest::read(target);
@@ -618,23 +629,44 @@ bool PluginWorkspace::rollback(const QString &plugin, const QString &version, Pl
     const auto backup = checkpoint(plugin, {}, QStringLiteral("回滚前备份"), error);
     if (backup.isEmpty()) return false;
     const auto saved = QDir(versionDirectory(plugin, backup)).filePath(QStringLiteral("package"));
-    if (fingerprint(sourcePath(plugin), error) != fingerprint(saved, error))
+    const auto original = fingerprint(saved, error);
+    if (original.isEmpty() || fingerprint(sourcePath(plugin), error) != original)
         return fail(error, QStringLiteral("CONFLICT：回滚前源文件发生变化，请重新审阅"));
     const auto recoveryRoot = QDir(directory_).filePath(QStringLiteral("plugin-recovery"));
     if (!QDir().mkpath(recoveryRoot) || !Plugins::within(directory_, recoveryRoot))
         return fail(error, QStringLiteral("无法创建回滚恢复日志"));
     const auto journal = QDir(recoveryRoot).filePath(plugin + QStringLiteral(".json"));
+    if (QFileInfo::exists(journal)) return fail(error, QStringLiteral("存在待处理的回滚恢复记录"));
     const auto previousRevision = ConfigManager::instance().config().pluginConfig.plugins.value(plugin).activeRevision;
     if (!writeJson(journal, {{QStringLiteral("version"), 1}, {QStringLiteral("plugin"), plugin},
+        {QStringLiteral("targetHash"), record.value(QStringLiteral("fingerprint"))},
         {QStringLiteral("backup"), backup}, {QStringLiteral("activeRevision"), previousRevision}}, error)) return false;
-    if (!restore(plugin, target, error)) return false;
+    if (!restore(plugin, target, error)) {
+        QString cleanup;
+        if (QFileInfo::exists(sourcePath(plugin))) {
+            if (!QFile::remove(journal)) cleanup = QStringLiteral("恢复日志清理失败");
+            else finish(plugin, backup, QStringLiteral("pending"), &cleanup);
+        }
+        if (error && !cleanup.isEmpty()) *error += QStringLiteral("；") + cleanup;
+        return false;
+    }
     restoring_ = true;
-    const auto done = [this, plugin, backup, saved, journal, completion](const QString &failure) {
+    const auto done = [this, plugin, backup, saved, journal, expected, completion](const QString &failure) {
         QString result = failure, storage;
-        if (!failure.isEmpty() && !restore(plugin, saved, &storage)) result += QStringLiteral("；恢复回滚前文件失败：") + storage;
-        if (!finish(plugin, backup, result.isEmpty() ? QStringLiteral("rolled-back") : QStringLiteral("pending"), &storage))
-            result += QStringLiteral("；版本记录保存失败：") + storage;
-        if (storage.isEmpty() && !QFile::remove(journal)) result += QStringLiteral("；恢复日志清理失败");
+        bool resolved = failure.isEmpty();
+        if (!resolved) {
+            if (fingerprint(sourcePath(plugin), &storage) != expected)
+                result += QStringLiteral("；源文件已变化，保留备份");
+            else if (restore(plugin, saved, &storage))
+                resolved = true;
+            else
+                result += QStringLiteral("；恢复回滚前文件失败：") + storage;
+        }
+        if (resolved) {
+            if (!QFile::remove(journal)) result += QStringLiteral("；恢复日志清理失败");
+            else if (!finish(plugin, backup, failure.isEmpty() ? QStringLiteral("rolled-back") : QStringLiteral("pending"), &storage))
+                result += QStringLiteral("；版本记录保存失败：") + storage;
+        }
         restoring_ = false;
         manager_->scan(); emit changed();
         if (completion) completion(result);
@@ -659,7 +691,8 @@ bool PluginWorkspace::recover(QString *error)
         if (version.isEmpty()) return fail(error, QStringLiteral("回滚备份不可用"));
         const auto saved = QDir(version).filePath(QStringLiteral("package"));
         const auto record = readJson(QDir(version).filePath(QStringLiteral("record.json")), error);
-        if (record.isEmpty() || fingerprint(saved, error) != record.value(QStringLiteral("fingerprint")).toString().toLatin1())
+        if (record.value(QStringLiteral("fingerprint")).toString().isEmpty() ||
+            fingerprint(saved, error) != record.value(QStringLiteral("fingerprint")).toString().toLatin1())
             return fail(error, QStringLiteral("回滚备份损坏"));
         const auto active = ConfigManager::instance().config().pluginConfig.plugins.value(plugin).activeRevision;
         // If the revision pointer changed, the atomic publication already committed.
@@ -667,7 +700,15 @@ bool PluginWorkspace::recover(QString *error)
             const auto source = sourcePath(plugin);
             if (!QFileInfo::exists(source)) {
                 if (!copyTree(saved, source, error)) return false;
-            } else if (!restore(plugin, saved, error)) return false;
+            } else {
+                const auto current = fingerprint(source, error);
+                if (current.isEmpty()) return false;
+                if (current != record.value(QStringLiteral("fingerprint")).toString().toLatin1()) {
+                    if (current != value.value(QStringLiteral("targetHash")).toString().toLatin1())
+                        return fail(error, QStringLiteral("回滚中断后源文件已变化，已保留源文件和备份：%1").arg(plugin));
+                    if (!restore(plugin, saved, error)) return false;
+                }
+            }
         }
         if (!QFile::remove(file.absoluteFilePath())) return fail(error, QStringLiteral("无法清理回滚恢复日志"));
     }

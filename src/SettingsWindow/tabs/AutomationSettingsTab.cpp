@@ -1,4 +1,5 @@
 #include "AutomationSettingsTab.h"
+#include <QPointer>
 #include "AutomationEditor.h"
 #include "../../Core/Automation/AutomationService.h"
 #include "../../Core/Model/Automation.h"
@@ -489,7 +490,9 @@ void AutomationSettingsTab::refreshFromProfile()
 bool AutomationSettingsTab::leaveEditor()
 {
     if (!editor_ || !editor_->isDirty()) return true;
+    QPointer<AutomationSettingsTab> guard(this);
     const auto choice = AppUi::unsaved(this, tr("当前规则有未保存的修改"));
+    if (!guard || !editor_) return false;
     if (choice == AppUi::UnsavedChoice::Cancel) return false;
     if (choice == AppUi::UnsavedChoice::Discard) {
         discardCurrent();
@@ -510,14 +513,16 @@ bool AutomationSettingsTab::leaveEditor()
     return !editor_->isDirty();
 }
 
-void AutomationSettingsTab::openRule(const QString& id)
+void AutomationSettingsTab::openRule(QString id)
 {
     if (id == selectedId_ && !newDraft_) {
         detailVisible_ = true;
         updateResponsive();
         return;
     }
-    if (!leaveEditor()) return;
+    QPointer<AutomationSettingsTab> guard(this);
+    const auto profile = ProfileManager::instance().filePath();
+    if (!leaveEditor() || !guard || profile != ProfileManager::instance().filePath()) return;
     const ReminderRule* rule = nullptr;
     const auto& rules = ProfileManager::instance().profile().reminderRules;
     for (const auto& candidate : rules)
@@ -579,6 +584,10 @@ void AutomationSettingsTab::discardCurrent()
         setEditorVisible(true);
         syncRunButton();
         editor_->clearError();
+        if (auto* toggle = rowToggles_.value(selectedId_)) {
+            QSignalBlocker blocker(toggle);
+            toggle->setIsToggled(editor_->enabledValue());
+        }
     } else {
         selectedId_.clear();
         detailVisible_ = false;

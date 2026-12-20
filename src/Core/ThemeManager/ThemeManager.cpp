@@ -1,4 +1,5 @@
 #include "ThemeManager.h"
+#include "../ApplicationServices.h"
 
 #include "../ConfigManager/ConfigManager.h"
 #include <ElaApplication.h>
@@ -23,6 +24,7 @@ ThemeManager::ThemeManager() : themeColor_(AppearanceConfig{}.themeColor)
 {
     wallpaperRefreshTimer_ = new QTimer(this);
     wallpaperRefreshTimer_->setInterval(5000);
+    connect(qApp, &QCoreApplication::aboutToQuit, wallpaperRefreshTimer_, &QTimer::stop);
     connect(wallpaperRefreshTimer_, &QTimer::timeout, this, &ThemeManager::refreshElaMicaWallpaper);
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged,
             this, [this](Qt::ColorScheme scheme) {
@@ -32,8 +34,12 @@ ThemeManager::ThemeManager() : themeColor_(AppearanceConfig{}.themeColor)
 
 ThemeManager& ThemeManager::instance()
 {
-    static ThemeManager manager;
-    return manager;
+    static QPointer<ThemeManager> manager;
+    if (!manager) {
+        manager = new ThemeManager;
+        ApplicationServices::own(manager);
+    }
+    return *manager;
 }
 
 void ThemeManager::applyConfiguredTheme()
