@@ -24,6 +24,10 @@ AutomationRun::AutomationRun(AutomationService* owner, const ReminderRule& rule,
 void AutomationRun::cancel()
 {
     canceled_ = true;
+    if (completed) {
+        auto callback = std::move(completed);
+        callback(successful && !actionFailed);
+    }
     for (auto* reply : findChildren<QNetworkReply*>()) {
         disconnect(reply, nullptr, this, nullptr);
         reply->abort();
@@ -56,6 +60,7 @@ QString AutomationRun::expand(const QString& text) const
 void AutomationRun::result(bool ok, const QString& value, int code)
 {
     if (canceled_) return;
+    actionFailed |= !ok;
     vars_["成功"] = ok ? "1" : "0";
     vars_["结果"] = value.left(65536);
     vars_["code"] = QString::number(code);
@@ -199,6 +204,7 @@ void AutomationRun::step()
             stack_.removeLast();
     }
     if (stack_.isEmpty() || --budget_ < 0) {
+        successful = budget_ >= 0;
         if (budget_ < 0) owner_->report(name_ + tr("：已达到流程执行上限"));
         else if (vars_.value("成功") != "0") emit owner_->status(name_ + tr("：执行完毕"));
         owner_->finish(this);
@@ -214,6 +220,7 @@ void AutomationRun::step()
     const auto c = expand(node.value("c").toString());
     save_ = node.value("save").toString();
     if (t == "stop") {
+        successful = true;
         owner_->finish(this);
         return;
     }

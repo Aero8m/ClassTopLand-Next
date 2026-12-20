@@ -140,6 +140,22 @@ void AutomationService::launch(const ReminderRule& rule, int index)
     else
         QTimer::singleShot(0, run, &AutomationRun::step);
 }
+bool AutomationService::runPublished(const QJsonObject& expected, std::function<void(bool)> done)
+{
+    const auto id = expected.value(QStringLiteral("id")).toString();
+    if (exiting_ || asleep_ || runs_.contains(id)) return false;
+    for (const auto& rule : rules_) {
+        if (rule.id != id || !rule.enabled || Reminders::toJson(QList<ReminderRule>{rule}).first().toObject() != expected)
+            continue;
+        manual(id);
+        if (auto* run = runs_.value(id)) {
+            run->completed = std::move(done);
+            return true;
+        }
+    }
+    return false;
+}
+
 void AutomationService::manual(const QString& id)
 {
     for (const auto& r : rules_)

@@ -11,7 +11,8 @@
 namespace Cloud {
 
 constexpr char kDefaultOrigin[] = "https://ctx.aero8m.cn";
-constexpr int kProfileFormatVersion = 2;
+constexpr int kProfileFormatVersion = 4;
+constexpr int kDisplayAudioFormatVersion = 6;
 constexpr int kDisplayFormatVersion = 2;
 constexpr int kDisplayUpdateFormatVersion = 4;
 constexpr int kDisplayPluginFormatVersion = 5;

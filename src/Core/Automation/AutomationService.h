@@ -18,6 +18,7 @@ public:
     void start(bool switched);
     void shutdown(bool switching, std::function<void()> done);
     void manual(const QString& id);
+    bool runPublished(const QJsonObject& expected, std::function<void(bool)> done);
     QJsonArray options() const;
     bool nativeEventFilter(const QByteArray&, void*, qintptr*) override;
 signals:

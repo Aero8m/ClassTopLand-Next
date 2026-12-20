@@ -316,6 +316,7 @@ bool AppComposer::initInstances()
         }
     }
     automation_->start(switched);
+    cloud_->setAutomation(automation_.get());
     cloud_->start();
     cleanupDateOverrides();
     dateCleanupTimer_ = new QTimer(this);

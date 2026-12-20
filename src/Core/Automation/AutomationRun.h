@@ -8,6 +8,9 @@ public:
     void step();
     void cancel();
     const QString id;
+    std::function<void(bool)> completed;
+    bool successful = false;
+    bool actionFailed = false;
 
 private:
     using Decision = std::function<void(bool)>;

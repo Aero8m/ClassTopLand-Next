@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ElaScrollPage.h>
+#include <QList>
 #include "../../Core/Model/ReminderConfig.h"
 #include <array>
 #include <functional>
@@ -32,6 +33,8 @@ private:
     ElaComboBox* voice_;
     ElaComboBox* engine_;
     ElaComboBox* edgeVoice_;
+    QList<QWidget*> edgeOptions_;
+    QList<QWidget*> systemOptions_;
     ElaText* cacheStatus_;
     ElaPushButton* refill_;
     std::array<ElaSpinBox*, 4> levels_{};

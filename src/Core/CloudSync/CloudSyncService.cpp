@@ -3,6 +3,8 @@
 #include "CloudDisplayConfig.h"
 #include "CloudEndpoint.h"
 #include "CloudOperations.h"
+#include "../Automation/AutomationService.h"
+#include <QPointer>
 #include "CloudPower.h"
 #include "CloudScreen.h"
 
@@ -45,6 +47,20 @@ constexpr int kFailureThrottleSeconds = 300;
 bool fail(QString* error, const QString& message)
 {
     if (error) *error = message;
+    return false;
+}
+
+bool containsFileAudio(const QJsonArray& steps)
+{
+    for (const auto& item : steps) {
+        const auto node = item.toObject();
+        const auto type = node.value(QStringLiteral("type")).toString();
+        if (type == QStringLiteral("audio")) return true;
+        if ((type == QStringLiteral("if") || type == QStringLiteral("loop")) &&
+            containsFileAudio(node.value(QStringLiteral("steps")).toArray())) return true;
+        if (type == QStringLiteral("if") && containsFileAudio(node.value(QStringLiteral("else")).toArray()))
+            return true;
+    }
     return false;
 }
 
@@ -171,6 +187,7 @@ bool CloudSyncService::start(QString* error)
 
 void CloudSyncService::stop()
 {
+    ruleSession_.clear();
     if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
     if (timer_) timer_->stop();
@@ -267,12 +284,15 @@ QJsonObject CloudSyncService::syncBody() const
 {
     QJsonArray profileFormats;
     profileFormats.append(1);
+    profileFormats.append(2);
+    profileFormats.append(3);
     profileFormats.append(Cloud::kProfileFormatVersion);
     QJsonArray displayFormats;
     displayFormats.append(1);
     displayFormats.append(Cloud::kDisplayFormatVersion);
     if (updateSupported()) displayFormats.append(Cloud::kDisplayUpdateFormatVersion);
     displayFormats.append(Cloud::kDisplayPluginFormatVersion);
+    displayFormats.append(Cloud::kDisplayAudioFormatVersion);
     return {{QStringLiteral("client_version"), clientVersion()},
             {QStringLiteral("supported_formats"),
              QJsonObject{{Cloud::profileKey(), profileFormats},
@@ -455,6 +475,7 @@ void CloudSyncService::finishCycle(quint64 token, const QString& error, int next
     if (token != cycleToken_) return;
     inFlight_ = false;
     if (!error.isEmpty()) {
+        ruleSession_.clear();
         state_.lastError = error;
         report(QStringLiteral("Sync cycle failed"), diagnostic);
         if (status_ != Cloud::Status::Revoked) setStatus(Cloud::Status::Error);
@@ -977,6 +998,23 @@ void CloudSyncService::pollOperation(quint64 token)
     }
     if (qtPluginInstallEnabled_ && recoverPluginInstall(token)) return;
     auto telemetry = CloudOperations::telemetry(isCurrentCloudProfile());
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (ruleSession_.isEmpty() || now - lastRulePoll_ > 60000)
+        ruleSession_ = QUuid::createUuid().toString(QUuid::Id128);
+    lastRulePoll_ = now;
+    if (automation_ && isCurrentCloudProfile()) {
+        QJsonArray hashes;
+        const auto rules = Reminders::toJson(ProfileManager::instance().profile().reminderRules);
+        for (const auto& value : rules) {
+            const auto rule = value.toObject();
+            if (rule.value(QStringLiteral("enabled")).toBool())
+                hashes.append(sha256Hex(QJsonDocument(rule).toJson(QJsonDocument::Compact)));
+        }
+        if (hashes.size() <= 1000) {
+            telemetry.insert(QStringLiteral("rule_hashes"), hashes);
+            telemetry.insert(QStringLiteral("rule_session"), ruleSession_);
+        }
+    }
     if (qtScreenSnapshotsEnabled_ && CloudScreen::supported())
         telemetry.insert(QStringLiteral("screen_snapshots"), true);
     if (qtPowerEnabled_ && CloudPower::supported()) {
@@ -1000,6 +1038,7 @@ void CloudSyncService::pollOperation(quint64 token)
                            return;
                        }
                        if (!reply.ok()) {
+                           ruleSession_.clear();
                            if (reply.status != 404)
                                report(QStringLiteral("Could not send device status"), replyDiagnostic(reply));
                            finishCycle(token, {}, pendingSyncAfterMs_);
@@ -1221,6 +1260,37 @@ void CloudSyncService::executeOperation(quint64 token, const QJsonObject& task)
     };
     const auto operation = task.value(QStringLiteral("operation")).toObject();
     const QString action = operation.value(QStringLiteral("action")).toString();
+    if (action == QStringLiteral("run_rule")) {
+        if (!automation_ || !isCurrentCloudProfile() || ruleSession_.isEmpty() ||
+            task.value(QStringLiteral("rule_session")).toString() != ruleSession_ ||
+            task.value(QStringLiteral("profile_id")).toString() != CloudOperations::activeProfileId() ||
+            QDateTime::currentMSecsSinceEpoch() - lastRulePoll_ > 30000)
+            return complete(QStringLiteral("conflict"), tr("连接或档案已变化"));
+        const auto rules = Reminders::toJson(ProfileManager::instance().profile().reminderRules);
+        for (const auto& item : rules) {
+            const auto rule = item.toObject();
+            if (rule.value(QStringLiteral("id")) != operation.value(QStringLiteral("rule_id")) ||
+                sha256Hex(QJsonDocument(rule).toJson(QJsonDocument::Compact)) != task.value(QStringLiteral("rule_hash")).toString())
+                continue;
+            QPointer<CloudSyncService> guard(this);
+            const auto credential = bearer();
+            const auto url = Cloud::apiUrl(state_.origin, QStringLiteral("/device/operations/%1/result").arg(id));
+            if (!automation_->runPublished(rule, [guard, credential, url](bool ok) {
+                if (!guard || !guard->state_.enabled || guard->bearer() != credential) return;
+                const QJsonObject receipt{{QStringLiteral("status"), ok ? QStringLiteral("applied") : QStringLiteral("failed")},
+                    {QStringLiteral("reason"), ok ? tr("规则执行完毕") : tr("动作失败或规则已取消")}};
+                guard->api_->postJson(url, credential, receipt, [guard](const CloudApi::Reply& reply) {
+                    if (guard && !reply.ok()) guard->report(QStringLiteral("Could not report automation result"));
+                });
+            }))
+                return complete(QStringLiteral("conflict"), tr("规则已停用、正在运行或不符合执行条件"));
+            api_->postJson(url, credential, {{QStringLiteral("status"), QStringLiteral("running")}},
+                           [](const CloudApi::Reply&) {});
+            finishCycle(token, {}, pendingSyncAfterMs_);
+            return;
+        }
+        return complete(QStringLiteral("conflict"), tr("规则已变化"));
+    }
     if (action == QStringLiteral("update_app")) {
         executeUpdate(token, id);
         return;
@@ -1354,6 +1424,7 @@ void CloudSyncService::processChannel(quint64 token, const Cloud::Target& target
         ? (target.formatVersion >= 1 && target.formatVersion <= Cloud::kProfileFormatVersion)
         : (target.formatVersion == 1 || target.formatVersion == Cloud::kDisplayFormatVersion
            || target.formatVersion == Cloud::kDisplayPluginFormatVersion
+           || target.formatVersion == Cloud::kDisplayAudioFormatVersion
            || (target.formatVersion == Cloud::kDisplayUpdateFormatVersion && updateSupported()));
     if (!target.present || !target.compatible || !supportedFormat) {
         blockSignature_.remove(kind);
@@ -1500,12 +1571,13 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
         QString error;
         QByteArray nativeContent = contents;
         bool includesRules = false;
-        if (target.formatVersion == 2) {
+        const bool regular = target.formatVersion == 2 || target.formatVersion == 4;
+        if (target.formatVersion >= 2) {
             auto root = QJsonDocument::fromJson(contents).object();
             const auto payload = root.value(QStringLiteral("profile")).toObject();
             includesRules = payload.contains(QStringLiteral("automationRules")) || payload.contains(QStringLiteral("reminderRules"));
-            if (root.value(QStringLiteral("version")) != QJsonValue(2) ||
-                root.value(QStringLiteral("profile")).toObject().contains(QStringLiteral("dateOverrides"))) {
+            if (root.value(QStringLiteral("version")) != QJsonValue(target.formatVersion) ||
+                (regular && payload.contains(QStringLiteral("dateOverrides")))) {
                 failChannel(token, target, attempt, QStringLiteral("validation_failed"),
                             tr("常规档案格式无效"), done);
                 return;
@@ -1518,6 +1590,13 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
             failChannel(token, target, attempt, QStringLiteral("validation_failed"), error, done);
             return;
         }
+        for (const auto& rule : profile.reminderRules) {
+            if (containsFileAudio(rule.automation.value(QStringLiteral("steps")).toArray())) {
+                failChannel(token, target, attempt, QStringLiteral("validation_failed"),
+                            tr("集控不支持下发自定义音频动作"), done);
+                return;
+            }
+        }
         if (!ProfileExchange::validateTransfer(profile, &error)) {
             failChannel(token, target, attempt, QStringLiteral("validation_failed"), error, done);
             return;
@@ -1526,7 +1605,7 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
             failChannel(token, target, attempt, QStringLiteral("save_failed"), error, done);
             return;
         }
-        if (target.formatVersion == 2) {
+        if (regular) {
             Profile current;
             if (!ProfileManager::instance().readProfile(state_.cloudProfileId, current, &error)) {
                 failChannel(token, target, attempt, QStringLiteral("save_failed"), error, done);

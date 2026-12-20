@@ -121,7 +121,8 @@ void ReminderSettingsTab::refreshConfig()
     const auto& a = c.audio;
     engine_->setCurrentIndex(a.edgeEnabled ? 1 : 0);
     edgeVoice_->setCurrentIndex(edgeVoice_->findData(a.edgeVoice));
-    edgeVoice_->setEnabled(a.edgeEnabled);
+    for (auto* widget : edgeOptions_) widget->setVisible(a.edgeEnabled);
+    for (auto* widget : systemOptions_) widget->setVisible(!a.edgeEnabled);
     refill_->setEnabled(a.edgeEnabled && audio_ && audio_->cache());
     levels_[0]->setValue(a.soundVolume);
     levels_[1]->setValue(a.ttsVolume);
@@ -189,8 +190,6 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
 {
     using namespace AppUi;
     auto* body = section(layout, tr("声音与朗读"));
-    body->addWidget(text(tr("使用 Edge TTS 时，宿主会将当前档案的提醒文案和已授权插件的朗读内容发给微软。"
-                             "课程提醒缺少缓存时立即使用系统语音。"), this, 12));
     auto* engines = new QHBoxLayout;
     engine_ = new ElaComboBox(this);
     engine_->addItems({tr("系统语音"), tr("Edge TTS")});
@@ -202,9 +201,29 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
     edgeVoice_->addItem(tr("云扬"), QStringLiteral("zh-CN-YunyangNeural"));
     engines->addWidget(text(tr("朗读引擎"), this));
     engines->addWidget(engine_, 1);
-    engines->addWidget(text(tr("在线音色"), this));
+    auto* edgeLabel = text(tr("在线音色"), this);
+    engines->addWidget(edgeLabel);
     engines->addWidget(edgeVoice_, 1);
+    voice_ = new ElaComboBox(this);
+    voice_->addItem(tr("系统默认语音"), QStringLiteral(""));
+    for (const auto& v : AudioService::voices())
+        voice_->addItem(QStringLiteral("%1 (%2)").arg(v.name(), v.locale().name()), v.name());
+    voice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    auto* systemLabel = text(tr("系统语音"), this);
+    engines->addWidget(systemLabel);
+    engines->addWidget(voice_, 1);
     body->addLayout(engines);
+    systemOptions_ = {systemLabel, voice_};
+    if (voice_->count() == 1) {
+        auto* warning = text(tr("未找到可用语音，请检查系统语音包。"), this, 12);
+        systemOptions_.append(warning);
+        body->addWidget(warning);
+    }
+    connect(voice_, &ElaComboBox::currentIndexChanged, this, [this](int) {
+        if (!refreshing_ && !saveConfig([&](ReminderConfig& c) {
+            c.audio.voice = voice_->currentData().toString();
+        })) refreshConfig();
+    });
     connect(engine_, &ElaComboBox::currentIndexChanged, this, [this](int i) {
         if (!refreshing_ && !saveConfig([&](ReminderConfig& c) { c.audio.edgeEnabled = i == 1; }))
             refreshConfig();
@@ -214,6 +233,9 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
             c.audio.edgeVoice = edgeVoice_->currentData().toString();
         })) refreshConfig();
     });
+    auto* notice = text(tr("使用 Edge TTS 时，宿主会将当前档案的提醒文案和已授权插件的朗读内容发给微软。"
+                          "课程提醒缺少缓存时立即使用系统语音。"), this, 12);
+    body->addWidget(notice);
     cacheStatus_ = text({}, this, 12);
     cacheStatus_->setWordWrap(true);
     body->addWidget(cacheStatus_);
@@ -224,6 +246,7 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
     actions->addWidget(clear);
     actions->addStretch();
     body->addLayout(actions);
+    edgeOptions_ = {edgeLabel, edgeVoice_, notice, cacheStatus_, refill_, clear};
     if (auto* cache = audio_ ? audio_->cache() : nullptr) {
         cacheStatus_->setText(cache->status());
         connect(cache, &SpeechCache::changed, this, [this, cache] { cacheStatus_->setText(cache->status()); });
@@ -255,26 +278,14 @@ void ReminderSettingsTab::addAudioSettings(QVBoxLayout* layout)
             })) refreshConfig();
         });
     }
-    voice_ = new ElaComboBox(this);
-    voice_->addItem(tr("系统默认语音"), QStringLiteral(""));
-    for (const auto& v : AudioService::voices())
-        voice_->addItem(QStringLiteral("%1 (%2)").arg(v.name(), v.locale().name()), v.name());
-    voice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    auto* voices = new QHBoxLayout;
-    voices->addWidget(text(tr("系统语音"), this));
-    voices->addWidget(voice_, 1);
+    auto* preview = new QHBoxLayout;
     auto* test = button(tr("试听语音"), this);
     auto* stop = button(tr("停止试听"), this);
-    voices->addWidget(test);
-    voices->addWidget(stop);
-    body->addLayout(voices);
-    body->addWidget(text(voice_->count() == 1 ? tr("未找到可用语音，请检查系统语音包。") :
-        tr("三类提醒共用以上设置。语速和音调为 0% 时使用正常值。"), this, 12));
-    connect(voice_, &ElaComboBox::currentIndexChanged, this, [this](int) {
-        if (!refreshing_ && !saveConfig([&](ReminderConfig& c) {
-            c.audio.voice = voice_->currentData().toString();
-        })) refreshConfig();
-    });
+    preview->addWidget(test);
+    preview->addWidget(stop);
+    preview->addStretch();
+    body->addLayout(preview);
+    body->addWidget(text(tr("三类提醒共用以上设置。语速和音调为 0% 时使用正常值。"), this, 12));
     if (audio_) {
         connect(test, &ElaPushButton::clicked, this, [this] {
             auto a = ConfigManager::instance().config().reminderConfig.audio;

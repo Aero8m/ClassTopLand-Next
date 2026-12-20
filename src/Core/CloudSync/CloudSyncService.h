@@ -20,6 +20,7 @@ class CloudScreen;
 class UpdateService;
 class CurlTransfer;
 class PluginManager;
+class AutomationService;
 
 // Device side of the CTX centralized control protocol.
 //
@@ -38,6 +39,7 @@ public:
     void setProfileEditorDirty(std::function<bool()> dirty) { profileEditorDirty_ = std::move(dirty); }
     void setReminderEditorDirty(std::function<bool()> dirty) { reminderEditorDirty_ = std::move(dirty); }
     void setWindowRulesReload(std::function<bool(QString*)> reload) { windowRulesReload_ = std::move(reload); }
+    void setAutomation(AutomationService* service) { automation_ = service; }
     void setPluginTelemetry(std::function<QJsonArray()> read) { pluginTelemetry_ = std::move(read); }
     void setManagedRestart(std::function<QString(const QString&)> restart) { managedRestart_ = std::move(restart); }
     void setPowerOperationGuard(std::function<QString()> guard) { powerOperationGuard_ = std::move(guard); }
@@ -163,6 +165,9 @@ private:
     bool qtPluginInstallEnabled_ = false;
     bool bootProbeStarted_ = false;
     QString powerBootId_;
+    AutomationService* automation_ = nullptr;
+    QString ruleSession_;
+    qint64 lastRulePoll_ = 0;
     quint64 cycleToken_ = 0;
     int backoffMs_ = 10000;
     int pendingSyncAfterMs_ = 25000;

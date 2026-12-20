@@ -234,13 +234,14 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
     if (!version.isUndefined() && (!version.isDouble() ||
         (version.toDouble() != 1 && version.toDouble() != Cloud::kDisplayFormatVersion
          && version.toDouble() != Cloud::kDisplayUpdateFormatVersion
+         && version.toDouble() != Cloud::kDisplayAudioFormatVersion
          && version.toDouble() != Cloud::kDisplayPluginFormatVersion)))
-        return fail(error, QStringLiteral("仅支持展示配置 schema_version 1、2、4 或 5"));
+        return fail(error, QStringLiteral("仅支持展示配置 schema_version 1、2、4、5 或 6"));
     const int schemaVersion = version.toInt(1);
-    const bool extended = schemaVersion == Cloud::kDisplayPluginFormatVersion;
+    const bool extended = schemaVersion >= Cloud::kDisplayPluginFormatVersion;
     if (schemaVersion == 1 && (payload.contains(QStringLiteral("windowInterceptionConfig")) ||
                                payload.contains(QStringLiteral("pluginConfig"))))
-        return fail(error, QStringLiteral("窗口拦截与插件偏好需要 schema_version 2、4 或 5"));
+        return fail(error, QStringLiteral("窗口拦截与插件偏好需要 schema_version 2、4、5 或 6"));
     const QJsonValue courseBarValue = payload.value(QStringLiteral("courseBarConfig"));
     if (!courseBarValue.isObject())
         return fail(error, QStringLiteral("展示配置缺少 courseBarConfig"));
@@ -272,12 +273,25 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
     Config candidate = current;
     const auto reminder = payload.value(QStringLiteral("reminderConfig"));
     if (!reminder.isUndefined()) {
-        if (!extended) return fail(error, QStringLiteral("全局提醒需要展示配置 schema_version 5"));
+        if (!extended) return fail(error, QStringLiteral("全局提醒需要展示配置 schema_version 5 或 6"));
         ReminderConfig config;
         if (!Reminders::fromJson(reminder, config, error)) return false;
-        config.audio = current.reminderConfig.audio;
         auto keys = Reminders::toJson(config);
-        keys.remove(QStringLiteral("audio"));
+        const auto audio = reminder.toObject().value(QStringLiteral("audio"));
+        if (audio.isUndefined()) {
+            config.audio = current.reminderConfig.audio;
+        } else {
+            if (schemaVersion != Cloud::kDisplayAudioFormatVersion)
+                return fail(error, QStringLiteral("声音设置需要展示配置版本 6"));
+            for (const auto& value : audio.toObject()) {
+                const auto item = value.toObject();
+                if (item.contains(QStringLiteral("customFile")) ||
+                    item.value(QStringLiteral("sound")).toString() == QStringLiteral("custom"))
+                    return fail(error, QStringLiteral("集控不支持自定义音频"));
+            }
+            for (int i = 0; i < 3; ++i)
+                config.audio.types[i].customFile = current.reminderConfig.audio.types[i].customFile;
+        }
         const auto object = reminder.toObject();
         for (auto it = object.constBegin(); it != object.constEnd(); ++it)
             if (!keys.contains(it.key())) return fail(error, QStringLiteral("全局提醒包含未知字段"));
@@ -286,7 +300,7 @@ bool CloudDisplay::buildConfig(const QJsonObject& payload, const Config& current
     const QString automaticUpdates = QStringLiteral("automaticUpdates");
     if (payload.contains(automaticUpdates)) {
         if (schemaVersion != Cloud::kDisplayUpdateFormatVersion && !extended)
-            return fail(error, QStringLiteral("自动更新需要展示配置 schema_version 4 或 5"));
+            return fail(error, QStringLiteral("自动更新需要展示配置 schema_version 4、5 或 6"));
         if (!readBool(payload, automaticUpdates, candidate.automaticUpdates, candidate.automaticUpdates,
                       error, automaticUpdates)) return false;
     }
