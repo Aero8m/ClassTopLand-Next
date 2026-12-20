@@ -1,5 +1,6 @@
 #include "ProfileSettingsTab.h"
 #include "../../Ui/UiWidgets.h"
+#include "../../Core/DataMigration/Converters.h"
 #include "../../Core/ProfileManager/ProfileExchange.h"
 
 #include <ElaComboBox.h>
@@ -10,17 +11,178 @@
 #include <ElaScrollArea.h>
 #include <ElaTableView.h>
 #include <ElaText.h>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QTimer>
 #include <QDir>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHash>
+#include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QShowEvent>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
+#include <algorithm>
+
+namespace {
+constexpr qint64 kMaxImportBytes = 32 * 1024 * 1024;
+
+QString sanitizeFileBase(QString name)
+{
+    name.replace(QRegularExpression(QStringLiteral(R"re([\\/:*?"<>|\x00-\x1f])re")), QStringLiteral("_"));
+    return name.trimmed();
+}
+
+int chooseOption(QWidget* parent, const QString& title, const QStringList& options)
+{
+    auto* dialog = new AppUi::FormDialog(parent, title);
+    auto* combo = new ElaComboBox(dialog);
+    combo->addItems(options);
+    dialog->widget(combo);
+    return AppUi::run(dialog) ? combo->currentIndex() : -1;
+}
+
+bool selectImportRules(QWidget* parent, QJsonObject& root, bool& modified)
+{
+    modified = false;
+    if (root.contains(QStringLiteral("ClassPlans"))) {
+        const auto plans = root.value(QStringLiteral("ClassPlans")).toObject();
+        const auto groups = root.value(QStringLiteral("ClassPlanGroups")).toObject();
+        QStringList ids, names;
+        int cycle = 0;
+        for (const auto& item : plans) {
+            const auto plan = item.toObject();
+            const auto group = plan.value(QStringLiteral("AssociatedGroup")).toString();
+            if (!ids.contains(group)) {
+                ids.append(group);
+                names.append(groups.value(group).toObject().value(QStringLiteral("Name"))
+                                 .toString(group.isEmpty() ? QStringLiteral("默认") : group));
+            }
+            const auto rule = plan.value(QStringLiteral("TimeRule")).toObject();
+            if (rule.value(QStringLiteral("WeekCountDiv")).toInt() &&
+                rule.value(QStringLiteral("WeekCountDivTotal")).toInt() > 2)
+                cycle = qMax(cycle, rule.value(QStringLiteral("WeekCountDivTotal")).toInt());
+        }
+        if (ids.size() <= 1 && !cycle) return true;
+        const int index = ids.size() <= 1 ? 0 : chooseOption(parent, QStringLiteral("选择 ClassIsland 课表分组"), names);
+        if (index < 0) return false;
+        int selected = 1;
+        if (cycle) {
+            Migration::require(cycle <= 100, QStringLiteral("轮换周数过大"));
+            QStringList weeks;
+            for (int i = 1; i <= cycle; ++i) weeks.append(QStringLiteral("第 %1 周").arg(i));
+            selected = 1 + chooseOption(parent, QStringLiteral("选择代表周，转换为每周课表"), weeks);
+            if (!selected) return false;
+        }
+        QJsonObject filtered;
+        for (auto it = plans.begin(); it != plans.end(); ++it) {
+            auto plan = it.value().toObject();
+            if (plan.value(QStringLiteral("AssociatedGroup")).toString() != ids[index]) continue;
+            auto rule = plan.value(QStringLiteral("TimeRule")).toObject();
+            if (cycle && rule.value(QStringLiteral("WeekCountDiv")).toInt()) {
+                const int n = rule.value(QStringLiteral("WeekCountDivTotal")).toInt(2);
+                Migration::require(n > 0, QStringLiteral("轮换周次无效"));
+                if (rule.value(QStringLiteral("WeekCountDiv")).toInt() != (selected - 1) % n + 1) continue;
+                rule[QStringLiteral("WeekCountDiv")] = 0;
+                plan[QStringLiteral("TimeRule")] = rule;
+            }
+            filtered[it.key()] = plan;
+        }
+        root[QStringLiteral("ClassPlans")] = filtered;
+        modified = true;
+    } else if (root.contains(QStringLiteral("meta")) && root.contains(QStringLiteral("days"))) {
+        const int cycle = root.value(QStringLiteral("meta")).toObject().value(QStringLiteral("maxWeekCycle")).toInt(2);
+        bool complex = false;
+        for (const auto key : {"days", "overrides"}) {
+            for (const QJsonValue item : root.value(QLatin1String(key)).toArray()) {
+                const auto weeks = item.toObject().value(QStringLiteral("weeks"));
+                complex |= weeks.isArray() || (weeks.isDouble() && cycle != 2);
+            }
+        }
+        if (!complex) return true;
+        Migration::require(cycle > 0, QStringLiteral("无效的循环周数"));
+        auto* dialog = new AppUi::FormDialog(parent, QStringLiteral("指定周次或多周循环"));
+        auto* input = dialog->line(QStringLiteral("选择代表周，转换为每周课表"), QStringLiteral("1"));
+        dialog->submit = [input] {
+            return input->text().toInt() > 0 ? QString() : QStringLiteral("请输入正整数");
+        };
+        const bool accepted = AppUi::run(dialog);
+        dialog->submit = {};
+        if (!accepted) return false;
+        const int week = input->text().toInt();
+        for (const auto key : {"days", "overrides"}) {
+            const QString keyName = QLatin1String(key);
+            if (!root.contains(keyName)) continue;
+            QJsonArray filtered;
+            for (const QJsonValue value : root.value(keyName).toArray()) {
+                auto item = value.toObject();
+                const auto rule = item.value(QStringLiteral("weeks"));
+                if ((rule.isArray() && !rule.toArray().contains(week)) ||
+                    (rule.isDouble() && rule.toInt() != (week - 1) % cycle + 1) ||
+                    (rule == QStringLiteral("odd") && !(week % 2)) ||
+                    (rule == QStringLiteral("even") && week % 2)) continue;
+                item[QStringLiteral("weeks")] = QStringLiteral("all");
+                filtered.append(item);
+            }
+            root[keyName] = filtered;
+        }
+        modified = true;
+    }
+    return true;
+}
+
+bool promptSemesterStartDate(QWidget* parent, Profile& profile)
+{
+    if (profile.semesterStartDate.isValid()) return true;
+    auto* dialog = new AppUi::FormDialog(parent, profile.name);
+    auto* date = dialog->line(QStringLiteral("学期第一天（yyyy-MM-dd）"));
+    dialog->submit = [date] {
+        return QDate::fromString(date->text().trimmed(), Qt::ISODate).isValid()
+            ? QString() : QStringLiteral("请填写有效的日期");
+    };
+    const bool accepted = AppUi::run(dialog);
+    dialog->submit = {};
+    if (!accepted) return false;
+    profile.semesterStartDate = QDate::fromString(date->text().trimmed(), Qt::ISODate);
+    return true;
+}
+
+QString formatDisplayName(ProfileExchange::Format format)
+{
+    switch (format) {
+    case ProfileExchange::Format::NativeJson: return QStringLiteral("ClassTopLand Next JSON 完整档案");
+    case ProfileExchange::Format::ClassTopLandTablesJson: return QStringLiteral("ClassTopLand 旧版 tables.json 课表");
+    case ProfileExchange::Format::ClassIsland: return QStringLiteral("ClassIsland");
+    case ProfileExchange::Format::ClassWidgets1: return QStringLiteral("Class Widgets 1");
+    case ProfileExchange::Format::ClassWidgets2: return QStringLiteral("Class Widgets 2");
+    case ProfileExchange::Format::CsesYaml: return QStringLiteral("CSES 课表");
+    }
+    return {};
+}
+
+bool confirmWithDetails(QWidget* parent, const QString& title, const QString& message, const QString& actionText)
+{
+    auto* dialog = new AppUi::FormDialog(parent, title, actionText);
+    auto* details = new ElaScrollArea(dialog);
+    details->setWidgetResizable(true);
+    AppUi::enableTouchScrolling(details);
+    details->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    details->viewport()->setAutoFillBackground(false);
+    auto* notice = AppUi::text(message, details);
+    notice->setMargin(8);
+    notice->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    notice->setAutoFillBackground(false);
+    details->setWidget(notice);
+    details->setFixedHeight(220);
+    dialog->widget(details);
+    return AppUi::run(dialog);
+}
+}
 
 ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
 {
@@ -44,8 +206,8 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     exchangeActions->setSpacing(Metrics::ActionSpacing);
     import_ = button(tr("导入档案"), this);
     export_ = button(tr("导出档案"), this);
-    import_->setToolTip(tr("支持原生 JSON、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES；导入为新档案"));
-    export_->setToolTip(tr("导出选中档案已保存的内容"));
+    import_->setToolTip(tr("支持 ClassTopLand Next、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES；导入为新档案"));
+    export_->setToolTip(tr("导出选中档案已保存的内容，支持 ClassTopLand Next、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES"));
     import_->setObjectName(QStringLiteral("importProfile"));
     export_->setObjectName(QStringLiteral("exportProfile"));
     exchangeActions->addWidget(import_);
@@ -216,37 +378,104 @@ void ProfileSettingsTab::importProfile()
             QFileDialog picker(this, tr("导入档案"));
             picker.setObjectName(QStringLiteral("importProfileFile"));
             picker.setFileMode(QFileDialog::ExistingFile);
-            picker.setNameFilters({tr("档案文件 (*.json *.yaml *.yml)"), tr("JSON 档案或 ClassTopLand 课表 (*.json)"), tr("CSES 课表 (*.yaml *.yml)")});
+            picker.setNameFilters({tr("所有支持的课表 (*.json *.yaml *.yml)"),
+                                   tr("JSON 档案或第三方课表 (*.json)"),
+                                   tr("CSES 课表 (*.yaml *.yml)")});
             if (picker.exec() != QDialog::Accepted) return;
             const QString path = picker.selectedFiles().value(0);
             const QString suffix = QFileInfo(path).suffix().toLower();
             if (suffix != QStringLiteral("json") && suffix != QStringLiteral("yaml") && suffix != QStringLiteral("yml")) {
                 showError(tr("请选择 JSON 或 YAML 文件。")); return;
             }
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                showError(tr("导入失败：%1").arg(file.errorString())); return;
+            }
+            if (file.size() > kMaxImportBytes) {
+                showError(tr("导入失败：文件超过 32 MiB 上限。")); return;
+            }
+            const QByteArray rawBytes = file.readAll();
+            if (file.error() != QFileDevice::NoError) {
+                showError(tr("导入失败：%1").arg(file.errorString())); return;
+            }
+            file.close();
+
             ProfileExchange::Format format = ProfileExchange::Format::NativeJson;
             Profile candidate;
             QStringList warnings;
             QString error;
-            if (!ProfileExchange::readImportFile(path, candidate, format, &warnings, &error)) {
+            bool filtered = false;
+            if (suffix == QStringLiteral("json")) {
+                QJsonParseError parseError;
+                const auto doc = QJsonDocument::fromJson(rawBytes, &parseError);
+                if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+                    QJsonObject root = doc.object();
+                    if (!root.contains(QStringLiteral("profile")) && !root.contains(QStringLiteral("version"))) {
+                        try {
+                            if (!selectImportRules(this, root, filtered)) return;
+                        } catch (const QString& message) {
+                            showError(tr("导入失败：%1").arg(message)); return;
+                        }
+                        if (filtered) {
+                            format = root.contains(QStringLiteral("ClassPlans"))
+                                ? ProfileExchange::Format::ClassIsland
+                                : ProfileExchange::Format::ClassWidgets2;
+                            const QByteArray data = QJsonDocument(root).toJson();
+                            if (!ProfileExchange::decode(data, format, candidate, &warnings, &error)) {
+                                showError(tr("导入失败：%1").arg(error)); return;
+                            }
+                            if (format != ProfileExchange::Format::ClassIsland || candidate.name == QStringLiteral("未命名"))
+                                candidate.name = QFileInfo(path).completeBaseName();
+                            if (!ProfileExchange::validateTransfer(candidate, &error)) {
+                                showError(tr("导入失败：%1").arg(error)); return;
+                            }
+                            warnings.append(tr("已按选择的分组或周次筛选课表"));
+                        }
+                    }
+                }
+            }
+            if (!filtered && !ProfileExchange::readImportFile(path, candidate, format, &warnings, &error)) {
                 showError(tr("导入失败：%1").arg(error)); return;
             }
+
             auto* dialog = new AppUi::FormDialog(this, tr("导入档案"), tr("导入"));
             auto* name = dialog->line(tr("档案名称"), candidate.name);
             name->setObjectName(QStringLiteral("importProfileName"));
-            const QString formatName = format == ProfileExchange::Format::NativeJson ? tr("原生 JSON 完整档案")
-                : format == ProfileExchange::Format::ClassTopLandTablesJson ? tr("ClassTopLand tables.json 常规课表")
-                : format == ProfileExchange::Format::ClassIsland ? tr("ClassIsland")
-                : format == ProfileExchange::Format::ClassWidgets1 ? tr("Class Widgets 1")
-                : format == ProfileExchange::Format::ClassWidgets2 ? tr("Class Widgets 2") : tr("CSES 课表");
-            QString message = tr("识别格式：%1。\n导入后创建新档案，不会自动切换或覆盖已有档案。").arg(formatName);
+            const bool needSemesterHint = !candidate.semesterStartDate.isValid() &&
+                std::any_of(candidate.schedules.cbegin(), candidate.schedules.cend(),
+                            [](const auto& w) { return w.mode != WeekScheduleMode::All; });
+            ElaLineEdit* semesterDate = nullptr;
+            if (needSemesterHint) {
+                semesterDate = dialog->line(tr("学期第一天（yyyy-MM-dd，可选）"));
+                semesterDate->setObjectName(QStringLiteral("importSemesterStartDate"));
+            }
+            QString message = tr("识别格式：%1\n%2 个科目 · %3 条时间线 · %4 张周课表\n导入后创建新档案，不会自动切换或覆盖已有档案。")
+                                  .arg(formatDisplayName(format))
+                                  .arg(candidate.subjects.size())
+                                  .arg(candidate.timeLines.size())
+                                  .arg(candidate.schedules.size());
             if (format == ProfileExchange::Format::ClassTopLandTablesJson)
                 message += tr("\n常规课表按全部周次导入；缺失星期补为空课表，科目自动生成，教师为空，不生成时间线。暂不支持非空附加课表。");
-            if (format == ProfileExchange::Format::CsesYaml) message += tr("\nCSES 教室字段将被忽略。");
+            if (format == ProfileExchange::Format::CsesYaml)
+                message += tr("\nCSES 教室字段将被忽略。");
+            if (needSemesterHint)
+                message += tr("\n检测到单双周课表，留空可在导入后于“基本信息”中设置学期第一天。");
             if (!warnings.isEmpty()) message += QLatin1Char('\n') + warnings.join(QLatin1Char('\n'));
             dialog->message(message);
             QString createdId;
             dialog->submit = [&] {
                 candidate.name = name->text().trimmed();
+                if (semesterDate) {
+                    const QString text = semesterDate->text().trimmed();
+                    if (!text.isEmpty()) {
+                        const QDate parsed = QDate::fromString(text, Qt::ISODate);
+                        if (!parsed.isValid() || parsed.toString(Qt::ISODate) != text)
+                            return tr("学期第一天请填写有效的 yyyy-MM-dd 日期，或留空");
+                        candidate.semesterStartDate = parsed;
+                    } else {
+                        candidate.semesterStartDate = {};
+                    }
+                }
                 QString failure;
                 if (!ProfileExchange::validateTransfer(candidate, &failure)) return failure;
                 ProfileManager::instance().createProfile(candidate, createdId, &failure);
@@ -277,25 +506,38 @@ void ProfileSettingsTab::exportProfile()
             picker.setObjectName(QStringLiteral("exportProfileFile"));
             picker.setAcceptMode(QFileDialog::AcceptSave);
             picker.setFileMode(QFileDialog::AnyFile);
-            const QString jsonFilter = tr("JSON 档案 (*.json)");
+            const QString nativeFilter = tr("ClassTopLand Next 档案 (*.json)");
+            const QString tablesFilter = tr("ClassTopLand 旧版课表 (*.json)");
+            const QString islandFilter = tr("ClassIsland 课表 (*.json)");
+            const QString cw1Filter = tr("Class Widgets 1 课表 (*.json)");
+            const QString cw2Filter = tr("Class Widgets 2 课表 (*.json)");
             const QString csesFilter = tr("CSES 课表 (*.yaml *.yml)");
-            const QString tablesFilter = tr("ClassTopLand 课表 (*.json)");
-            picker.setNameFilters({jsonFilter, tablesFilter, csesFilter});
+            picker.setNameFilters({nativeFilter, tablesFilter, islandFilter, cw1Filter, cw2Filter, csesFilter});
             picker.setDefaultSuffix(QStringLiteral("json"));
-            picker.selectFile(entry.id + QStringLiteral(".json"));
-            connect(&picker, &QFileDialog::filterSelected, &picker, [&picker, csesFilter, tablesFilter](const QString& filter) {
-                picker.setDefaultSuffix(filter == csesFilter ? QStringLiteral("yaml") : QStringLiteral("json"));
-                if (filter == tablesFilter) { picker.selectFile(picker.directory().filePath(QStringLiteral("tables.json"))); return; }
-                const auto files = picker.selectedFiles();
-                if (!files.isEmpty()) {
-                    const QFileInfo file(files.first());
-                    picker.selectFile(file.completeBaseName() + QLatin1Char('.') + picker.defaultSuffix());
+            const QString defaultBase = sanitizeFileBase(entry.name).isEmpty() ? entry.id : sanitizeFileBase(entry.name);
+            picker.selectFile(defaultBase + QStringLiteral(".json"));
+            connect(&picker, &QFileDialog::filterSelected, &picker, [&picker, csesFilter, tablesFilter, defaultBase](const QString& filter) {
+                const bool yaml = filter == csesFilter;
+                picker.setDefaultSuffix(yaml ? QStringLiteral("yaml") : QStringLiteral("json"));
+                if (filter == tablesFilter) {
+                    picker.selectFile(picker.directory().filePath(QStringLiteral("tables.json")));
+                    return;
                 }
+                const auto files = picker.selectedFiles();
+                const QString base = files.isEmpty() ? defaultBase : QFileInfo(files.first()).completeBaseName();
+                picker.selectFile((base.isEmpty() ? defaultBase : base) + QLatin1Char('.') + picker.defaultSuffix());
             });
             if (picker.exec() != QDialog::Accepted) return;
             QString path = picker.selectedFiles().value(0);
-            const bool cses = picker.selectedNameFilter() == csesFilter;
-            const bool tables = picker.selectedNameFilter() == tablesFilter;
+            const QString selectedFilter = picker.selectedNameFilter();
+            const ProfileExchange::Format format = selectedFilter == tablesFilter ? ProfileExchange::Format::ClassTopLandTablesJson
+                : selectedFilter == islandFilter ? ProfileExchange::Format::ClassIsland
+                : selectedFilter == cw1Filter ? ProfileExchange::Format::ClassWidgets1
+                : selectedFilter == cw2Filter ? ProfileExchange::Format::ClassWidgets2
+                : selectedFilter == csesFilter ? ProfileExchange::Format::CsesYaml
+                : ProfileExchange::Format::NativeJson;
+            const bool cses = format == ProfileExchange::Format::CsesYaml;
+            const bool tables = format == ProfileExchange::Format::ClassTopLandTablesJson;
             if (QFileInfo(path).suffix().isEmpty()) path += cses ? QStringLiteral(".yaml") : QStringLiteral(".json");
             const QString suffix = QFileInfo(path).suffix().toLower();
             if ((!cses && suffix != QStringLiteral("json")) ||
@@ -310,11 +552,27 @@ void ProfileSettingsTab::exportProfile()
             QByteArray contents;
             QStringList warnings;
             QString error;
-            const auto format = tables ? ProfileExchange::Format::ClassTopLandTablesJson
-                : cses ? ProfileExchange::Format::CsesYaml : ProfileExchange::Format::NativeJson;
             if (!manager.readProfile(entry.id, candidate, &error) ||
                 !ProfileExchange::validateTransfer(candidate, &error)) {
                 showError(tr("导出失败：%1").arg(error)); return;
+            }
+            if (candidate.name.trimmed().isEmpty()) candidate.name = entry.id;
+            if (format == ProfileExchange::Format::ClassWidgets2 && !promptSemesterStartDate(this, candidate)) return;
+            if (Migration::external(format) && Migration::conflicts(candidate)) {
+                QStringList options;
+                QHash<QString, int> nameCounts;
+                for (const auto& week : candidate.schedules) ++nameCounts[week.name];
+                for (int i = 0; i < candidate.schedules.size(); ++i) {
+                    const auto& week = candidate.schedules[i];
+                    options.append(nameCounts.value(week.name) > 1
+                        ? tr("%1（第 %2 项）").arg(week.name).arg(i + 1) : week.name);
+                }
+                const int selected = chooseOption(this, tr("%1 · 选择一张周课表导出").arg(candidate.name), options);
+                if (selected < 0) return;
+                const auto selectedWeek = candidate.schedules.at(selected);
+                candidate.schedules = {selectedWeek};
+                candidate.activeWeekScheduleId.clear();
+                candidate.dateOverrides.clear();
             }
             if (tables) {
                 if (candidate.schedules.isEmpty()) { showError(tr("没有可导出的周课表。")); return; }
@@ -364,10 +622,15 @@ void ProfileSettingsTab::exportProfile()
                 if (!confirmed) return;
             } else if (!ProfileExchange::serialize(candidate, format, contents, &warnings, &error)) {
                 showError(tr("导出失败：%1").arg(error)); return;
-            } else if (cses) {
-                QString message = tr("将导出整个档案的科目与日课表。\nCSES 不保存档案名称、周课表分组名称和 ID、时间线及当前周课表选择。完整备份请使用 JSON。");
+            } else if (format != ProfileExchange::Format::NativeJson) {
+                QString message = cses
+                    ? tr("将导出整个档案的科目与日课表。\nCSES 不保存档案名称、周课表分组名称和 ID、时间线及当前周课表选择。完整备份请使用 JSON。")
+                    : tr("导出格式：%1\n%2 个科目 · %3 张周课表\n不同应用支持的功能不同，完整备份请使用 ClassTopLand Next JSON 档案。")
+                          .arg(formatDisplayName(format))
+                          .arg(candidate.subjects.size())
+                          .arg(candidate.schedules.size());
                 if (!warnings.isEmpty()) message += QLatin1Char('\n') + warnings.join(QLatin1Char('\n'));
-                if (!AppUi::confirm(this, tr("导出 CSES 课表"), message)) return;
+                if (!confirmWithDetails(this, tr("导出 %1").arg(formatDisplayName(format)), message, tr("导出"))) return;
             }
             // Recheck after the confirmation's nested event loop.
             if (manager.isManagedExportPath(path)) { showError(tr("不能覆盖应用配置或受管理的档案文件，请选择其他位置。")); return; }

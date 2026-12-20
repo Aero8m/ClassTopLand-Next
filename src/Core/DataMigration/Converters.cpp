@@ -58,6 +58,20 @@ void Conversion::addDay(Mode mode, int weekday, const QList<Class>& lessons, con
     weeks[index].daySchedules.append(day);
 }
 
+bool conflicts(const Profile& profile)
+{
+    QSet<int> seen;
+    for (const auto& week : profile.schedules)
+        for (const auto& day : week.daySchedules)
+            for (int parity : {1, 2}) {
+                if (week.mode != Mode::All && int(week.mode) != parity) continue;
+                const int key = parity * 10 + day.enableDay;
+                if (seen.contains(key)) return true;
+                seen.insert(key);
+            }
+    return false;
+}
+
 bool decode(const QByteArray& bytes, Format format, Profile& result, QStringList* warnings, QString* error)
 {
     try {

@@ -38,6 +38,7 @@ void readWidgets1(const Object&, Conversion&);
 Object writeWidgets1(Conversion&);
 void readWidgets2(const Object&, Conversion&);
 Object writeWidgets2(Conversion&);
+bool conflicts(const Profile&);
 bool decode(const QByteArray&, Format, Profile&, QStringList*, QString*);
 bool encode(const Profile&, Format, QByteArray&, QStringList*, QString*);
 }

@@ -11,8 +11,6 @@
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFutureWatcher>
-#include <QJsonDocument>
-#include <QRegularExpression>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
@@ -28,15 +26,6 @@ ElaCheckBox* check(AppUi::FormDialog* dialog, const QString& text, bool checked 
     box->setChecked(checked);
     dialog->widget(box);
     return box;
-}
-
-int choose(QWidget* parent, const QString& title, const QStringList& options)
-{
-    auto* dialog = new AppUi::FormDialog(parent, title);
-    auto* combo = new ElaComboBox(dialog);
-    combo->addItems(options);
-    dialog->widget(combo);
-    return AppUi::run(dialog) ? combo->currentIndex() : -1;
 }
 
 QString password(QWidget* parent, bool create)
@@ -62,99 +51,6 @@ void complete(QWidget* parent, const QString& path)
     dialog->message(QDir::toNativeSeparators(path));
     if (AppUi::run(dialog)) QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).isDir() ? path : QFileInfo(path).absolutePath()));
 }
-
-bool preview(QWidget* parent, const QList<MigrationReport>& reports, const QString& action)
-{
-    auto* dialog = new AppUi::FormDialog(parent, u"迁移预览 · %1 个档案"_s.arg(reports.size()), action);
-    for (const auto& item : reports) dialog->message(item.summary());
-    return AppUi::run(dialog);
-}
-
-bool semester(QWidget* parent, Profile& profile)
-{
-    if (profile.semesterStartDate.isValid()) return true;
-    auto* dialog = new AppUi::FormDialog(parent, profile.name);
-    auto* date = dialog->line(u"学期第一天（yyyy-MM-dd）"_s);
-    dialog->submit = [date] {
-        return QDate::fromString(date->text(), Qt::ISODate).isValid() ? QString() : u"请填写有效的日期"_s;
-    };
-    if (!AppUi::run(dialog)) return false;
-    profile.semesterStartDate = QDate::fromString(date->text(), Qt::ISODate);
-    return true;
-}
-
-bool selectRules(QWidget* parent, Object& root)
-{
-    if (root.contains("ClassPlans")) {
-        const auto plans = root["ClassPlans"].toObject();
-        const auto groups = root["ClassPlanGroups"].toObject();
-        QStringList ids, names;
-        int cycle = 0;
-        for (const auto& item : plans) {
-            const auto plan = item.toObject();
-            const auto group = plan["AssociatedGroup"].toString();
-            if (!ids.contains(group)) {
-                ids.append(group);
-                names.append(groups[group].toObject()["Name"].toString(group.isEmpty() ? u"默认"_s : group));
-            }
-            const auto rule = plan["TimeRule"].toObject();
-            if (rule["WeekCountDiv"].toInt() && rule["WeekCountDivTotal"].toInt() > 2)
-                cycle = qMax(cycle, rule["WeekCountDivTotal"].toInt());
-        }
-        if (ids.size() <= 1 && !cycle) return true;
-        const int index = ids.size() <= 1 ? 0 : choose(parent, u"选择 ClassIsland 课表分组"_s, names);
-        if (index < 0) return false;
-        int selected = 1;
-        if (cycle) {
-            require(cycle <= 100, u"轮换周数过大"_s);
-            QStringList weeks;
-            for (int i = 1; i <= cycle; ++i) weeks.append(u"第 %1 周"_s.arg(i));
-            selected = 1 + choose(parent, u"选择代表周，转换为每周课表"_s, weeks);
-            if (!selected) return false;
-        }
-        Object filtered;
-        for (auto it = plans.begin(); it != plans.end(); ++it) {
-            auto plan = it.value().toObject();
-            if (plan["AssociatedGroup"].toString() != ids[index]) continue;
-            auto rule = plan["TimeRule"].toObject();
-            if (cycle && rule["WeekCountDiv"].toInt()) {
-                const int n = rule["WeekCountDivTotal"].toInt(2);
-                require(n > 0, u"轮换周次无效"_s);
-                if (rule["WeekCountDiv"].toInt() != (selected - 1) % n + 1) continue;
-                rule["WeekCountDiv"] = 0;
-                plan["TimeRule"] = rule;
-            }
-            filtered[it.key()] = plan;
-        }
-        root["ClassPlans"] = filtered;
-    } else if (root.contains("meta") && root.contains("days")) {
-        const int cycle = root["meta"].toObject()["maxWeekCycle"].toInt(2);
-        bool complex = false;
-        for (const auto key : {"days", "overrides"})
-            for (const QJsonValue item : root[key].toArray())
-                complex |= item["weeks"].isArray() || (item["weeks"].isDouble() && cycle != 2);
-        if (!complex) return true;
-        require(cycle > 0, u"无效的循环周数"_s);
-        auto* dialog = new AppUi::FormDialog(parent, u"指定周次或多周循环"_s);
-        auto* input = dialog->line(u"选择代表周，转换为每周课表"_s, u"1"_s);
-        dialog->submit = [input] { return input->text().toInt() > 0 ? QString() : u"请输入正整数"_s; };
-        if (!AppUi::run(dialog)) return false;
-        const int week = input->text().toInt();
-        for (const auto key : {"days", "overrides"}) {
-            Array filtered;
-            for (const QJsonValue value : root[key].toArray()) {
-                auto item = value.toObject();
-                const auto rule = value["weeks"];
-                if ((rule.isArray() && !rule.toArray().contains(week)) || (rule.isDouble() && rule.toInt() != (week - 1) % cycle + 1) ||
-                    (rule == "odd" && !(week % 2)) || (rule == "even" && week % 2)) continue;
-                item["weeks"] = "all";
-                filtered.append(item);
-            }
-            root[key] = filtered;
-        }
-    }
-    return true;
-}
 }
 
 DataMigrationSettingsTab::DataMigrationSettingsTab(QWidget* parent) : ElaScrollPage(parent)
@@ -176,16 +72,6 @@ DataMigrationSettingsTab::DataMigrationSettingsTab(QWidget* parent) : ElaScrollP
     };
     action(row(backups, tr("备份全部档案、设置、插件、会话及凭据")), tr("导出备份"), [this] { backup(); });
     action(row(backups, tr("从加密备份选择要恢复的数据")), tr("选择备份"), [this] { restore(); });
-    auto* schedules = AppUi::section(layout, tr("课表迁移"));
-    const QList<QPair<QString, Format>> formats{
-        {tr("ClassTopLand Next"), Format::NativeJson}, {tr("ClassTopLand 旧版"), Format::ClassTopLandTablesJson},
-        {tr("ClassIsland"), Format::ClassIsland}, {tr("Class Widgets 1"), Format::ClassWidgets1},
-        {tr("Class Widgets 2"), Format::ClassWidgets2}, {tr("CSES"), Format::CsesYaml}};
-    for (const auto& pair : formats) {
-        auto* line = row(schedules, pair.first);
-        action(line, tr("导入"), [this, f = pair.second] { importFiles(f); });
-        action(line, tr("导出"), [this, f = pair.second] { exportFiles(f); });
-    }
     auto* progress = new QHBoxLayout;
     progress->setSpacing(AppUi::Metrics::ActionSpacing);
     status_ = AppUi::caption({}, this);
@@ -204,7 +90,7 @@ DataMigrationSettingsTab::DataMigrationSettingsTab(QWidget* parent) : ElaScrollP
     status_->hide();
     layout->insertLayout(1, progress);
     layout->insertWidget(2, progress_);
-    layout->addWidget(AppUi::caption(tr("只导出已保存的数据。导入会追加档案，同名自动编号。不同应用支持的功能不同，请在迁移预览中核对转换提示。"), this));
+    layout->addWidget(AppUi::caption(tr("只导出已保存的数据。恢复默认追加档案，同名自动编号；如需仅导入或导出课表，请前往「设置 → 档案管理」。"), this));
     layout->addStretch();
 }
 
@@ -242,41 +128,6 @@ void DataMigrationSettingsTab::start(const QString& title, Work work, Done done)
     }));
 }
 
-void DataMigrationSettingsTab::importFiles(Format format)
-{
-    const auto files = QFileDialog::getOpenFileNames(this, tr("导入课表"), {}, format == Format::CsesYaml ?
-        tr("CSES (*.yaml *.yml);;所有课表 (*.json *.yaml *.yml)") : tr("JSON (*.json);;所有课表 (*.json *.yaml *.yml)"));
-    if (files.isEmpty()) return;
-    start(tr("正在识别文件…"), [files] {
-        QMap<QString, Object> roots;
-        for (const auto& path : files) {
-            QFile file(path);
-            require(file.open(QIODevice::ReadOnly) && file.size() <= 32 * 1024 * 1024, u"课表无法打开或超过 32 MiB："_s + path);
-            if (path.endsWith(u".json"_s, Qt::CaseInsensitive)) roots[path] = QJsonDocument::fromJson(file.readAll()).object();
-        }
-        return roots;
-    }, [this, files](const QMap<QString, Object>& roots) {
-        QMap<QString, QByteArray> selections;
-        for (auto it = roots.begin(); it != roots.end(); ++it) {
-            auto root = it.value();
-            if (root.contains("profile") || root.contains("version")) continue;
-            if (!selectRules(this, root)) return;
-            if (root != it.value()) selections[it.key()] = QJsonDocument(root).toJson();
-        }
-        start(tr("正在校验 %1 个课表…").arg(files.size()), [files, selections] { return readSchedules(files, selections); },
-              [this](QList<MigrationReport> reports) {
-            QList<Profile> profiles;
-            for (auto& item : reports) {
-                if (!item.profile.semesterStartDate.isValid() &&
-                    std::any_of(item.profile.schedules.cbegin(), item.profile.schedules.cend(),
-                                [](const auto& w) { return w.mode != Mode::All; }) && !semester(this, item.profile)) return;
-                profiles.append(item.profile);
-            }
-            if (preview(this, reports, tr("追加档案"))) imported(appendProfiles(profiles));
-        });
-    });
-}
-
 void DataMigrationSettingsTab::imported(const QStringList& ids)
 {
     if (ids.isEmpty()) return;
@@ -295,77 +146,6 @@ void DataMigrationSettingsTab::imported(const QStringList& ids)
     if (!AppUi::run(dialog)) return;
     if (action->currentIndex() == 0) emit openProfiles();
     else emit profileSwitchRequested(action->currentData().toString());
-}
-
-void DataMigrationSettingsTab::exportFiles(Format format)
-{
-    auto& manager = ProfileManager::instance();
-    QString error;
-    const auto list = manager.listProfiles(&error);
-    if (!error.isEmpty()) return AppUi::error(this, error);
-    auto* dialog = new AppUi::FormDialog(this, tr("选择导出的档案"), tr("预览"));
-    auto* all = check(dialog, tr("全选"));
-    QList<ElaCheckBox*> choices;
-    for (const auto& entry : list) {
-        auto* box = check(dialog, entry.name + u" · "_s + entry.id, entry.current && entry.isValid());
-        box->setEnabled(entry.isValid());
-        if (entry.isValid()) connect(all, &ElaCheckBox::toggled, box, &ElaCheckBox::setChecked);
-        choices.append(box);
-    }
-    dialog->submit = [choices] {
-        return std::any_of(choices.begin(), choices.end(), [](auto* box) { return box->isChecked(); }) ? QString() : u"请至少选择一个档案"_s;
-    };
-    if (!AppUi::run(dialog)) return;
-    QStringList ids;
-    for (int i = 0; i < list.size(); ++i) if (choices[i]->isChecked()) ids.append(list[i].id);
-    QList<Profile> profiles;
-    for (const auto& id : ids) {
-        Profile profile;
-        if (!manager.readProfile(id, profile, &error)) return AppUi::error(this, error);
-        if (profile.name.trimmed().isEmpty()) profile.name = id;
-        if (format == Format::ClassWidgets2 && !semester(this, profile)) return;
-        if ((format == Format::ClassTopLandTablesJson && profile.schedules.size() > 1) ||
-            (external(format) && conflicts(profile))) {
-            QStringList options;
-            for (const auto& week : std::as_const(profile.schedules)) options.append(week.name);
-            const int selected = choose(this, tr("%1 · 选择一张周课表导出").arg(profile.name), options);
-            if (selected < 0) return;
-            const auto selectedWeek = profile.schedules.at(selected);
-            profile.schedules = {selectedWeek};
-            profile.activeWeekScheduleId.clear();
-            profile.dateOverrides.clear();
-        }
-        profiles.append(profile);
-    }
-    start(tr("正在转换 %1 个档案…").arg(ids.size()), [profiles, format] { return convertSchedules(profiles, format); },
-          [this, format](const QList<MigrationReport>& reports) {
-        if (!preview(this, reports, tr("选择位置"))) return;
-        const bool yaml = format == Format::CsesYaml, batch = reports.size() > 1;
-        const auto ext = yaml ? u".yaml"_s : u".json"_s;
-        const auto dir = batch ? QFileDialog::getExistingDirectory(this, tr("导出到文件夹")) : QString();
-        if (batch && dir.isEmpty()) return;
-        QSet<QString> used;
-        QStringList paths;
-        for (const auto& item : reports) {
-            QString name = item.profile.name;
-            name.replace(QRegularExpression(uR"re([\\/:*?"<>|\x00-\x1f])re"_s), u"_"_s);
-            if (batch) name = uniqueName(name, used);
-            else if (format == Format::ClassTopLandTablesJson) name = u"tables"_s;
-            auto path = batch ? QDir(dir).filePath(name + ext) : QFileDialog::getSaveFileName(this, tr("导出课表"),
-                            name + ext, yaml ? tr("CSES (*.yaml)") : tr("JSON (*.json)"));
-            if (path.isEmpty()) return;
-            if (QFileInfo(path).suffix().isEmpty()) path += ext;
-            require(!ProfileManager::instance().isManagedExportPath(path), tr("不能覆盖应用管理的档案或配置"));
-            require(!batch || !QFileInfo::exists(path), tr("目标已存在，请选择空目录：%1").arg(path));
-            paths.append(path);
-        }
-        for (int i = 0; i < reports.size(); ++i) {
-            QString failure;
-            if (!ProfileExchange::writeFile(paths[i], reports[i].contents, &failure))
-                throw tr("已完成 %1 个，导出失败：%2").arg(i).arg(failure);
-        }
-        complete(this, batch ? dir : paths.first());
-    });
 }
 
 void DataMigrationSettingsTab::backup()

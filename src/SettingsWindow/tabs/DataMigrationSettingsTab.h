@@ -18,8 +18,6 @@ signals:
     void restoreRequested(std::function<QString()> job);
 private:
     template<class Work, class Done> void start(const QString& title, Work work, Done done);
-    void importFiles(Migration::Format format);
-    void exportFiles(Migration::Format format);
     void backup();
     void restore();
     void imported(const QStringList& ids);

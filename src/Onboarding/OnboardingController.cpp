@@ -176,7 +176,7 @@ void OnboardingController::showSettingsDetail(int detail)
             {QStringLiteral("importProfile"), tr("把已有课表导进来"),
              tr("点击「导入档案」选择文件。支持旧版 ClassTopLand、ClassIsland、Class Widgets 和 CSES 等格式。导入结果会保存在新档案中。")},
             {QStringLiteral("exportProfile"), tr("把课表分享给其他班级"),
-             tr("先在档案编辑里保存最新改动，再回来选中档案并点击「导出档案」。要在另一台电脑继续使用，可选 JSON 档案；与其他课表软件交换时可选 CSES。")}
+             tr("先在档案编辑里保存最新改动，再回来选中档案并点击「导出档案」。要在另一台电脑继续使用，可选 ClassTopLand Next 档案；与其他课表软件交换时可选旧版 ClassTopLand、ClassIsland、Class Widgets 1/2 或 CSES。")}
         }},
         {QStringLiteral("appearance"), tr("外观"), {
             {QStringLiteral("themeColorButton"), tr("选一个醒目的主题色"),
