@@ -73,9 +73,9 @@ void EdgeSpeech::openSocket()
         const auto date = QLocale::c().toString(QDateTime::currentDateTimeUtc(), u"ddd MMM dd yyyy HH:mm:ss"_s)
             + u" GMT+0000 (Coordinated Universal Time)"_s;
         const auto config = u"X-Timestamp:"_s + date +
-            u"\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n"
-            R"({"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}})"
-            "\r\n"_s;
+            u"\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n"_s +
+            uR"({"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}})"_s +
+            u"\r\n"_s;
         socket->sendTextMessage(config);
         socket->sendTextMessage(u"X-RequestId:"_s + requestId() + u"\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:"_s
                                  + date + u"Z\r\nPath:ssml\r\n\r\n"_s + ssml(request_));
