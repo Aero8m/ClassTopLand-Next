@@ -1,4 +1,4 @@
-; Build with ISCC /DBuildNumber=... /DAppSourceDir=... /DAppOutputDir=... /DRepositoryDir=... setup.iss
+﻿; Build with ISCC /DBuildNumber=... /DAppSourceDir=... /DAppOutputDir=... /DRepositoryDir=... setup.iss
 #ifndef BuildNumber
   #error BuildNumber must be supplied to ISCC.
 #endif
@@ -87,3 +87,32 @@ Name: "{commonstartup}\ClassTopLand-Next"; Filename: "{app}\{#MyAppExeName}"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function InitializeUninstall(): Boolean;
+var
+  ConfigPath: String;
+  AppExe: String;
+  Params: String;
+  ResultCode: Integer;
+begin
+  Result := True;
+  ConfigPath := AddBackslash(ExpandConstant('{%USERPROFILE}')) + 'ClassTopLand-Next_Data\MainConfig.json';
+  if not FileExists(ConfigPath) then
+    Exit;
+  AppExe := ExpandConstant('{app}\{#MyAppExeName}');
+  if not FileExists(AppExe) then
+    Exit;
+  Params := '--verify-uninstall-password --data-dir "' + ExtractFileDir(ConfigPath) + '"';
+  if UninstallSilent then
+    Params := Params + ' --silent-check';
+  if not Exec(AppExe, Params, ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if not UninstallSilent then
+      MsgBox('无法启动密码验证程序，已取消卸载。', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  if ResultCode <> 0 then
+    Result := False;
+end;

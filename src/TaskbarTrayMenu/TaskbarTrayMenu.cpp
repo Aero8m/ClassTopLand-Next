@@ -6,6 +6,7 @@
 
 #include <ElaApplication.h>
 #include <ElaIconButton.h>
+#include <ElaLineEdit.h>
 #include <ElaPushButton.h>
 #include <ElaScrollArea.h>
 #include <ElaScrollPageArea.h>
@@ -800,6 +801,10 @@ void TaskbarTrayMenu::initUI()
     editorScroll_->hide();
     mainLayout->addWidget(editorScroll_, 1);
 
+    buildLockUI();
+    lockWidget_->hide();
+    mainLayout->addWidget(lockWidget_, 1);
+
     // The panel paints this area's background inside its rounded outline.
     footer_ = new QWidget(this);
     footer_->setFixedHeight(52);
@@ -860,6 +865,26 @@ void TaskbarTrayMenu::initUI()
     editFooter_->hide();
     footerOuter->addWidget(editFooter_);
 
+    lockFooter_ = new QWidget(footer_);
+    lockFooter_->setObjectName(QStringLiteral("lockFooter"));
+    lockFooter_->setAutoFillBackground(false);
+    auto* lockFooterLayout = new QHBoxLayout(lockFooter_);
+    lockFooterLayout->setContentsMargins(14, 8, 14, 8);
+    lockFooterLayout->setSpacing(8);
+    lockCancelButton_ = AppUi::compactButton(tr("取消"), lockFooter_);
+    lockCancelButton_->setObjectName(QStringLiteral("lockCancelButton"));
+    lockUnlockButton_ = AppUi::compactButton(tr("解锁"), lockFooter_, true);
+    lockUnlockButton_->setObjectName(QStringLiteral("lockUnlockButton"));
+    for (auto* btn : {lockCancelButton_, lockUnlockButton_}) {
+        btn->setBorderRadius(6);
+        btn->setFixedHeight(34);
+    }
+    lockFooterLayout->addStretch();
+    lockFooterLayout->addWidget(lockCancelButton_);
+    lockFooterLayout->addWidget(lockUnlockButton_);
+    lockFooter_->hide();
+    footerOuter->addWidget(lockFooter_);
+
     mainLayout->addWidget(footer_);
 
     connect(editLayoutButton_, &ElaIconButton::clicked, this, &TaskbarTrayMenu::enterEditMode);
@@ -872,6 +897,8 @@ void TaskbarTrayMenu::initUI()
         editorNotice_->hide();
         emit trayMenuConfigSaveRequested(draftConfig_);
     });
+    connect(lockCancelButton_, &ElaPushButton::clicked, this, &TaskbarTrayMenu::hideMenu);
+    connect(lockUnlockButton_, &ElaPushButton::clicked, this, &TaskbarTrayMenu::handleUnlockSubmit);
 
     rebuildNormalView();
     setFixedSize(sizeHint());
@@ -1026,6 +1053,71 @@ void TaskbarTrayMenu::buildEditorUI()
     pluginEditorLayout->addWidget(pluginEditorList_);
     editorLayout->addWidget(pluginEditorCard_);
     editorLayout->addStretch();
+}
+
+void TaskbarTrayMenu::buildLockUI()
+{
+    lockWidget_ = new QWidget(this);
+    lockWidget_->setObjectName(QStringLiteral("trayLockBody"));
+    lockWidget_->setAutoFillBackground(false);
+    auto* lockLayout = new QVBoxLayout(lockWidget_);
+    lockLayout->setContentsMargins(18, 12, 18, 18);
+    lockLayout->setSpacing(10);
+
+    auto* header = new QHBoxLayout;
+    header->setContentsMargins(0, 0, 0, 4);
+    header->setSpacing(10);
+    lockApplicationIcon_ = new ElaText(lockWidget_);
+    lockApplicationIcon_->setFixedSize(28, 28);
+    lockApplicationIcon_->setPixmap(windowIcon().pixmap(QSize(28, 28), devicePixelRatioF()));
+    auto* name = new ElaText(QStringLiteral("ClassTopLand Next"), lockWidget_);
+    name->setTextStyle(ElaTextType::Subtitle);
+    name->setTextPixelSize(18);
+    name->setWordWrap(false);
+    header->addWidget(lockApplicationIcon_);
+    header->addWidget(name, 1);
+    lockLayout->addLayout(header);
+
+    auto* titleRow = new QHBoxLayout;
+    titleRow->setContentsMargins(0, 4, 0, 0);
+    titleRow->setSpacing(8);
+    auto* lockBadge = new ElaIconButton(ElaIconType::Lock, 16, 28, 28, lockWidget_);
+    lockBadge->setBorderRadius(6);
+    lockBadge->setFocusPolicy(Qt::NoFocus);
+    lockBadge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto* heading = new ElaText(tr("快捷面板已锁定"), lockWidget_);
+    heading->setTextStyle(ElaTextType::Subtitle);
+    heading->setTextPixelSize(16);
+    titleRow->addWidget(lockBadge);
+    titleRow->addWidget(heading, 1);
+    lockLayout->addLayout(titleRow);
+
+    auto* description = AppUi::caption(tr("已启用密码保护，请输入密码以解锁快捷面板。"), lockWidget_);
+    description->setWordWrap(true);
+    lockLayout->addWidget(description);
+
+    lockPasswordEdit_ = new ElaLineEdit(lockWidget_);
+    lockPasswordEdit_->setObjectName(QStringLiteral("trayLockPasswordEdit"));
+    lockPasswordEdit_->setAccessibleName(tr("密码"));
+    lockPasswordEdit_->setEchoMode(QLineEdit::Password);
+    lockPasswordEdit_->setPlaceholderText(tr("请输入密码"));
+    lockPasswordEdit_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+    lockLayout->addWidget(lockPasswordEdit_);
+
+    lockError_ = AppUi::errorText({}, lockWidget_);
+    lockError_->setObjectName(QStringLiteral("trayLockError"));
+    lockError_->hide();
+    lockLayout->addWidget(lockError_);
+    lockLayout->addStretch();
+
+    connect(lockPasswordEdit_, &QLineEdit::returnPressed, this, &TaskbarTrayMenu::handleUnlockSubmit);
+    connect(lockPasswordEdit_, &QLineEdit::textEdited, this, [this] {
+        if (lockError_->isVisible()) {
+            lockError_->clear();
+            lockError_->hide();
+            if (locked_ && isVisible()) updateLockedPanelGeometry();
+        }
+    });
 }
 
 void TaskbarTrayMenu::setTrayMenuConfig(const TrayMenuConfig& config)
@@ -1184,6 +1276,13 @@ void TaskbarTrayMenu::rebuildSections()
 
 void TaskbarTrayMenu::rebuildTabOrder()
 {
+    if (locked_) {
+        if (lockPasswordEdit_ && lockCancelButton_)
+            QWidget::setTabOrder(lockPasswordEdit_, lockCancelButton_);
+        if (lockCancelButton_ && lockUnlockButton_)
+            QWidget::setTabOrder(lockCancelButton_, lockUnlockButton_);
+        return;
+    }
     QList<QWidget*> focusChain;
     const auto sections = TrayMenuConfig::normalizedEntries(trayConfig_.sections, TrayMenuConfig::knownSectionIds(), false);
     for (const auto& entry : sections) {
@@ -1214,7 +1313,7 @@ void TaskbarTrayMenu::rebuildTabOrder()
 
 void TaskbarTrayMenu::enterEditMode()
 {
-    if (onboardingActive_ || editing_) return;
+    if (onboardingActive_ || editing_ || locked_) return;
     editing_ = true;
     draftConfig_ = trayConfig_;
     ensureDraftPluginEntries();
@@ -1431,9 +1530,178 @@ void TaskbarTrayMenu::setPluginButtons(const QJsonArray& buttons)
     bodyContent_->layout()->activate();
 }
 
+QPoint TaskbarTrayMenu::positionForAnchor(const QRect& trayGeometry, const QSize& size,
+                                           const QRect& available, QPoint* offset) const
+{
+    const QPoint anchor = trayGeometry.isValid() ? trayGeometry.center() : QCursor::pos();
+    const QRect anchorRect = trayGeometry.isValid() ? trayGeometry : QRect(anchor, QSize(1, 1));
+    QPoint position(anchorRect.right() - size.width(), anchorRect.top() - size.height() - AnchorGap);
+    if (anchorRect.right() < available.left()) {
+        position = QPoint(anchorRect.right() + AnchorGap, anchor.y() - size.height() / 2);
+    } else if (anchorRect.left() > available.right()) {
+        position = QPoint(anchorRect.left() - size.width() - AnchorGap, anchor.y() - size.height() / 2);
+    } else if (position.y() < available.top()) {
+        position.setY(anchorRect.bottom() + AnchorGap);
+    }
+    position = boundedPosition(position, available, size);
+    if (offset) {
+        if (anchorRect.right() < available.left()) {
+            *offset = QPoint(-SlideDistance, 0);
+        } else if (anchorRect.left() > available.right()) {
+            *offset = QPoint(SlideDistance, 0);
+        } else {
+            *offset = QPoint(0, anchor.y() < position.y() ? -SlideDistance : SlideDistance);
+        }
+    }
+    return position;
+}
+
+QSize TaskbarTrayMenu::lockedPanelSize(const QRect& available) const
+{
+    int contentHeight = 190;
+    if (lockWidget_ && lockWidget_->layout()) {
+        lockWidget_->layout()->invalidate();
+        lockWidget_->layout()->activate();
+        contentHeight = lockWidget_->layout()->hasHeightForWidth()
+            ? lockWidget_->layout()->totalHeightForWidth(PanelWidth)
+            : lockWidget_->layout()->totalSizeHint().height();
+    }
+    const int topInset = contentsMargins().top() > 0 ? contentsMargins().top() : 36;
+    const int footerHeight = footer_ ? footer_->height() : 52;
+    const int totalHeight = qMax(268, topInset + contentHeight + footerHeight);
+    const int heightLimit = qMax(1, available.height() - SlideDistance);
+    return QSize(PanelWidth, totalHeight).boundedTo(QSize(available.width(), heightLimit));
+}
+
+void TaskbarTrayMenu::updateLockedPanelGeometry()
+{
+    const QPoint anchor = lastTrayGeometry_.isValid() ? lastTrayGeometry_.center() : QCursor::pos();
+    QScreen* screen = QGuiApplication::screenAt(anchor);
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (!screen) return;
+    const QRect available = screen->availableGeometry();
+    const QSize targetSize = lockedPanelSize(available);
+    setFixedSize(targetSize);
+    move(positionForAnchor(lastTrayGeometry_, targetSize, available, &animationOffset_));
+}
+
+void TaskbarTrayMenu::setUnlockValidator(std::function<QString(const QString&)> validator)
+{
+    unlockValidator_ = std::move(validator);
+}
+
+void TaskbarTrayMenu::resetLockInputs()
+{
+    if (lockPasswordEdit_) lockPasswordEdit_->clear();
+    if (lockError_) {
+        lockError_->clear();
+        lockError_->hide();
+    }
+}
+
+void TaskbarTrayMenu::clearLock()
+{
+    if (!locked_) return;
+    locked_ = false;
+    resetLockInputs();
+    if (lockWidget_) lockWidget_->hide();
+    if (lockFooter_) lockFooter_->hide();
+    if (editorScroll_) editorScroll_->hide();
+    if (editFooter_) editFooter_->hide();
+    if (bodyScroll_) bodyScroll_->show();
+    if (normalFooter_) normalFooter_->show();
+    rebuildTabOrder();
+}
+
+void TaskbarTrayMenu::showLockedMenu(const QRect& trayGeometry)
+{
+    lastTrayGeometry_ = trayGeometry;
+    ++presentationRevision_;
+    if (isVisible() && !hiding_ && locked_) {
+        raise();
+        activateWindow();
+        if (lockPasswordEdit_) lockPasswordEdit_->setFocus(Qt::ActiveWindowFocusReason);
+        return;
+    }
+    if (editing_) exitEditMode(true);
+    locked_ = true;
+    resetLockInputs();
+    bodyScroll_->hide();
+    editorScroll_->hide();
+    normalFooter_->hide();
+    editFooter_->hide();
+    lockWidget_->show();
+    lockFooter_->show();
+    rebuildTabOrder();
+
+    const QPoint anchor = trayGeometry.isValid() ? trayGeometry.center() : QCursor::pos();
+    QScreen* screen = QGuiApplication::screenAt(anchor);
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (!screen) return;
+
+    const QRect available = screen->availableGeometry();
+    const QSize targetSize = lockedPanelSize(available);
+    setFixedSize(targetSize);
+    const QPoint position = positionForAnchor(trayGeometry, targetSize, available, &animationOffset_);
+    visibilityAnimation_->stop();
+    hiding_ = false;
+    if (!isVisible()) {
+        QPoint start = boundedPosition(position + animationOffset_, available, size());
+        if (start == position) start = boundedPosition(position - animationOffset_, available, size());
+        animationOffset_ = start - position;
+        move(start);
+        setWindowOpacity(0.0);
+    }
+    show();
+    raise();
+    activateWindow();
+    startTransition(position, 1.0, OpenDuration);
+    QTimer::singleShot(0, lockPasswordEdit_, [this] {
+        if (locked_ && isVisible() && lockPasswordEdit_) {
+            lockPasswordEdit_->setFocus(Qt::ActiveWindowFocusReason);
+            lockPasswordEdit_->selectAll();
+        }
+    });
+}
+
+void TaskbarTrayMenu::handleUnlockSubmit()
+{
+    if (!locked_) return;
+    const QString input = lockPasswordEdit_->text();
+    const QString error = unlockValidator_ ? unlockValidator_(input) : QString();
+    if (!error.isEmpty()) {
+        lockError_->setText(error);
+        lockError_->show();
+        updateLockedPanelGeometry();
+        lockPasswordEdit_->setFocus(Qt::ActiveWindowFocusReason);
+        lockPasswordEdit_->selectAll();
+        return;
+    }
+    clearLock();
+    emit unlocked();
+    ++presentationRevision_;
+    visibilityAnimation_->stop();
+    hiding_ = false;
+    setWindowOpacity(1.0);
+    const QPoint anchor = lastTrayGeometry_.isValid() ? lastTrayGeometry_.center() : QCursor::pos();
+    QScreen* screen = QGuiApplication::screenAt(anchor);
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (screen) {
+        const QRect available = screen->availableGeometry();
+        const QSize targetSize = panelSize(available);
+        setFixedSize(targetSize);
+        move(positionForAnchor(lastTrayGeometry_, targetSize, available, &animationOffset_));
+    }
+    update();
+    raise();
+    activateWindow();
+}
+
 void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
 {
+    lastTrayGeometry_ = trayGeometry;
     ++presentationRevision_;
+    if (locked_) clearLock();
     if (isVisible() && !hiding_) {
         raise();
         activateWindow();
@@ -1446,23 +1714,7 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
 
     const QRect available = screen->availableGeometry();
     setFixedSize(panelSize(available));
-    const QRect anchorRect = trayGeometry.isValid() ? trayGeometry : QRect(anchor, QSize(1, 1));
-    QPoint position(anchorRect.right() - width(), anchorRect.top() - height() - AnchorGap);
-    if (anchorRect.right() < available.left()) {
-        position = QPoint(anchorRect.right() + AnchorGap, anchor.y() - height() / 2);
-    } else if (anchorRect.left() > available.right()) {
-        position = QPoint(anchorRect.left() - width() - AnchorGap, anchor.y() - height() / 2);
-    } else if (position.y() < available.top()) {
-        position.setY(anchorRect.bottom() + AnchorGap);
-    }
-    position = boundedPosition(position, available, size());
-    if (anchorRect.right() < available.left()) {
-        animationOffset_ = QPoint(-SlideDistance, 0);
-    } else if (anchorRect.left() > available.right()) {
-        animationOffset_ = QPoint(SlideDistance, 0);
-    } else {
-        animationOffset_ = QPoint(0, anchor.y() < position.y() ? -SlideDistance : SlideDistance);
-    }
+    const QPoint position = positionForAnchor(trayGeometry, size(), available, &animationOffset_);
     visibilityAnimation_->stop();
     hiding_ = false;
     if (!isVisible()) {
@@ -1639,8 +1891,11 @@ bool TaskbarTrayMenu::event(QEvent* event)
     const bool result = ElaWidget::event(event);
     if (event->type() == QEvent::WindowDeactivate) {
         scheduleDismissal();
-    } else if (event->type() == QEvent::DevicePixelRatioChange && applicationIcon_) {
-        applicationIcon_->setPixmap(windowIcon().pixmap(applicationIcon_->size(), devicePixelRatioF()));
+    } else if (event->type() == QEvent::DevicePixelRatioChange) {
+        if (applicationIcon_)
+            applicationIcon_->setPixmap(windowIcon().pixmap(applicationIcon_->size(), devicePixelRatioF()));
+        if (lockApplicationIcon_)
+            lockApplicationIcon_->setPixmap(windowIcon().pixmap(lockApplicationIcon_->size(), devicePixelRatioF()));
     }
     return result;
 }
@@ -1657,6 +1912,7 @@ void TaskbarTrayMenu::hideEvent(QHideEvent* event)
     hiding_ = false;
     ++presentationRevision_;
     if (editing_) exitEditMode(true);
+    if (locked_) resetLockInputs();
     setWindowOpacity(1.0);
     ElaWidget::hideEvent(event);
 }

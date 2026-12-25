@@ -89,9 +89,9 @@ QByteArray SpeechCache::read(const QString& path, const QString& key) const
     return checksum(key, data) == digest ? data : QByteArray();
 }
 
-QByteArray SpeechCache::lookup(const SpeechRequest& request)
+QByteArray SpeechCache::lookup(const SpeechRequest& request, bool ignoreLocalSetting)
 {
-    if (!settings().edgeEnabled) return {};
+    if (!ignoreLocalSetting && !settings().edgeEnabled) return {};
     const auto id = request.key();
     auto data = read(path(id, true), id);
     if (data.isEmpty()) data = read(path(id, false), id);
@@ -247,10 +247,11 @@ void SpeechCache::retry()
     emit changed();
 }
 
-void SpeechCache::fetch(const QString& owner, const SpeechRequest& request, Completion done)
+void SpeechCache::fetch(const QString& owner, const SpeechRequest& request, Completion done,
+                        int timeoutMs, bool ignoreLocalSetting)
 {
     cancel(owner);
-    if (!settings().edgeEnabled || offline()) {
+    if ((!ignoreLocalSetting && !settings().edgeEnabled) || offline()) {
         done({}, tr("当前离线"), false);
         return;
     }
@@ -268,7 +269,7 @@ void SpeechCache::fetch(const QString& owner, const SpeechRequest& request, Comp
         emit changed();
         job.done(data, error, false);
     });
-    client->start(request, owner == background ? 15000 : 3000);
+    client->start(request, owner == background ? 15000 : timeoutMs);
 }
 
 void SpeechCache::cancel(const QString& owner)

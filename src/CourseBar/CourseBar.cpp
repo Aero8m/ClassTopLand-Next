@@ -588,6 +588,7 @@ void CourseBar::showReminder(const ReminderNotification& reminder)
     notification.reminderRevision = reminder.revision;
     notification.tableRevision = reminder.tableRevision;
     notification.eventKey = reminder.occurrence;
+    notification.isRemote = reminder.isRemote;
     notification.messages = {reminder.text};
     enqueueNotification(notification);
 }
@@ -595,7 +596,7 @@ void CourseBar::showReminder(const ReminderNotification& reminder)
 void CourseBar::invalidateReminders(const QStringList& keys, bool dismissCurrent)
 {
     const auto matches = [&](const Notification& n) {
-        return !n.reminderKey.isEmpty() && (keys.contains(QStringLiteral("*")) || keys.contains(n.reminderKey));
+        return !n.isRemote && !n.reminderKey.isEmpty() && (keys.contains(QStringLiteral("*")) || keys.contains(n.reminderKey));
     };
     for (qsizetype i = pendingNotifications_.size(); i > 0; --i)
         if (matches(pendingNotifications_[i - 1])) pendingNotifications_.removeAt(i - 1);

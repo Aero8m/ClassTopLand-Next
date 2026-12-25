@@ -18,6 +18,7 @@ struct ReminderNotification
     int durationMs = 5000;
     int soundIndex = -1;
     QString speechText;
+    bool isRemote = false;
 };
 Q_DECLARE_METATYPE(ReminderNotification)
 

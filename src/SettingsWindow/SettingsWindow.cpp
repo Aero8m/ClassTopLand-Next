@@ -14,6 +14,7 @@
 #include "tabs/DataMigrationSettingsTab.h"
 #include "tabs/UpdateSettingsTab.h"
 #include "tabs/WindowInterceptionSettingsTab.h"
+#include "tabs/PasswordProtectionSettingsTab.h"
 
 #include <QScreen>
 #include <QShowEvent>
@@ -84,6 +85,9 @@ void SettingsWindow::initUI(AutomationService* automation)
             return agentTab_ = new AgentSettingsTab(agent_(), host);
         });
     }
+    pages_->add(QStringLiteral("passwordProtection"), tr("密码保护"), ElaIconType::Lock, [](QWidget* host) {
+        return new PasswordProtectionSettingsTab(host);
+    });
     if (update_) {
         pages_->add(QStringLiteral("update"), tr("更新"), ElaIconType::ArrowRotateRight, [this](QWidget* host) {
             return new UpdateSettingsTab(update_, host);

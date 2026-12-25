@@ -5,9 +5,11 @@
 #include <ElaWidget.h>
 #include <QJsonArray>
 #include <QList>
+#include <functional>
 
 class QAbstractButton;
 class ElaIconButton;
+class ElaLineEdit;
 class ElaPushButton;
 class QScrollArea;
 class QGridLayout;
@@ -54,11 +56,17 @@ public:
     QSize panelSize(const QRect& available) const;
 
     void showMenu(const QRect& trayGeometry);
+    void showLockedMenu(const QRect& trayGeometry);
+    void setUnlockValidator(std::function<QString(const QString&)> validator);
+    void clearLock();
     void hideMenu();
     void setOnboardingActive(bool active);
     bool isEditing() const { return editing_; }
+    bool isHiding() const { return hiding_; }
+    bool isLocked() const { return locked_; }
 
 Q_SIGNALS:
+    void unlocked();
     void restartRequested();
     void quitRequested();
     // The user asked for one of the AppComposer-owned windows. The panel never creates
@@ -83,6 +91,7 @@ protected:
 private:
     void initUI();
     void buildEditorUI();
+    void buildLockUI();
     void rebuildNormalView();
     void rebuildSections();
     void rebuildBuiltinShortcuts();
@@ -90,6 +99,11 @@ private:
     void rebuildTabOrder();
     void enterEditMode();
     void exitEditMode(bool discardDraft);
+    void handleUnlockSubmit();
+    void resetLockInputs();
+    void updateLockedPanelGeometry();
+    QSize lockedPanelSize(const QRect& available) const;
+    QPoint positionForAnchor(const QRect& trayGeometry, const QSize& size, const QRect& available, QPoint* offset) const;
     void refreshEditorUI();
     void refreshLayoutOptionStyles();
     void refreshEditorLists();
@@ -112,9 +126,19 @@ private:
     bool editing_ = false;
 
     ElaText* applicationIcon_ = nullptr;
+    ElaText* lockApplicationIcon_ = nullptr;
     QWidget* footer_ = nullptr;
     QWidget* normalFooter_ = nullptr;
     QWidget* editFooter_ = nullptr;
+    QWidget* lockFooter_ = nullptr;
+    QWidget* lockWidget_ = nullptr;
+    ElaLineEdit* lockPasswordEdit_ = nullptr;
+    ElaText* lockError_ = nullptr;
+    ElaPushButton* lockCancelButton_ = nullptr;
+    ElaPushButton* lockUnlockButton_ = nullptr;
+    std::function<QString(const QString&)> unlockValidator_;
+    QRect lastTrayGeometry_;
+    bool locked_ = false;
     QWidget* bodyContent_ = nullptr;
     QScrollArea* bodyScroll_ = nullptr;
     QVBoxLayout* sectionsLayout_ = nullptr;

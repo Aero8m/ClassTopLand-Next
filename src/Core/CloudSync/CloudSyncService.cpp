@@ -128,13 +128,17 @@ bool validTaskId(const QString& id)
 
 CloudSyncService::CloudSyncService(const QString& dataDirectory, QObject* parent)
     : QObject(parent), store_(dataDirectory), api_(new CloudApi(this)), screen_(std::make_unique<CloudScreen>()),
-      updateInstanceId_(newClaimId())
+      remoteReminder_(std::make_unique<CloudRemoteReminder>()), updateInstanceId_(newClaimId())
 {
     state_.ensureChannels();
     timer_ = new QTimer(this);
     timer_->setObjectName(QStringLiteral("cloudSyncTimer"));
     timer_->setSingleShot(true);
     connect(timer_, &QTimer::timeout, this, &CloudSyncService::tick);
+    connect(remoteReminder_.get(), &CloudRemoteReminder::reminderReceived,
+            this, &CloudSyncService::remoteReminderReceived);
+    connect(remoteReminder_.get(), &CloudRemoteReminder::unauthorized,
+            this, &CloudSyncService::handleUnauthorized);
 }
 
 CloudSyncService::~CloudSyncService()
@@ -191,6 +195,7 @@ void CloudSyncService::stop()
     ruleSession_.clear();
     if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
+    if (remoteReminder_) remoteReminder_->stop();
     if (timer_) timer_->stop();
     if (api_) api_->abortAll();
     ++cycleToken_;
@@ -510,6 +515,7 @@ void CloudSyncService::handleUnauthorized()
     report(QStringLiteral("Device authentication rejected, HTTP status 401"));
     if (updater_) updater_->finishManaged();
     screen_->stop();
+    if (remoteReminder_) remoteReminder_->stop(true);
     if (api_) api_->abortAll();
     ++cycleToken_;
     inFlight_ = false;
@@ -639,6 +645,7 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
                                return;
                            }
                            screen_->stop();
+                           if (remoteReminder_) remoteReminder_->stop(!sameDevice);
                            if (!sameDevice) {
                                store_.removePending(Cloud::profileKey());
                                store_.removePending(Cloud::displayKey());
@@ -723,6 +730,7 @@ bool CloudSyncService::setEnabled(bool enabled, QString* error)
         if (updater_ && updater_->managedUpdate())
             finishUpdate(QStringLiteral("failed"), tr("集控同步已暂停，远程更新已停止。"));
         screen_->stop();
+        if (remoteReminder_) remoteReminder_->stop();
         if (timer_) timer_->stop();
         if (!inFlight_) setStatus(state_.bound() ? Cloud::Status::Paused : Cloud::Status::Unbound);
     } else if (state_.bound()) {
@@ -757,6 +765,7 @@ bool CloudSyncService::unbind(QString* error)
     if (!persist(next, error)) return false;
     if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
+    if (remoteReminder_) remoteReminder_->stop(true);
     if (updater_) updater_->finishManaged();
     if (timer_) timer_->stop();
     if (api_) api_->abortAll();
@@ -801,6 +810,7 @@ bool CloudSyncService::resetState(QString* error)
     if (api_) api_->abortAll();
     if (pluginDownload_) pluginDownload_->cancel();
     screen_->stop();
+    if (remoteReminder_) remoteReminder_->stop(true);
     if (updater_) updater_->finishManaged();
     if (pairingCompletion_) finishPairing(false, tr("配对已取消"));
     blockSignature_.clear();
@@ -928,6 +938,13 @@ void CloudSyncService::doSync(quint64 token)
                        qtScreenSnapshotsEnabled_ = data.value(QStringLiteral("qt_screen_snapshots")).toBool();
                        qtUpdateEnabled_ = data.value(QStringLiteral("qt_update")).toBool();
                        qtPluginInstallEnabled_ = data.value(QStringLiteral("qt_plugin_install")).toBool();
+                       qtRemoteRemindersEnabled_ = data.value(QStringLiteral("qt_remote_reminders")).toBool();
+                       if (remoteReminder_) {
+                           if (state_.enabled && qtRemoteRemindersEnabled_)
+                               remoteReminder_->configure(state_.origin, bearer());
+                           else
+                               remoteReminder_->stop();
+                       }
                        if (!qtUpdateEnabled_ && updater_ && updater_->managedUpdate())
                            finishUpdate(QStringLiteral("failed"), tr("服务器未声明支持远程更新。"));
                        if (qtPowerEnabled_ && CloudPower::supported() && !bootProbeStarted_) {
@@ -1035,6 +1052,8 @@ void CloudSyncService::pollOperation(quint64 token)
     }
     if (qtScreenSnapshotsEnabled_ && CloudScreen::supported())
         telemetry.insert(QStringLiteral("screen_snapshots"), true);
+    if (qtRemoteRemindersEnabled_)
+        telemetry.insert(QStringLiteral("remote_reminders"), true);
     if (qtPowerEnabled_ && CloudPower::supported()) {
         telemetry.insert(QStringLiteral("power_control"), true);
         if (!powerBootId_.isEmpty()) telemetry.insert(QStringLiteral("boot_id"), powerBootId_);
@@ -1087,6 +1106,12 @@ void CloudSyncService::setUpdateService(UpdateService* updater, std::function<QS
 bool CloudSyncService::updateSupported() const
 {
     return updater_ && updater_->supported();
+}
+
+void CloudSyncService::reportRemoteReminderResult(const QString& deliveryId, const QString& status,
+                                                  const QString& reason)
+{
+    if (remoteReminder_) remoteReminder_->reportResult(deliveryId, status, reason);
 }
 
 bool CloudSyncService::saveUpdateJournal(const QJsonObject& journal, QString* error)

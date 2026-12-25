@@ -10,6 +10,8 @@
 #include "../../SettingsWindow/SettingsWindow.h"
 #include "../../AgentWindow/AgentWindow.h"
 #include "../../Ui/UiWidgets.h"
+#include "../../Ui/PasswordPromptDialog.h"
+#include "../../Ui/FullscreenReminderOverlay.h"
 #include "../../DesktopCountdown/DesktopCountdown.h"
 #include "../../ProfileEditWindow/ProfileEditWindow.h"
 #include "../../ProfileEditWindow/ProfileEditSession.h"
@@ -183,7 +185,12 @@ bool AppComposer::initInstances()
         showScheduleError(tr("来源课程变化，已取消特殊安排：%1").arg(dates.join(QStringLiteral("、"))));
     });
     desktopCountdown_ = std::make_unique<DesktopCountdown>();
+    fullscreenReminder_ = std::make_unique<FullscreenReminderOverlay>();
     cloud_ = std::make_unique<CloudSyncService>(dataDirectory_);
+    connect(fullscreenReminder_.get(), &FullscreenReminderOverlay::dismissed, this,
+            [this](const QString& deliveryId, bool manual) {
+                if (manual && audio_) audio_->stopRemote(deliveryId);
+            });
     plugins_->applyHostSettings = [this](const QJsonObject& changed) { return applyPluginHostSettings(changed); };
     pluginRestartReply_.setSingleShot(true);
     connect(&pluginRestartReply_, &QTimer::timeout, this, [this] {
@@ -237,6 +244,61 @@ bool AppComposer::initInstances()
     connect(cloud_.get(), &CloudSyncService::managedNotification, this, [this](const QString& message) {
         if (trayIcon_) trayIcon_->showMessage(tr("教室通知"), message, QSystemTrayIcon::Information);
     });
+    connect(cloud_.get(), &CloudSyncService::remoteReminderReceived, this,
+            [this](const RemoteReminderPayload& payload) {
+                const QString title = payload.title.trimmed().isEmpty() ? tr("教室通知") : payload.title.trimmed();
+                const QString bannerText = payload.title.trimmed().isEmpty()
+                    ? payload.message
+                    : payload.title.trimmed() + QStringLiteral(" · ") + payload.message;
+                const int durationMs = qBound(1000, payload.durationSeconds * 1000, 300000);
+                const bool barEnabled = ConfigManager::instance().config().courseBarConfig.enable && courseBar;
+
+                if (payload.displayMode == QStringLiteral("fullscreen")) {
+                    if (fullscreenReminder_)
+                        fullscreenReminder_->showReminder(payload.deliveryId, title, payload.message, durationMs);
+                } else {
+                    const bool wantBar = payload.displayMode == QStringLiteral("course_bar") ||
+                                         payload.displayMode == QStringLiteral("both");
+                    const bool wantTray = payload.displayMode == QStringLiteral("tray") ||
+                                          payload.displayMode == QStringLiteral("both") ||
+                                          (wantBar && !barEnabled);
+                    if (wantBar && barEnabled) {
+                        ReminderNotification item;
+                        item.key = QStringLiteral("remote/") + payload.deliveryId;
+                        item.occurrence = item.key;
+                        item.text = bannerText;
+                        item.durationMs = durationMs;
+                        item.isRemote = true;
+                        courseBar->showReminder(item);
+                    }
+                    if (wantTray && trayIcon_)
+                        trayIcon_->showMessage(title, payload.message, QSystemTrayIcon::Information, durationMs);
+                }
+
+                if (!payload.soundEnabled && !payload.ttsEnabled) {
+                    if (cloud_) cloud_->reportRemoteReminderResult(payload.deliveryId, QStringLiteral("applied"));
+                    return;
+                }
+                AudioService::RemoteNoticeAudio audio;
+                audio.soundEnabled = payload.soundEnabled;
+                audio.sound = payload.sound;
+                audio.soundVolume = payload.soundVolume;
+                audio.ttsEnabled = payload.ttsEnabled;
+                audio.ttsVolume = payload.ttsVolume;
+                audio.edgeEnabled = payload.edgeEnabled;
+                audio.edgeVoice = payload.edgeVoice;
+                audio.voice = payload.voice;
+                audio.rate = payload.rate;
+                audio.pitch = payload.pitch;
+                const QString spoken = payload.ttsText.trimmed().isEmpty() ? payload.message : payload.ttsText;
+                QPointer<CloudSyncService> cloudGuard(cloud_.get());
+                const QString deliveryId = payload.deliveryId;
+                audio_->playRemoteNotice(deliveryId, audio, spoken,
+                    [cloudGuard, deliveryId](const QString& note, bool) {
+                        if (cloudGuard)
+                            cloudGuard->reportRemoteReminderResult(deliveryId, QStringLiteral("applied"), note);
+                    });
+            });
     connect(cloud_.get(), &CloudSyncService::cloudProfileUpdated, this, [this] {
         if (settingsWindow_) settingsWindow_->refreshProfiles();
     });
@@ -366,6 +428,12 @@ void AppComposer::dropInstances()
     agent_.reset();
     windowInterception_.reset();
     profileEditorWindow_.reset();
+    if (unlockDialog_) {
+        unlockDialog_->disconnect(this);
+        unlockDialog_->close();
+        unlockDialog_->deleteLater();
+        unlockDialog_.clear();
+    }
     trayMenu_.reset();
     trayIcon_.reset();
     courseBar.reset();
@@ -373,6 +441,7 @@ void AppComposer::dropInstances()
     pluginUi_.reset();
     plugins_.reset();
     audio_.reset();
+    fullscreenReminder_.reset();
     desktopCountdown_.reset();
     ConfigManager::instance().save();
     ProfileManager::instance().save();
@@ -391,7 +460,7 @@ void AppComposer::showOnboarding()
     if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
     if (!onboarding_) {
         onboarding_ = std::make_unique<OnboardingController>(
-            [this] { showTrayMenu(); return trayMenu_.get(); },
+            [this] { openTrayMenu(trayIcon_ ? trayIcon_->geometry() : QRect()); return trayMenu_.get(); },
             [this] { showProfileEditorWindow(); return profileEditorWindow_.get(); },
             [this]() -> SettingsWindow* {
                 if (settingsWindow_ && (settingsWindow_->hasUnsavedInput() || settingsWindow_->hasPendingOperations()))
@@ -415,61 +484,130 @@ void AppComposer::showOnboarding()
     onboarding_->start(courseBar.get(), profileEditorWindow_.get());
 }
 
+void AppComposer::requestUnlock(const QRect& anchor,
+                                const QString& title,
+                                const QString& message,
+                                std::function<void()> onAccepted,
+                                std::function<void()> onRejected)
+{
+    if (unlockDialog_) {
+        unlockDialog_->raise();
+        unlockDialog_->activateWindow();
+        return;
+    }
+    auto* dialog = new PasswordPromptDialog(title, message, tr("解锁"));
+    dialog->setValidator([](const QString& input) {
+        if (input.isEmpty()) return AppComposer::tr("请输入密码");
+        if (!PasswordProtection::verify(ConfigManager::instance().config().passwordProtectionConfig, input))
+            return AppComposer::tr("密码错误，请重试");
+        return QString();
+    });
+    unlockDialog_ = dialog;
+    connect(dialog, &QDialog::finished, this,
+            [this, dialog, onAccepted = std::move(onAccepted), onRejected = std::move(onRejected)](int result) mutable {
+        if (unlockDialog_ == dialog) unlockDialog_.clear();
+        dialog->deleteLater();
+        if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
+        if (result == QDialog::Accepted) {
+            if (onAccepted) onAccepted();
+        } else if (onRejected) {
+            onRejected();
+        }
+    });
+    dialog->positionNear(anchor);
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+}
+
+void AppComposer::ensureTrayMenu()
+{
+    if (trayMenu_) return;
+    trayMenu_ = std::make_unique<TaskbarTrayMenu>();
+    trayMenu_->setTrayMenuConfig(ConfigManager::instance().config().trayMenuConfig);
+    trayMenu_->setUnlockValidator([](const QString& input) {
+        if (input.isEmpty()) return AppComposer::tr("请输入密码");
+        if (!PasswordProtection::verify(ConfigManager::instance().config().passwordProtectionConfig, input))
+            return AppComposer::tr("密码错误，请重试");
+        return QString();
+    });
+    connect(trayMenu_.get(), &TaskbarTrayMenu::unlocked, this, [this] {
+        refreshScheduleMenu();
+        if (!pendingScheduleError_.isEmpty())
+            trayMenu_->showScheduleError(std::exchange(pendingScheduleError_, {}));
+    });
+    connect(&ConfigManager::instance(), &ConfigManager::trayMenuChanged, trayMenu_.get(), [this] {
+        if (trayMenu_) trayMenu_->setTrayMenuConfig(ConfigManager::instance().config().trayMenuConfig);
+    });
+    connect(trayMenu_.get(), &TaskbarTrayMenu::trayMenuConfigSaveRequested, this,
+            [this](const TrayMenuConfig& trayConfig) {
+        auto candidate = ConfigManager::instance().config();
+        candidate.trayMenuConfig = trayConfig;
+        QString error;
+        if (!ConfigManager::instance().commit(candidate, &error)) {
+            if (trayMenu_) trayMenu_->showLayoutSaveError(error);
+            return;
+        }
+        if (trayMenu_) trayMenu_->confirmLayoutSaved(candidate.trayMenuConfig);
+    });
+    auto refreshButtons = [this] { trayMenu_->setPluginButtons(plugins_->panelButtons()); };
+    connect(plugins_.get(), &PluginManager::panelChanged, trayMenu_.get(), refreshButtons);
+    connect(plugins_.get(), &PluginManager::contributionsChanged, trayMenu_.get(), refreshButtons);
+    refreshButtons();
+    connect(trayMenu_.get(), &TaskbarTrayMenu::pluginButtonRequested, this,
+            [this](const QString& plugin, const QString& id, quint64 generation, bool keepOpen) {
+        const auto error = plugins_->clickPanelButton(plugin, id, generation);
+        if (!error.isEmpty()) emit plugins_->notification(tr("插件快捷方式"), error.value("message").toString());
+        if (keepOpen) openTrayMenu(trayIcon_ ? trayIcon_->geometry() : QRect());
+    });
+    connect(trayMenu_.get(), &TaskbarTrayMenu::pluginsRequested, this, &AppComposer::showPluginCenter);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::settingsRequested, this, &AppComposer::showSettingsWindow);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::agentRequested, this, &AppComposer::showAgentWindow);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::profileEditorRequested, this, &AppComposer::showProfileEditorWindow);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::weekScheduleRequested, this, &AppComposer::selectWeekSchedule);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::swapWindowRequested, this, &AppComposer::showSwapWindow);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::rescheduleWindowRequested, this, &AppComposer::showRescheduleWindow);
+    connect(trayMenu_.get(), &TaskbarTrayMenu::restartRequested, this, [this] {
+        requestExit(TaskbarTrayMenu::RestartExitCode);
+    });
+    connect(trayMenu_.get(), &TaskbarTrayMenu::quitRequested, this, [this] {
+        if (update_->readyToInstallOnQuit()) update_->installOnQuit();
+        else requestExit(0);
+    });
+    trayMenu_->setUpdateOnQuit(update_->readyToInstallOnQuit());
+}
+
 void AppComposer::showTrayMenu()
 {
     if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
-    if (!trayMenu_) {
-        trayMenu_ = std::make_unique<TaskbarTrayMenu>();
-        trayMenu_->setTrayMenuConfig(ConfigManager::instance().config().trayMenuConfig);
-        connect(&ConfigManager::instance(), &ConfigManager::trayMenuChanged, trayMenu_.get(), [this] {
-            if (trayMenu_) trayMenu_->setTrayMenuConfig(ConfigManager::instance().config().trayMenuConfig);
-        });
-        connect(trayMenu_.get(), &TaskbarTrayMenu::trayMenuConfigSaveRequested, this,
-                [this](const TrayMenuConfig& trayConfig) {
-            auto candidate = ConfigManager::instance().config();
-            candidate.trayMenuConfig = trayConfig;
-            QString error;
-            if (!ConfigManager::instance().commit(candidate, &error)) {
-                if (trayMenu_) trayMenu_->showLayoutSaveError(error);
-                return;
-            }
-            if (trayMenu_) trayMenu_->confirmLayoutSaved(candidate.trayMenuConfig);
-        });
-        auto refreshButtons = [this] { trayMenu_->setPluginButtons(plugins_->panelButtons()); };
-        connect(plugins_.get(), &PluginManager::panelChanged, trayMenu_.get(), refreshButtons);
-        connect(plugins_.get(), &PluginManager::contributionsChanged, trayMenu_.get(), refreshButtons);
-        refreshButtons();
-        connect(trayMenu_.get(), &TaskbarTrayMenu::pluginButtonRequested, this,
-                [this](const QString& plugin, const QString& id, quint64 generation, bool keepOpen) {
-            const auto error = plugins_->clickPanelButton(plugin, id, generation);
-            if (!error.isEmpty()) emit plugins_->notification(tr("插件快捷方式"), error.value("message").toString());
-            if (keepOpen) showTrayMenu();
-        });
-        connect(trayMenu_.get(), &TaskbarTrayMenu::pluginsRequested, this, &AppComposer::showPluginCenter);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::settingsRequested, this, &AppComposer::showSettingsWindow);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::agentRequested, this, &AppComposer::showAgentWindow);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::profileEditorRequested, this, &AppComposer::showProfileEditorWindow);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::weekScheduleRequested, this, &AppComposer::selectWeekSchedule);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::swapWindowRequested, this, &AppComposer::showSwapWindow);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::rescheduleWindowRequested, this, &AppComposer::showRescheduleWindow);
-        connect(trayMenu_.get(), &TaskbarTrayMenu::restartRequested, this, [this] {
-            requestExit(TaskbarTrayMenu::RestartExitCode);
-        });
-        connect(trayMenu_.get(), &TaskbarTrayMenu::quitRequested, this, [this] {
-            if (update_->readyToInstallOnQuit()) update_->installOnQuit();
-            else requestExit(0);
-        });
-        trayMenu_->setUpdateOnQuit(update_->readyToInstallOnQuit());
+    const QRect anchor = trayIcon_ ? trayIcon_->geometry() : QRect();
+    if (ConfigManager::instance().config().passwordProtectionConfig.enabled &&
+        (!trayMenu_ || !trayMenu_->isVisible() || trayMenu_->isHiding() || trayMenu_->isLocked())) {
+        if (unlockDialog_) {
+            unlockDialog_->raise();
+            unlockDialog_->activateWindow();
+            return;
+        }
+        ensureTrayMenu();
+        trayMenu_->showLockedMenu(anchor);
+        return;
     }
+    openTrayMenu(anchor);
+}
+
+void AppComposer::openTrayMenu(const QRect& anchor)
+{
+    if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
+    ensureTrayMenu();
     refreshScheduleMenu();
     if (!pendingScheduleError_.isEmpty())
         trayMenu_->showScheduleError(std::exchange(pendingScheduleError_, {}));
-    trayMenu_->showMenu(trayIcon_->geometry());
+    trayMenu_->showMenu(anchor);
 }
 
 void AppComposer::showScheduleError(const QString& message)
 {
-    if (trayMenu_) trayMenu_->showScheduleError(message);
+    if (trayMenu_ && !trayMenu_->isLocked()) trayMenu_->showScheduleError(message);
     else pendingScheduleError_ = message;
 }
 
@@ -518,6 +656,48 @@ QString AppComposer::openPluginPackage(const QString &path, std::function<QStrin
     if (!initialized_ || exitAccepted_ || checkingExit_ || restartPreparing_ || restartAccepted_ ||
         pluginExitGuardPending_ || pluginExitGuardReady_)
         return tr("应用正在启动、退出或重启，请稍后重试");
+    if (ConfigManager::instance().config().passwordProtectionConfig.enabled &&
+        (!pluginCenter_ || !pluginCenter_->isVisible())) {
+        if (unlockDialog_) {
+            unlockDialog_->raise();
+            unlockDialog_->activateWindow();
+            return tr("请先完成当前的密码验证");
+        }
+        if (trayMenu_ && trayMenu_->isLocked()) trayMenu_->hideMenu();
+        const QRect anchor = trayIcon_ ? trayIcon_->geometry() : QRect();
+        auto sharedCompletion = std::make_shared<std::function<void(const QJsonObject &, const QString &)>>(
+            std::move(completion));
+        requestUnlock(
+            anchor,
+            tr("解锁以安装插件包"),
+            tr("已启用密码保护，请输入密码以打开插件中心并安装插件包。"),
+            [this, path, guard = std::move(guard), sharedCompletion]() mutable {
+                if (!initialized_ || exitAccepted_ || checkingExit_ || restartPreparing_ || restartAccepted_ ||
+                    pluginExitGuardPending_ || pluginExitGuardReady_) {
+                    const QString message = AppComposer::tr("应用正在启动、退出或重启，请稍后重试");
+                    if (*sharedCompletion) (*sharedCompletion)({}, message);
+                    else QMessageBox::information(nullptr, AppComposer::tr("无法打开插件包"), message);
+                    return;
+                }
+                showPluginCenter();
+                const QString error = pluginCenter_->queuePackage(
+                    path,
+                    std::move(guard),
+                    [sharedCompletion](const QJsonObject& result, const QString& failure) {
+                        if (*sharedCompletion) (*sharedCompletion)(result, failure);
+                    });
+                if (!error.isEmpty()) {
+                    if (*sharedCompletion) (*sharedCompletion)({}, error);
+                    else QMessageBox::information(nullptr, AppComposer::tr("无法打开插件包"), error);
+                }
+            },
+            [sharedCompletion] {
+                if (*sharedCompletion)
+                    (*sharedCompletion)(QJsonObject{{QStringLiteral("status"), QStringLiteral("cancelled")}},
+                                        AppComposer::tr("已取消密码验证"));
+            });
+        return {};
+    }
     showPluginCenter();
     return pluginCenter_->queuePackage(path, std::move(guard), std::move(completion));
 }

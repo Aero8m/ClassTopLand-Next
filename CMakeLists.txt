@@ -66,6 +66,8 @@ add_library(classtopland_core STATIC
         src/Core/Model/ReminderConfig.cpp
         src/Core/Model/ReminderConfig.h
         src/Core/Model/TrayMenuConfig.h
+        src/Core/Model/PasswordProtectionConfig.cpp
+        src/Core/Model/PasswordProtectionConfig.h
         src/Core/Reminders/ReminderService.cpp
         src/Core/Reminders/ReminderService.h
         src/Core/ProfileValidation/ProfileOperations.cpp
@@ -250,6 +252,8 @@ add_executable(ClassTopLand-Next
         src/Core/CloudSync/CloudOperations.h
         src/Core/CloudSync/CloudPower.cpp
         src/Core/CloudSync/CloudPower.h
+        src/Core/CloudSync/CloudRemoteReminder.cpp
+        src/Core/CloudSync/CloudRemoteReminder.h
         src/Core/CloudSync/CloudScreen.cpp
         src/Core/CloudSync/CloudScreen.h
         src/Core/CloudSync/CloudStateStore.cpp
@@ -292,6 +296,10 @@ add_executable(ClassTopLand-Next
 
         src/Ui/UiWidgets.cpp
         src/Ui/UiWidgets.h
+        src/Ui/PasswordPromptDialog.cpp
+        src/Ui/PasswordPromptDialog.h
+        src/Ui/FullscreenReminderOverlay.cpp
+        src/Ui/FullscreenReminderOverlay.h
         src/ProfileEditWindow/ProfileEditWindow.cpp
         src/ProfileEditWindow/ProfileEditWindow.h
         src/ProfileEditWindow/tabs/ProfileInfoTab.cpp
@@ -327,6 +335,8 @@ add_executable(ClassTopLand-Next
         src/SettingsWindow/tabs/ProfileSettingsTab.h
         src/SettingsWindow/tabs/WindowInterceptionSettingsTab.cpp
         src/SettingsWindow/tabs/WindowInterceptionSettingsTab.h
+        src/SettingsWindow/tabs/PasswordProtectionSettingsTab.cpp
+        src/SettingsWindow/tabs/PasswordProtectionSettingsTab.h
 
         src/TaskbarTrayMenu/TaskbarTrayMenu.cpp
         src/TaskbarTrayMenu/TaskbarTrayMenu.h

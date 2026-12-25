@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CloudApi.h"
+#include "CloudRemoteReminder.h"
 #include "CloudStateStore.h"
 #include "CloudTypes.h"
 
@@ -47,6 +48,7 @@ public:
     void setPluginManager(PluginManager* plugins);
     bool setPluginInstallAllowed(bool allowed, QString* error = nullptr);
     bool recordUpdateHandoff(const QString& installerPath, QString* error);
+    void reportRemoteReminderResult(const QString& deliveryId, const QString& status, const QString& reason = {});
 
     // Loads the private state, takes the single-instance lock and schedules the
     // first sync. Configuration errors never abort application startup.
@@ -77,6 +79,7 @@ signals:
     void cloudProfileUpdated();
     void cloudProfileSwitchRequested(const QString& profileId);
     void managedNotification(const QString& message);
+    void remoteReminderReceived(const RemoteReminderPayload& payload);
 
 private:
     using Step = std::function<void()>;
@@ -135,6 +138,7 @@ private:
     CloudStateStore store_;
     CloudApi* api_;
     std::unique_ptr<CloudScreen> screen_;
+    std::unique_ptr<CloudRemoteReminder> remoteReminder_;
     QTimer* timer_ = nullptr;
     Cloud::State state_;
     Cloud::Status status_ = Cloud::Status::Unbound;
@@ -163,6 +167,7 @@ private:
     bool qtScreenSnapshotsEnabled_ = false;
     bool qtUpdateEnabled_ = false;
     bool qtPluginInstallEnabled_ = false;
+    bool qtRemoteRemindersEnabled_ = false;
     bool bootProbeStarted_ = false;
     QString powerBootId_;
     AutomationService* automation_ = nullptr;

@@ -9,6 +9,7 @@
 #include <QTextToSpeech>
 #include <QTimer>
 #include <algorithm>
+#include <memory>
 
 namespace {
 QString engine()
@@ -48,17 +49,19 @@ void AudioService::reminder(const QString& key, const ReminderAudio& a, int inde
     if (!t.soundEnabled && !t.ttsEnabled) return;
     if (!key.isEmpty()) {
         stopPreview();
-        if (active_ && !queue_.first().owner.isEmpty()) finish({}, true);
+        if (active_ && queue_.first().source == Source::Plugin) finish({}, true);
     }
     // Keep a reminder's sound and speech together, ahead of waiting plugins.
     int pos = 0;
-    while (pos < queue_.size() && queue_[pos].owner.isEmpty()) ++pos;
+    while (pos < queue_.size() && (queue_[pos].source == Source::Reminder || queue_[pos].source == Source::Remote))
+        ++pos;
     if (active_ && pos == 0) ++pos;
+    const Source source = key.isEmpty() ? Source::Preview : Source::Reminder;
     if (t.soundEnabled) {
         Clip clip;
         clip.volume = a.soundVolume;
         clip.file = t.sound == QStringLiteral("custom") ? t.customFile : builtin(t.sound);
-        queue_.insert(pos++, Job{{}, key, clip, {}});
+        queue_.insert(pos++, Job{source, {}, key, clip, {}});
     }
     if (t.ttsEnabled && !text.trimmed().isEmpty()) {
         Clip clip;
@@ -81,16 +84,154 @@ void AudioService::reminder(const QString& key, const ReminderAudio& a, int inde
                         clip.data = data;
                         clip.text.clear();
                     }
-                    queue_.append(Job{{}, {}, clip, {}});
+                    queue_.append(Job{Source::Preview, {}, {}, clip, {}});
                     pump();
                 });
                 pump();
                 return;
             }
         }
-        queue_.insert(pos, Job{{}, key, clip, {}});
+        queue_.insert(pos, Job{source, {}, key, clip, {}});
     }
     pump();
+}
+
+void AudioService::playRemoteNotice(const QString& key, const RemoteNoticeAudio& a,
+                                    const QString& text, Completion done)
+{
+    stopRemote(key);
+    const bool wantSound = a.soundEnabled && !builtin(a.sound).isEmpty();
+    const bool wantSpeech = a.ttsEnabled && !text.trimmed().isEmpty();
+    if (!wantSound && !wantSpeech) {
+        if (done) done({}, false);
+        return;
+    }
+    stopPreview();
+    if (active_ && queue_.first().source == Source::Plugin) finish({}, true);
+
+    const QString owner = QStringLiteral("@remote/") + key;
+    struct Batch {
+        bool canceled = false;
+        bool soundDone = false;
+        bool speechQueued = false;
+        bool speechDone = false;
+        bool reported = false;
+        QString soundError;
+        QString fallbackNote;
+        QString speechError;
+        Completion done;
+    };
+    auto batch = std::make_shared<Batch>();
+    batch->soundDone = !wantSound;
+    batch->speechDone = !wantSpeech;
+    batch->done = std::move(done);
+
+    const auto settle = [this, key, batch](bool canceled) {
+        if (batch->reported) return;
+        if (!canceled && (!batch->soundDone || !batch->speechDone)) return;
+        batch->reported = true;
+        remoteDone_.remove(key);
+        QStringList notes;
+        if (!batch->soundError.isEmpty()) notes.append(QStringLiteral("sound_failed: ") + batch->soundError);
+        if (!batch->speechError.isEmpty()) notes.append(QStringLiteral("tts_failed: ") + batch->speechError);
+        else if (!batch->fallbackNote.isEmpty()) notes.append(batch->fallbackNote);
+        if (batch->done) batch->done(canceled ? QString() : notes.join(QStringLiteral("; ")), canceled);
+    };
+
+    remoteDone_.insert(key, [batch, settle](const QString&, bool canceled) {
+        if (canceled) {
+            batch->canceled = true;
+            settle(true);
+        }
+    });
+
+    int pos = 0;
+    while (pos < queue_.size() && (queue_[pos].source == Source::Reminder || queue_[pos].source == Source::Remote))
+        ++pos;
+    if (active_ && pos == 0) ++pos;
+
+    if (wantSound) {
+        Clip clip;
+        clip.volume = qBound(0, a.soundVolume, 100);
+        clip.file = builtin(a.sound);
+        queue_.insert(pos++, Job{Source::Remote, owner, key, clip, [batch, settle](const QString& err, bool canceled) {
+            if (canceled || batch->canceled) return settle(true);
+            batch->soundDone = true;
+            batch->soundError = err;
+            settle(false);
+        }});
+    }
+
+    if (wantSpeech) {
+        Clip speechClip;
+        speechClip.text = text;
+        speechClip.voice = a.voice;
+        speechClip.volume = qBound(0, a.ttsVolume, 100);
+        speechClip.rate = qBound(-1.0, a.rate, 1.0);
+        speechClip.pitch = qBound(-1.0, a.pitch, 1.0);
+        const auto enqueueSpeech = [this, owner, key, batch, settle](const Clip& clip) {
+            if (batch->canceled || batch->speechQueued) return;
+            batch->speechQueued = true;
+            int insertPos = 0;
+            while (insertPos < queue_.size() &&
+                   (queue_[insertPos].source == Source::Reminder || queue_[insertPos].source == Source::Remote)) {
+                ++insertPos;
+            }
+            if (active_ && insertPos == 0) ++insertPos;
+            // Keep speech directly after its own sound job when still queued/playing.
+            for (int i = 0; i < queue_.size(); ++i) {
+                if (queue_[i].source == Source::Remote && queue_[i].key == key) {
+                    insertPos = i + 1;
+                    break;
+                }
+            }
+            queue_.insert(insertPos, Job{Source::Remote, owner, key, clip,
+                [batch, settle](const QString& err, bool canceled) {
+                    if (canceled || batch->canceled) return settle(true);
+                    batch->speechDone = true;
+                    batch->speechError = err;
+                    settle(false);
+                }});
+            pump();
+        };
+
+        if (cache_ && a.edgeEnabled) {
+            const SpeechRequest request{text, a.edgeVoice, speechClip.rate, speechClip.pitch};
+            const QByteArray cached = cache_->lookup(request, true);
+            if (!cached.isEmpty()) {
+                speechClip.data = cached;
+                speechClip.text.clear();
+                enqueueSpeech(speechClip);
+            } else {
+                // Start sound immediately while Edge TTS synthesizes in parallel.
+                pump();
+                cache_->fetch(owner, request, [batch, speechClip, enqueueSpeech](
+                        const QByteArray& data, const QString& err, bool canceled) mutable {
+                    if (canceled || batch->canceled) return;
+                    if (!data.isEmpty()) {
+                        speechClip.data = data;
+                        speechClip.text.clear();
+                    } else {
+                        batch->fallbackNote = QStringLiteral("tts_fallback: ") +
+                            (err.isEmpty() ? QStringLiteral("在线语音合成失败") : err);
+                    }
+                    enqueueSpeech(speechClip);
+                }, 6000, true);
+                return;
+            }
+        } else {
+            enqueueSpeech(speechClip);
+        }
+    }
+    pump();
+}
+
+void AudioService::stopRemote(const QString& key)
+{
+    if (key.isEmpty()) return;
+    if (cache_) cache_->cancel(QStringLiteral("@remote/") + key);
+    cancel([&](const Job& job) { return job.source == Source::Remote && job.key == key; });
+    if (auto notify = remoteDone_.take(key)) notify({}, true);
 }
 
 void AudioService::playPlugin(const QString& owner, Clip clip, Completion done)
@@ -113,7 +254,7 @@ void AudioService::playPlugin(const QString& owner, Clip clip, Completion done)
                     clip.data = data;
                     clip.text.clear();
                 }
-                queue_.append(Job{owner, {}, std::move(clip), std::move(done)});
+                queue_.append(Job{Source::Plugin, owner, {}, std::move(clip), std::move(done)});
                 pump();
             });
             return;
@@ -122,7 +263,7 @@ void AudioService::playPlugin(const QString& owner, Clip clip, Completion done)
         done(QStringLiteral("CACHE_MISS"), false);
         return;
     }
-    queue_.append(Job{owner, {}, std::move(clip), std::move(done)});
+    queue_.append(Job{Source::Plugin, owner, {}, std::move(clip), std::move(done)});
     pump();
 }
 
@@ -130,7 +271,7 @@ QString AudioService::state(const QString& owner) const
 {
     if (cache_ && cache_->pending(owner)) return QStringLiteral("queued");
     for (int i = 0; i < queue_.size(); ++i)
-        if (queue_[i].owner == owner)
+        if (queue_[i].source == Source::Plugin && queue_[i].owner == owner)
             return !i && active_ ? QStringLiteral("playing") : QStringLiteral("queued");
     return QStringLiteral("idle");
 }
@@ -147,20 +288,20 @@ void AudioService::cancel(const std::function<bool(const Job&)>& matches)
 void AudioService::stopPlugin(const QString& owner)
 {
     if (cache_) cache_->cancel(owner);
-    if (!owner.isEmpty()) cancel([&](const Job& job) { return job.owner == owner; });
+    if (!owner.isEmpty()) cancel([&](const Job& job) { return job.source == Source::Plugin && job.owner == owner; });
 }
 
 void AudioService::stopPreview()
 {
     if (cache_) cache_->cancel(QStringLiteral("@preview"));
-    cancel([](const Job& job) { return job.owner.isEmpty() && job.key.isEmpty(); });
+    cancel([](const Job& job) { return job.source == Source::Preview; });
 }
 
 void AudioService::invalidate(const QStringList& keys)
 {
     if (keys.contains(QStringLiteral("*"))) stopPreview();
     cancel([&](const Job& job) {
-        return job.owner.isEmpty() && (keys.contains(QStringLiteral("*")) || keys.contains(job.key));
+        return job.source == Source::Reminder && (keys.contains(QStringLiteral("*")) || keys.contains(job.key));
     });
 }
 

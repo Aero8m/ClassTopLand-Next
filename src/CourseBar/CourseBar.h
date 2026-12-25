@@ -54,6 +54,7 @@ private:
         QString reminderKey;
         quint64 reminderRevision = 0;
         int durationMs = 5000;
+        bool isRemote = false;
     };
     enum class NotificationPhase { Hidden, Entering, Holding, Leaving };
 

@@ -6,12 +6,14 @@
 #include"../../CourseBar/CourseBar.h"
 #include<QDir>
 #include<QMessageBox>
+#include <QPointer>
 #include <QTimer>
 #include <memory>
 #include <functional>
 #include <optional>
 
 class TaskbarTrayMenu;
+class PasswordPromptDialog;
 class OnboardingController;
 class SettingsWindow;
 class AgentWindow;
@@ -30,6 +32,7 @@ class PluginManager;
 class PluginUiHost;
 class CourseBarComponentRegistry;
 class CloudSyncService;
+class FullscreenReminderOverlay;
 class UpdateService;
 struct UpdateInstaller;
 
@@ -64,6 +67,7 @@ public:
 
 private slots:
     void showTrayMenu();
+    void openTrayMenu(const QRect& anchor);
     void showOnboarding();
     void requestExit(int exitCode);
     void showSettingsWindow();
@@ -83,6 +87,12 @@ private:
     std::function<QString()> pendingRestore_, acceptedRestore_;
     bool initInstances();
     void dropInstances();
+    void ensureTrayMenu();
+    void requestUnlock(const QRect& anchor,
+                       const QString& title,
+                       const QString& message,
+                       std::function<void()> onAccepted,
+                       std::function<void()> onRejected = {});
     void showScheduleError(const QString& message);
     AgentService* agentService();
     void createSettingsWindow();
@@ -127,12 +137,14 @@ private:
     std::unique_ptr<CourseBarComponentRegistry> componentRegistry_;
     std::unique_ptr<CourseBar> courseBar;
     std::unique_ptr<DesktopCountdown> desktopCountdown_;
+    std::unique_ptr<FullscreenReminderOverlay> fullscreenReminder_;
     std::unique_ptr<CloudSyncService> cloud_;
     std::unique_ptr<ReminderService> reminders_;
     std::unique_ptr<AutomationService> automation_;
     std::unique_ptr<WindowInterceptionService> windowInterception_;
     std::unique_ptr<QSystemTrayIcon> trayIcon_;
     std::unique_ptr<TaskbarTrayMenu> trayMenu_;
+    QPointer<PasswordPromptDialog> unlockDialog_;
     std::unique_ptr<OnboardingController> onboarding_;
     QString pendingScheduleError_;
     std::unique_ptr<UpdateService> update_;

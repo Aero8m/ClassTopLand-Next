@@ -12,10 +12,13 @@
 #include <ElaLineEdit.h>
 #include <ElaWindow.h>
 #include "src/Ui/UiWidgets.h"
+#include "src/Ui/PasswordPromptDialog.h"
 #include "src/Core/DataMigration/BackupArchive.h"
 #include "BuildInfo.h"
 #include "src/Core/AppComposer/AppComposer.h"
 #include "src/Core/Logger/Logger.h"
+#include "src/Core/Model/PasswordProtectionConfig.h"
+#include "src/Core/ThemeManager/ThemeManager.h"
 #include "src/Core/Plugins/PluginPackageArchive.h"
 #include "src/Core/Plugins/PluginPreview.h"
 #include "src/TaskbarTrayMenu/TaskbarTrayMenu.h"
@@ -23,6 +26,11 @@
 #include "src/Utils/SingleInstance/PluginPackageChannel.h"
 #include "src/Utils/UiAccess/UiAccess.h"
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
 #include "src/Utils/Update/UpdatePlatform.h"
 #endif
 
@@ -76,10 +84,89 @@ std::optional<int> acquireInstance(SingleInstance& instance, const QString &data
 }
 }
 
+QStringList rawCommandLineArgs(int argc, char* argv[])
+{
+#ifdef Q_OS_WIN
+    int wideArgc = 0;
+    const std::unique_ptr<wchar_t*, decltype(&LocalFree)> wideArgv(
+        CommandLineToArgvW(GetCommandLineW(), &wideArgc), LocalFree);
+    if (wideArgv) {
+        QStringList args;
+        args.reserve(wideArgc);
+        for (int index = 0; index < wideArgc; ++index)
+            args.append(QString::fromWCharArray(wideArgv.get()[index]));
+        return args;
+    }
+#endif
+    QStringList args;
+    args.reserve(argc);
+    for (int index = 0; index < argc; ++index)
+        args.append(QString::fromLocal8Bit(argv[index]));
+    return args;
+}
+
+int runUninstallPasswordCheck(int argc, char* argv[])
+{
+    const QStringList args = rawCommandLineArgs(argc, argv);
+    QString dataDirectory = DATA_PATH;
+    bool silentCheck = false;
+    for (int index = 1; index < args.size(); ++index) {
+        const auto& arg = args.at(index);
+        if (arg == QStringLiteral("--verify-uninstall-password")) continue;
+        if (arg == QStringLiteral("--silent-check")) {
+            silentCheck = true;
+            continue;
+        }
+        if (arg == QStringLiteral("--data-dir")) {
+            if (index + 1 >= args.size()) return 0;
+            dataDirectory = args.at(++index);
+            continue;
+        }
+    }
+
+    const QString configPath = QDir(dataDirectory).filePath(QStringLiteral("MainConfig.json"));
+    QFile file(configPath);
+    if (!file.exists()) return 0;
+    if (!file.open(QIODevice::ReadOnly)) return 0;
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (file.error() != QFileDevice::NoError || parseError.error != QJsonParseError::NoError || !document.isObject())
+        return 0;
+
+    Config config;
+    if (!ConfigManager::decode(document.object(), config)) return 0;
+    if (!config.passwordProtectionConfig.enabled) return 0;
+    if (silentCheck) return 1;
+
+    QApplication app(argc, argv);
+    ApplicationServices services;
+    QApplication::setApplicationName(QStringLiteral("ClassTopLand Next"));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/icon.png")));
+    eApp->init();
+    ConfigManager::instance().config() = config;
+    ThemeManager::instance().applyConfiguredTheme();
+
+    PasswordPromptDialog dialog(
+        QStringLiteral("验证卸载密码"),
+        QStringLiteral("ClassTopLand Next 已启用密码保护，请输入密码以继续卸载。"),
+        QStringLiteral("验证并卸载"));
+    dialog.setValidator([&config](const QString& input) {
+        if (input.isEmpty()) return QStringLiteral("请输入密码");
+        if (!PasswordProtection::verify(config.passwordProtectionConfig, input))
+            return QStringLiteral("密码错误，请重试");
+        return QString();
+    });
+    dialog.positionNear({});
+    return dialog.exec() == QDialog::Accepted ? 0 : 1;
+}
+
 int main(int argc, char* argv[])
 {
-    for (int index = 1; index < argc; ++index)
-        if (QString::fromLocal8Bit(argv[index]) == QStringLiteral("--plugin-preview")) return runPluginPreview(argc, argv);
+    for (int index = 1; index < argc; ++index) {
+        const QString arg = QString::fromLocal8Bit(argv[index]);
+        if (arg == QStringLiteral("--plugin-preview")) return runPluginPreview(argc, argv);
+        if (arg == QStringLiteral("--verify-uninstall-password")) return runUninstallPasswordCheck(argc, argv);
+    }
     Logger::instance().addConsoleOutput();
     const auto previousHandler = qInstallMessageHandler(Logger::handleQtMessage);
     const auto restoreHandler = qScopeGuard([previousHandler] { qInstallMessageHandler(previousHandler); });

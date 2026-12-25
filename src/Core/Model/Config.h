@@ -8,6 +8,7 @@
 #include "PluginConfig.h"
 #include "ReminderConfig.h"
 #include "TrayMenuConfig.h"
+#include "PasswordProtectionConfig.h"
 inline bool validProfileId(const QString& id)
 {
     return !id.trimmed().isEmpty() && id != QStringLiteral(".") && id != QStringLiteral("..") &&
@@ -26,6 +27,7 @@ struct Config
     QJsonObject agentConfig;
     ReminderConfig reminderConfig;
     TrayMenuConfig trayMenuConfig;
+    PasswordProtectionConfig passwordProtectionConfig;
     bool automaticUpdates = false;
     QString switchedProfile;
 };

@@ -145,6 +145,7 @@ bool validate(const Config& config, QString* error)
         (!config.switchedProfile.isEmpty() && !validProfileId(config.switchedProfile)))
         return fail(error, QStringLiteral("Invalid profile file name"));
     if (!Reminders::validate(config.reminderConfig, error)) return false;
+    if (!PasswordProtection::validate(config.passwordProtectionConfig, error)) return false;
     const auto& countdown = config.desktopCountdownConfig;
     if (countdown.enable && !countdown.targetDateTime.isValid())
         return fail(error, QStringLiteral("config.desktopCountdownConfig.targetDateTime must be valid when enabled"));
@@ -263,6 +264,12 @@ QJsonObject toJson(const Config& config)
         {QStringLiteral("sections"), trayEntriesToJson(config.trayMenuConfig.sections)},
         {QStringLiteral("shortcuts"), trayEntriesToJson(config.trayMenuConfig.shortcuts)},
         {QStringLiteral("pluginButtons"), trayEntriesToJson(config.trayMenuConfig.pluginButtons)}};
+    const QJsonObject passwordProtection{
+        {QStringLiteral("enabled"), config.passwordProtectionConfig.enabled},
+        {QStringLiteral("passwordSalt"), config.passwordProtectionConfig.enabled
+            ? config.passwordProtectionConfig.passwordSalt.toLower() : QString()},
+        {QStringLiteral("passwordHash"), config.passwordProtectionConfig.enabled
+            ? config.passwordProtectionConfig.passwordHash.toLower() : QString()}};
     return {{QStringLiteral("version"), kFormatVersion},
             {QStringLiteral("config"), QJsonObject{{QStringLiteral("profileName"), config.profileName},
                                                    {QStringLiteral("switchedProfile"), config.switchedProfile},
@@ -272,6 +279,7 @@ QJsonObject toJson(const Config& config)
                                                    {QStringLiteral("pluginConfig"), QJsonObject{{QStringLiteral("plugins"), plugins}, {QStringLiteral("recoveryNextStart"), config.pluginConfig.recoveryNextStart}}},
                                                    {QStringLiteral("desktopCountdownConfig"), desktopCountdown},
                                                    {QStringLiteral("trayMenuConfig"), trayMenu},
+                                                   {QStringLiteral("passwordProtectionConfig"), passwordProtection},
                                                    {QStringLiteral("courseBarConfig"), courseBar},
                                                    {QStringLiteral("appearanceConfig"), appearance},
                                                    {QStringLiteral("windowInterceptionConfig"),
@@ -475,6 +483,25 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
             !readTrayEntries(trayMenu, QStringLiteral("pluginButtons"), {},
                              true, config.trayMenuConfig.pluginButtons, error))
             return false;
+    }
+
+    const QJsonValue passwordValue = data.value(QStringLiteral("passwordProtectionConfig"));
+    if (!passwordValue.isUndefined()) {
+        const QString path = QStringLiteral("config.passwordProtectionConfig");
+        if (!passwordValue.isObject()) return fail(error, path + QStringLiteral(" must be an object"));
+        const QJsonObject password = passwordValue.toObject();
+        const auto enabled = password.value(QStringLiteral("enabled"));
+        const auto salt = password.value(QStringLiteral("passwordSalt"));
+        const auto hash = password.value(QStringLiteral("passwordHash"));
+        if (!enabled.isUndefined() && !enabled.isBool())
+            return fail(error, path + QStringLiteral(".enabled must be a boolean"));
+        if (!salt.isUndefined() && !salt.isString())
+            return fail(error, path + QStringLiteral(".passwordSalt must be a string"));
+        if (!hash.isUndefined() && !hash.isString())
+            return fail(error, path + QStringLiteral(".passwordHash must be a string"));
+        config.passwordProtectionConfig.enabled = enabled.toBool(false);
+        config.passwordProtectionConfig.passwordSalt = salt.toString().toLower();
+        config.passwordProtectionConfig.passwordHash = hash.toString().toLower();
     }
 
     // Version 1 configs written before course bar settings were added use model defaults.

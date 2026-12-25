@@ -14,8 +14,9 @@ class SpeechCache final : public QObject
 public:
     explicit SpeechCache(const QString& dataDirectory, CourseRefreshService* courses, QObject* parent);
     using Completion = std::function<void(QByteArray, QString, bool)>;
-    QByteArray lookup(const SpeechRequest& request);
-    void fetch(const QString& owner, const SpeechRequest& request, Completion done);
+    QByteArray lookup(const SpeechRequest& request, bool ignoreLocalSetting = false);
+    void fetch(const QString& owner, const SpeechRequest& request, Completion done,
+               int timeoutMs = 3000, bool ignoreLocalSetting = false);
     void cancel(const QString& owner);
     bool pending(const QString& owner) const { return active_.contains(owner); }
     QString status() const;
