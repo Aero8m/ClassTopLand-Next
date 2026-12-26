@@ -147,6 +147,7 @@ struct CloudScreen::Session
         if (!frame) return {};
         ABI::Windows::Graphics::SizeInt32 received{};
         checkResult(frame->get_ContentSize(&received));
+        if (received.Width <= 0 || received.Height <= 0) throw E_FAIL;
         if (received.Width != size.Width || received.Height != size.Height) {
             size = received;
             closeCaptureObject(frame);
@@ -161,9 +162,19 @@ struct CloudScreen::Session
         checkResult(surface.As(&access));
         ComPtr<ID3D11Texture2D> source;
         checkResult(access->GetInterface(IID_PPV_ARGS(source.GetAddressOf())));
+        D3D11_TEXTURE2D_DESC sourceDesc{};
+        source->GetDesc(&sourceDesc);
+        if (sourceDesc.Width < UINT(size.Width) || sourceDesc.Height < UINT(size.Height)) throw E_FAIL;
+        if (staging) {
+            D3D11_TEXTURE2D_DESC stagingDesc{};
+            staging->GetDesc(&stagingDesc);
+            if (stagingDesc.Width != sourceDesc.Width || stagingDesc.Height != sourceDesc.Height ||
+                stagingDesc.Format != sourceDesc.Format) {
+                staging.Reset();
+            }
+        }
         if (!staging) {
-            D3D11_TEXTURE2D_DESC desc{};
-            source->GetDesc(&desc);
+            D3D11_TEXTURE2D_DESC desc = sourceDesc;
             desc.Usage = D3D11_USAGE_STAGING;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             desc.BindFlags = desc.MiscFlags = 0;
@@ -172,12 +183,18 @@ struct CloudScreen::Session
         context->CopyResource(staging.Get(), source.Get());
         D3D11_MAPPED_SUBRESOURCE mapping{};
         checkResult(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapping));
+        struct UnmapGuard {
+            ID3D11DeviceContext* ctx;
+            ID3D11Resource* resource;
+            ~UnmapGuard() { ctx->Unmap(resource, 0); }
+        } unmapGuard{context.Get(), staging.Get()};
+        if (!mapping.pData || mapping.RowPitch < UINT(size.Width) * 4u) throw E_FAIL;
         const QImage view(static_cast<const uchar*>(mapping.pData), size.Width, size.Height,
                           mapping.RowPitch, QImage::Format_RGB32);
         const QImage image = (view.width() > kMaxFrameWidth || view.height() > kMaxFrameHeight)
             ? view.scaled(kMaxFrameWidth, kMaxFrameHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation)
             : view.copy();
-        context->Unmap(staging.Get(), 0);
+        if (image.isNull()) throw E_OUTOFMEMORY;
         for (const int quality : {92, 82, 72}) {
             QByteArray bytes;
             QBuffer buffer(&bytes);
@@ -297,6 +314,7 @@ void CloudScreen::frame()
     QByteArray image;
     try { image = view.nextImage(); }
     catch (HRESULT) { return end(QStringLiteral("capture_failed")); }
+    catch (...) { return end(QStringLiteral("capture_failed")); }
     if (image.isEmpty()) return;
     if (!interactiveDesktop()) return end(QStringLiteral("desktop_unavailable"));
     const auto id = view.id;

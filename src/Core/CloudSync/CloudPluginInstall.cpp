@@ -6,15 +6,62 @@
 #include "../Plugins/PluginWorkspace.h"
 #include "../Update/CurlTransfer.h"
 
+#include <QCryptographicHash>
+#include <QFile>
+#include <QFileInfo>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QUuid>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 bool hexId(const QString& value)
 {
     static const QRegularExpression pattern(QStringLiteral("\\A[a-f0-9]{32}\\z"));
     return pattern.match(value).hasMatch();
+}
+
+struct PackageReadLock
+{
+#ifdef Q_OS_WIN
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ~PackageReadLock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    bool acquire(const QString& path)
+    {
+        handle = CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(),
+                             GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(handle, &info) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            CloseHandle(handle);
+            handle = INVALID_HANDLE_VALUE;
+            return false;
+        }
+        return true;
+    }
+#else
+    bool acquire(const QString&) { return true; }
+#endif
+};
+
+bool verifyPackageFile(const QString& path, qint64 expectedSize, const QByteArray& expectedSha)
+{
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink() || info.isJunction()) return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() != expectedSize) return false;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file) || file.error() != QFileDevice::NoError) return false;
+    return hash.result().toHex() == expectedSha;
 }
 }
 
@@ -72,11 +119,12 @@ bool CloudSyncService::recoverPluginInstall(quint64 token)
 void CloudSyncService::executePluginInstall(quint64 token, const QString& id, const QJsonObject& task)
 {
     const QString grant = state_.pluginInstallGrant;
-    const auto allowed = [this, grant, epoch = pluginInstallEpoch_] {
-        return epoch == pluginInstallEpoch_ && pluginInstallAllowed(grant);
+    const QPointer<CloudSyncService> self(this);
+    const auto allowed = [self, grant, epoch = pluginInstallEpoch_] {
+        return self && epoch == self->pluginInstallEpoch_ && self->pluginInstallAllowed(grant);
     };
-    const auto result = [this, token, id](const QString& status, const QString& reason = {}) {
-        if (token == cycleToken_) sendOperationResult(token, id, status, reason);
+    const auto result = [self, token, id](const QString& status, const QString& reason = {}) {
+        if (self && token == self->cycleToken_) self->sendOperationResult(token, id, status, reason);
     };
     if (!allowed())
         return result(QStringLiteral("failed"), tr("设备未授权静默安装，或插件处于恢复模式。"));
@@ -104,29 +152,33 @@ void CloudSyncService::executePluginInstall(quint64 token, const QString& id, co
         [this, token, allowed, transfer](int status, const QByteArray&, QByteArrayView bytes) {
             return token == cycleToken_ && allowed() && status == 200 && transfer->write(bytes);
         },
-        [this, token, id, grant, allowed, result, transfer, pending, plugin, version, sha](const CurlTransfer::Result& reply) {
+        [self, token, id, grant, allowed, result, transfer, pending, plugin, version, sha, size](const CurlTransfer::Result& reply) {
             *pending = false;
-            if (token != cycleToken_) return;
+            if (!self || token != self->cycleToken_) return;
             if (!allowed())
                 return result(QStringLiteral("failed"), tr("静默安装授权已停止。"));
             if (reply.stalled || reply.status != 200 || !transfer->verify(sha.toLatin1()))
                 return result(QStringLiteral("failed"), tr("插件包下载失败或完整性校验未通过。"));
             transfer->file->close();
             const auto authorize = QStringLiteral("/device/operations/%1/authorize-plugin-install").arg(id);
-            api_->postJson(Cloud::apiUrl(state_.origin, authorize), bearer(), {{QStringLiteral("grant"), grant}},
-                [this, token, id, allowed, result, transfer, plugin, version](const CloudApi::Reply& reply) {
-                    if (token != cycleToken_) return;
-                    if (reply.status == 401) return handleUnauthorized();
+            self->api_->postJson(Cloud::apiUrl(self->state_.origin, authorize), self->bearer(), {{QStringLiteral("grant"), grant}},
+                [self, token, id, allowed, result, transfer, plugin, version, sha, size](const CloudApi::Reply& reply) {
+                    if (!self || token != self->cycleToken_) return;
+                    if (reply.status == 401) return self->handleUnauthorized();
                     if (!allowed())
                         return result(QStringLiteral("failed"), tr("静默安装授权已停止。"));
                     if (!reply.ok())
                         return result(QStringLiteral("failed"), reply.message.isEmpty()
                             ? tr("无法确认安装任务仍有效。") : reply.message);
-                    auto* workspace = plugins_->workspace();
-                    if (!plugins_->acceptingWork() || workspace->busy() || workspace->agentBusy())
+                    auto* workspace = self->plugins_->workspace();
+                    if (!self->plugins_->acceptingWork() || workspace->busy() || workspace->agentBusy())
                         return result(QStringLiteral("blocked"), tr("设备正在处理另一项插件操作。"));
+                    const QString packagePath = transfer->file->fileName();
+                    PackageReadLock readLock;
+                    if (!readLock.acquire(packagePath) || !verifyPackageFile(packagePath, size, sha.toLatin1()))
+                        return result(QStringLiteral("failed"), tr("插件包在授权期间发生变化或校验未通过。"));
                     QString error;
-                    const auto reviewed = workspace->prepareInstall(transfer->file->fileName(), false, &error);
+                    const auto reviewed = workspace->prepareInstall(packagePath, false, &error);
                     if (!reviewed.package.directory)
                         return result(QStringLiteral("failed"), error);
                     const auto& manifest = reviewed.package.manifest;
@@ -138,10 +190,10 @@ void CloudSyncService::executePluginInstall(quint64 token, const QString& id, co
                         return result(QStringLiteral("conflict"), tr("设备已有不同的插件包，请在本机处理替换。"));
                     }
                     const bool hasPreference = ConfigManager::instance().config().pluginConfig.plugins.contains(plugin);
-                    auto next = state_;
+                    auto next = self->state_;
                     next.pluginInstallJournal = {{QStringLiteral("id"), id}, {QStringLiteral("plugin"), plugin},
                         {QStringLiteral("fingerprint"), QString::fromLatin1(manifest.fingerprint)}};
-                    if (!persist(next, &error)) return finishCycle(token, error, backoffMs_);
+                    if (!self->persist(next, &error)) return self->finishCycle(token, error, self->backoffMs_);
                     if (!workspace->install(reviewed, false, [result](const QString& failure) {
                             result(failure.isEmpty() ? QStringLiteral("applied") : QStringLiteral("failed"), failure);
                         }, &error, hasPreference))
@@ -150,10 +202,10 @@ void CloudSyncService::executePluginInstall(quint64 token, const QString& id, co
         }))
         return result(QStringLiteral("failed"), tr("无法开始下载插件包。"));
 
-    QTimer::singleShot(120000, this, [this, token, pending, result] {
-        if (token != cycleToken_ || !*pending) return;
+    QTimer::singleShot(120000, this, [self, token, pending, result] {
+        if (!self || token != self->cycleToken_ || !*pending) return;
         *pending = false;
-        pluginDownload_->cancel();
+        self->pluginDownload_->cancel();
         result(QStringLiteral("failed"), tr("插件包下载超时。"));
     });
 }

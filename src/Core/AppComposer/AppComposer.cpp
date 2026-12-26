@@ -23,6 +23,7 @@
 #include "../Update/UpdateService.h"
 #include "../WindowInterception/WindowInterceptionService.h"
 #include "../../Utils/UiAccess/UiAccess.h"
+#include "../../Utils/LinuxWindow/LinuxWindowHelper.h"
 
 #include <ElaMessageBar.h>
 #include <QApplication>
@@ -580,6 +581,8 @@ void AppComposer::ensureTrayMenu()
 void AppComposer::showTrayMenu()
 {
     if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
+    if (trayMenu_ && !trayMenu_->isVisible() && trayMenu_->wasRecentlyDismissedByDeactivate())
+        return;
     const QRect anchor = trayIcon_ ? trayIcon_->geometry() : QRect();
     if (ConfigManager::instance().config().passwordProtectionConfig.enabled &&
         (!trayMenu_ || !trayMenu_->isVisible() || trayMenu_->isHiding() || trayMenu_->isLocked())) {
@@ -1220,7 +1223,10 @@ void AppComposer::centerOnPanelScreen(QWidget* window)
     QScreen* screen = trayMenu_ ? trayMenu_->screen() : nullptr;
     if (!screen && trayIcon_) {
         const QRect anchor = trayIcon_->geometry();
-        screen = QGuiApplication::screenAt(anchor.isValid() ? anchor.center() : QCursor::pos());
+        if (anchor.isValid())
+            screen = QGuiApplication::screenAt(anchor.center());
+        else if (LinuxWindowHelper::isCursorPositionReliable())
+            screen = QGuiApplication::screenAt(QCursor::pos());
     }
     if (!screen) screen = QGuiApplication::primaryScreen();
     if (!screen) return;

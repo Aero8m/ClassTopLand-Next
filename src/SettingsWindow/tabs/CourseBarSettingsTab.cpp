@@ -501,7 +501,10 @@ void CourseBarSettingsTab::refresh()
             auto* settings = smallButton(tr("设置"), tr("第 %1 个课程显示组件的设置").arg(i + 1), row);
             settings->setObjectName(QStringLiteral("courseBarComponentSettings_%1").arg(i));
             rowLayout->addWidget(settings);
-            connect(settings, &ElaPushButton::clicked, this, [this, i] { showComponentSettings(i); });
+            connect(settings, &ElaPushButton::clicked, this, [this, id = component.instanceId] {
+                const int index = componentIndex(id);
+                if (index >= 0) showComponentSettings(index);
+            });
         }
         auto* toggle = new ElaToggleSwitch(row);
         toggle->setObjectName(QStringLiteral("courseBarComponentEnable_%1").arg(i));
@@ -530,10 +533,18 @@ void CourseBarSettingsTab::refresh()
                 toggle->setIsToggled(config_.components.at(index).enabled);
             }
         });
-        connect(left, &ElaPushButton::clicked, this, [this, i] { moveComponent(i, i - 1); });
-        connect(right, &ElaPushButton::clicked, this, [this, i] { moveComponent(i, i + 1); });
-        connect(remove, &ElaPushButton::clicked, this, [this, i] {
-            auto candidate = config_; candidate.components.removeAt(i); save(candidate, i);
+        connect(left, &ElaPushButton::clicked, this, [this, id = component.instanceId] {
+            const int index = componentIndex(id);
+            if (index >= 0) moveComponent(index, index - 1);
+        });
+        connect(right, &ElaPushButton::clicked, this, [this, id = component.instanceId] {
+            const int index = componentIndex(id);
+            if (index >= 0) moveComponent(index, index + 1);
+        });
+        connect(remove, &ElaPushButton::clicked, this, [this, id = component.instanceId] {
+            const int index = componentIndex(id);
+            if (index < 0) return;
+            auto candidate = config_; candidate.components.removeAt(index); save(candidate, index);
         });
     }
     appearanceName_->setText(tr("当前外观    %1").arg(CourseBarAppearanceEditor::currentAppearanceName(registry_)));

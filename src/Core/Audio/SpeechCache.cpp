@@ -256,7 +256,7 @@ void SpeechCache::fetch(const QString& owner, const SpeechRequest& request, Comp
         return;
     }
     auto* client = new EdgeSpeech(this);
-    active_.insert(owner, {client, std::move(done)});
+    active_.insert(owner, {client, std::move(done), ignoreLocalSetting});
     connect(client, &EdgeSpeech::completed, this, [this, owner, client, request](const QByteArray& data, QString error) {
         if (active_.value(owner).client != client) return;
         auto job = active_.take(owner);
@@ -280,10 +280,13 @@ void SpeechCache::cancel(const QString& owner)
     job.done({}, {}, true);
 }
 
-void SpeechCache::stopAll()
+void SpeechCache::stopAll(bool includeRemote)
 {
     pump_.stop();
-    for (const auto& key : active_.keys()) cancel(key);
+    for (const auto& key : active_.keys()) {
+        if (!includeRemote && active_.value(key).ignoreLocalSetting) continue;
+        cancel(key);
+    }
 }
 
 void SpeechCache::clear()

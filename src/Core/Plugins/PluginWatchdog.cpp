@@ -4,6 +4,9 @@
 #include <QObject>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#elif defined(Q_OS_UNIX)
+#include <pthread.h>
+#include <time.h>
 #endif
 #include <algorithm>
 #include <condition_variable>
@@ -46,6 +49,7 @@ struct PluginWatchdog::Registration::State
     QJSEngine *engine = nullptr;
     Phase phase = Phase::Idle;
     Clock::time_point nextCheck = noDeadline;
+    Clock::time_point startWall = noDeadline;
     std::optional<std::chrono::nanoseconds> startCpu;
     bool probeQueued = false;
     bool timedOut = false;
@@ -53,6 +57,9 @@ struct PluginWatchdog::Registration::State
     bool deactivating = false;
 #ifdef Q_OS_WIN
     HANDLE threadHandle = nullptr;
+#elif defined(Q_OS_UNIX)
+    pthread_t threadId{};
+    bool hasThreadId = false;
 #endif
 
     std::optional<std::chrono::nanoseconds> cpuTime() const
@@ -66,6 +73,17 @@ struct PluginWatchdog::Registration::State
             };
             using CpuTicks = std::chrono::duration<qint64, std::ratio<1, 10000000>>;
             return CpuTicks(ticks(kernel) + ticks(user));
+        }
+#elif defined(Q_OS_UNIX)
+        if (hasThreadId)
+        {
+            clockid_t clockId{};
+            if (pthread_getcpuclockid(threadId, &clockId) == 0)
+            {
+                timespec ts{};
+                if (clock_gettime(clockId, &ts) == 0)
+                    return std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+            }
         }
 #endif
         return std::nullopt;
@@ -81,8 +99,12 @@ struct PluginWatchdog::Registration::State
 
     bool budgetSpent() const
     {
-        const auto currentCpu = startCpu ? cpuTime() : std::nullopt;
-        return !currentCpu || *currentCpu - *startCpu >= budget;
+        if (startCpu)
+        {
+            if (const auto currentCpu = cpuTime())
+                return *currentCpu - *startCpu >= budget;
+        }
+        return startWall == noDeadline || Clock::now() - startWall >= budget;
     }
 
     void expire()
@@ -147,6 +169,9 @@ bool PluginWatchdog::Registration::attach(QJSEngine *engine)
         return false;
 #ifdef Q_OS_WIN
     state.threadHandle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
+#elif defined(Q_OS_UNIX)
+    state.threadId = pthread_self();
+    state.hasThreadId = true;
 #endif
     state.engine = engine;
     state.watchdog.workers.push_back(this);
@@ -172,6 +197,8 @@ void PluginWatchdog::Registration::detach()
         CloseHandle(state.threadHandle);
         state.threadHandle = nullptr;
     }
+#elif defined(Q_OS_UNIX)
+    state.hasThreadId = false;
 #endif
 }
 
@@ -200,8 +227,9 @@ bool PluginWatchdog::Registration::beginScript(bool deactivating)
     state.deactivating = deactivating;
     if (deactivating)
         state.engine->setInterrupted(false);
+    state.startWall = Clock::now();
     state.startCpu = state.cpuTime();
-    state.arm(State::Phase::Script, Clock::now() + budget);
+    state.arm(State::Phase::Script, state.startWall + budget);
     return true;
 }
 
@@ -252,6 +280,7 @@ void PluginWatchdog::Registration::check(Clock::time_point now)
                     state.arm(State::Phase::EventLoop, Clock::now() + budget);
             }, Qt::QueuedConnection);
         }
+        state.startWall = now;
         state.startCpu = state.cpuTime();
         state.arm(State::Phase::Probe, now + budget);
         return;

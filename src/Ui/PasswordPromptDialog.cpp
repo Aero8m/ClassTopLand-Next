@@ -1,5 +1,6 @@
 #include "PasswordPromptDialog.h"
 #include "UiWidgets.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 
 #include <ElaLineEdit.h>
 #include <ElaPushButton.h>
@@ -100,8 +101,12 @@ QString PasswordPromptDialog::password() const
 
 void PasswordPromptDialog::positionNear(const QRect& anchorGeometry)
 {
-    const QPoint anchor = anchorGeometry.isValid() ? anchorGeometry.center() : QCursor::pos();
-    QScreen* screen = QGuiApplication::screenAt(anchor);
+    QScreen* screen = nullptr;
+    if (anchorGeometry.isValid()) {
+        screen = QGuiApplication::screenAt(anchorGeometry.center());
+    } else if (LinuxWindowHelper::isCursorPositionReliable()) {
+        screen = QGuiApplication::screenAt(QCursor::pos());
+    }
     if (!screen) screen = QGuiApplication::primaryScreen();
     if (!screen) return;
     const QRect available = screen->availableGeometry();
@@ -124,7 +129,7 @@ void PasswordPromptDialog::showEvent(QShowEvent* event)
 void PasswordPromptDialog::handleSubmit()
 {
     const QString input = passwordEdit_->text();
-    const QString error = validator_ ? validator_(input) : QString();
+    const QString error = validator_ ? validator_(input) : tr("密码验证器未就绪");
     if (!error.isEmpty()) {
         errorLabel_->setText(error);
         errorLabel_->show();

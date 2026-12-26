@@ -5,6 +5,8 @@
 #include "../Ui/UiWidgets.h"
 #include "../Core/Plugins/PluginWorkspace.h"
 #include "../Ui/Plugins/PluginHistoryDialog.h"
+#include "../Utils/LinuxWindow/LinuxStyleTweaks.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 #include <QJsonDocument>
 #include <ElaCheckBox.h>
 #include <ElaLineEdit.h>
@@ -602,7 +604,8 @@ void setMarkdown(ElaText *label, const QString &text)
     label->setProperty("hasPreview", true);
     AppUi::MarkdownDocument document;
     document.setDefaultFont(label->font());
-    document.setDefaultStyleSheet(u"pre { white-space: pre-wrap; font-family: Consolas; } code { font-family: Consolas; }"_s);
+    const QString monoFont = LinuxStyleTweaks::pickLinuxMonospaceFont();
+    document.setDefaultStyleSheet(u"pre { white-space: pre-wrap; font-family: \"%1\"; } code { font-family: \"%1\"; }"_s.arg(monoFont));
     document.setSource(preview);
     const auto codeBlock = [](const QTextBlock &block) {
         if (!block.isValid()) return false;
@@ -624,7 +627,7 @@ void setMarkdown(ElaText *label, const QString &text)
             QTextCursor cursor(block);
             cursor.select(QTextCursor::BlockUnderCursor);
             QTextCharFormat characters;
-            characters.setFontFamilies({u"Consolas"_s});
+            characters.setFontFamilies({monoFont});
             cursor.mergeCharFormat(characters);
         }
         QTextCursor(block).setBlockFormat(format);
@@ -2146,7 +2149,13 @@ void AgentWindow::updateNavOverlays()
     if (!navView_) return;
     if (!sidebarMultiSelect_ || navView_->viewport()->width() < 100) {
         for (auto *box : std::as_const(navCheckBoxes_)) box->hide();
-        updateNavHoverAction(navView_->viewport()->mapFromGlobal(QCursor::pos()));
+        const QPoint hoverPos = LinuxWindowHelper::isCursorPositionReliable()
+                                    ? navView_->viewport()->mapFromGlobal(QCursor::pos())
+                                    : navView_->property("_ctl_last_hover").toPoint();
+        updateNavHoverAction(LinuxWindowHelper::isCursorPositionReliable() ||
+                                     navView_->property("_ctl_last_hover").isValid()
+                                 ? hoverPos
+                                 : QPoint(-1, -1));
         return;
     }
     hoveredSession_.clear();
@@ -2263,22 +2272,49 @@ bool AgentWindow::eventFilter(QObject *object, QEvent *event)
                     }
                 }
             }
-            if (event->type() == QEvent::MouseMove || event->type() == QEvent::HoverMove)
-                updateNavHoverAction(navView_->viewport()->mapFromGlobal(QCursor::pos()));
-            else if (event->type() == QEvent::Resize)
+            if (event->type() == QEvent::MouseMove) {
+                const QPoint pos = static_cast<QMouseEvent *>(event)->position().toPoint();
+                navView_->setProperty("_ctl_last_hover", pos);
+                updateNavHoverAction(pos);
+            } else if (event->type() == QEvent::HoverMove) {
+                const QPoint pos = static_cast<QHoverEvent *>(event)->position().toPoint();
+                navView_->setProperty("_ctl_last_hover", pos);
+                updateNavHoverAction(pos);
+            } else if (event->type() == QEvent::Resize) {
                 updateNavMultiSelectState();
-            else if (event->type() == QEvent::Leave && navActionButton_ &&
-                     !navActionButton_->rect().contains(navActionButton_->mapFromGlobal(QCursor::pos()))) {
-                hoveredSession_.clear();
-                navActionButton_->hide();
+            } else if (event->type() == QEvent::Leave && navActionButton_) {
+                if (LinuxWindowHelper::isCursorPositionReliable()) {
+                    if (!navActionButton_->rect().contains(navActionButton_->mapFromGlobal(QCursor::pos()))) {
+                        hoveredSession_.clear();
+                        navActionButton_->hide();
+                    }
+                } else {
+                    QTimer::singleShot(0, this, [this] {
+                        if (!navActionButton_ || !navView_) return;
+                        if (!navActionButton_->underMouse() && !navView_->viewport()->underMouse()) {
+                            hoveredSession_.clear();
+                            navActionButton_->hide();
+                        }
+                    });
+                }
             }
         } else if (object == navActionButton_ && event->type() == QEvent::Leave) {
-            const auto pos = navView_->viewport()->mapFromGlobal(QCursor::pos());
-            if (!navView_->viewport()->rect().contains(pos)) {
-                hoveredSession_.clear();
-                navActionButton_->hide();
+            if (LinuxWindowHelper::isCursorPositionReliable()) {
+                const auto pos = navView_->viewport()->mapFromGlobal(QCursor::pos());
+                if (!navView_->viewport()->rect().contains(pos)) {
+                    hoveredSession_.clear();
+                    navActionButton_->hide();
+                } else {
+                    updateNavHoverAction(pos);
+                }
             } else {
-                updateNavHoverAction(pos);
+                QTimer::singleShot(0, this, [this] {
+                    if (!navActionButton_ || !navView_) return;
+                    if (!navView_->viewport()->underMouse()) {
+                        hoveredSession_.clear();
+                        navActionButton_->hide();
+                    }
+                });
             }
         } else if (object == navView_ && event->type() == QEvent::KeyPress) {
             const auto *key = static_cast<QKeyEvent *>(event);

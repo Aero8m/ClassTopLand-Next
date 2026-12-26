@@ -207,13 +207,14 @@ void AudioService::playRemoteNotice(const QString& key, const RemoteNoticeAudio&
                 pump();
                 cache_->fetch(owner, request, [batch, speechClip, enqueueSpeech](
                         const QByteArray& data, const QString& err, bool canceled) mutable {
-                    if (canceled || batch->canceled) return;
-                    if (!data.isEmpty()) {
+                    if (batch->canceled) return;
+                    if (!canceled && !data.isEmpty()) {
                         speechClip.data = data;
                         speechClip.text.clear();
                     } else {
                         batch->fallbackNote = QStringLiteral("tts_fallback: ") +
-                            (err.isEmpty() ? QStringLiteral("在线语音合成失败") : err);
+                            (canceled ? QStringLiteral("在线语音合成已取消")
+                                      : (err.isEmpty() ? QStringLiteral("在线语音合成失败") : err));
                     }
                     enqueueSpeech(speechClip);
                 }, 6000, true);

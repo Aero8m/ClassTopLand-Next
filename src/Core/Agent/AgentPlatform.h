@@ -15,6 +15,8 @@ bool removeKey(const QString &id, const QString &endpoint);
 QString readText(const QString &root, const QString &relative, QString *error);
 bool writeText(const QString &root, const QString &relative, const QString &content, QString *error);
 QString listDirectory(const QString &root, const QString &relative, QString *error);
+// Pure lexical path validation/normalization without touching the filesystem or network.
+QString normalizePath(const QString &root, const QString &path, QString *error);
 // Empty root accepts a structurally validated absolute path; AgentService must authorize it first.
 QString resolvePath(const QString &root, const QString &path, bool allowMissing, QString *error);
 QString safePath(const QString &root, const QString &relative, bool allowMissing, QString *error);

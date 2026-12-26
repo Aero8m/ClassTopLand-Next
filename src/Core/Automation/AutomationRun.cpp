@@ -8,7 +8,210 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+constexpr int kProcessTimeoutMs = 120000;
+
+bool isPsSingleQuote(QChar ch)
+{
+    const ushort u = ch.unicode();
+    return u == '\'' || u == 0x2018 || u == 0x2019 || u == 0x201A || u == 0x201B;
+}
+
+bool isPsDoubleQuote(QChar ch)
+{
+    const ushort u = ch.unicode();
+    return u == '"' || u == 0x201C || u == 0x201D || u == 0x201E;
+}
+
+QString sanitizeEnvValue(QString value, bool singleLine)
+{
+    value.remove(QChar::Null);
+    if (singleLine) {
+        value.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        value.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    }
+    return value;
+}
+
+bool substituteCmdVars(const QString& raw, const QHash<QString, QString>& vars,
+                       QString& out, QList<QPair<QString, QString>>& envVars)
+{
+    static const QRegularExpression token(QStringLiteral(R"(\{([^{}\r\n]+)\})"));
+    QHash<QString, QString> assigned;
+    qsizetype pos = 0;
+    bool usedVars = false;
+    out.clear();
+    auto it = token.globalMatch(raw);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += raw.mid(pos, m.capturedStart() - pos);
+        const QString key = m.captured(1);
+        if (vars.contains(key)) {
+            QString envName = assigned.value(key);
+            if (envName.isEmpty()) {
+                envName = QStringLiteral("CTX_VAR_%1").arg(envVars.size());
+                assigned.insert(key, envName);
+                envVars.append({envName, sanitizeEnvValue(vars.value(key), true)});
+            }
+            out += QLatin1Char('!') + envName + QLatin1Char('!');
+            usedVars = true;
+        } else {
+            out += m.captured();
+        }
+        pos = m.capturedEnd();
+    }
+    out += raw.mid(pos);
+    return usedVars;
+}
+
+void substitutePowerShellVars(const QString& raw, const QHash<QString, QString>& vars,
+                              QString& out, QList<QPair<QString, QString>>& envVars)
+{
+    static const QRegularExpression token(QStringLiteral(R"(\{([^{}\r\n]+)\})"));
+    QHash<QString, QString> assigned;
+    enum class Quote { None, Single, Double };
+    Quote quote = Quote::None;
+    QChar activeQuote;
+    out.clear();
+    for (qsizetype i = 0; i < raw.size();) {
+        const QChar ch = raw.at(i);
+        if (quote == Quote::None) {
+            if (isPsSingleQuote(ch)) { quote = Quote::Single; activeQuote = ch; out += ch; ++i; continue; }
+            if (isPsDoubleQuote(ch)) { quote = Quote::Double; activeQuote = ch; out += ch; ++i; continue; }
+            if (ch == QLatin1Char('`') && i + 1 < raw.size()) { out += raw.mid(i, 2); i += 2; continue; }
+        } else if (quote == Quote::Single) {
+            if (isPsSingleQuote(ch)) {
+                if (i + 1 < raw.size() && isPsSingleQuote(raw.at(i + 1))) { out += raw.mid(i, 2); i += 2; continue; }
+                quote = Quote::None;
+                out += ch;
+                ++i;
+                continue;
+            }
+        } else {
+            if (ch == QLatin1Char('`') && i + 1 < raw.size()) { out += raw.mid(i, 2); i += 2; continue; }
+            if (isPsDoubleQuote(ch)) { quote = Quote::None; out += ch; ++i; continue; }
+        }
+        if (ch == QLatin1Char('{')) {
+            const auto m = token.match(raw, i, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+            if (m.hasMatch() && vars.contains(m.captured(1))) {
+                const QString key = m.captured(1);
+                if (quote == Quote::Single) {
+                    QString value = sanitizeEnvValue(vars.value(key), false);
+                    QString escaped;
+                    escaped.reserve(value.size());
+                    for (const QChar c : value) {
+                        if (isPsSingleQuote(c)) escaped += QString(2, activeQuote);
+                        else escaped += c;
+                    }
+                    out += escaped;
+                } else {
+                    QString envName = assigned.value(key);
+                    if (envName.isEmpty()) {
+                        envName = QStringLiteral("CTX_VAR_%1").arg(envVars.size());
+                        assigned.insert(key, envName);
+                        envVars.append({envName, sanitizeEnvValue(vars.value(key), false)});
+                    }
+                    out += quote == Quote::Double
+                               ? QStringLiteral("$($env:%1)").arg(envName)
+                               : QStringLiteral("$env:%1").arg(envName);
+                }
+                i = m.capturedEnd();
+                continue;
+            }
+        }
+        out += ch;
+        ++i;
+    }
+}
+
+bool safeOpenTarget(const QString& raw, const QString& expanded, const QHash<QString, QString>& vars, QUrl& urlOut)
+{
+    static const QRegularExpression token(QStringLiteral(R"(\{([^{}\r\n]+)\})"));
+    bool usedVar = false;
+    auto it = token.globalMatch(raw);
+    while (it.hasNext()) {
+        if (vars.contains(it.next().captured(1))) { usedVar = true; break; }
+    }
+    const QFileInfo info(expanded);
+    if (info.isAbsolute()) {
+        if (usedVar) {
+            const QString normalized = QDir::fromNativeSeparators(expanded);
+            if (normalized.startsWith(QLatin1String("//")) ||
+                normalized.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+                return false;
+            static const QStringList blockedSuffixes = {
+                QStringLiteral("exe"), QStringLiteral("bat"), QStringLiteral("cmd"), QStringLiteral("ps1"),
+                QStringLiteral("vbs"), QStringLiteral("vbe"), QStringLiteral("js"), QStringLiteral("jse"),
+                QStringLiteral("wsf"), QStringLiteral("wsh"), QStringLiteral("hta"), QStringLiteral("msi"),
+                QStringLiteral("msp"), QStringLiteral("scr"), QStringLiteral("com"), QStringLiteral("pif"),
+                QStringLiteral("lnk"), QStringLiteral("reg")
+            };
+            if (blockedSuffixes.contains(info.suffix().toLower()))
+                return false;
+        }
+        urlOut = QUrl::fromLocalFile(expanded);
+        return urlOut.isValid();
+    }
+    const QUrl url(expanded);
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")))
+        return false;
+    urlOut = url;
+    return true;
+}
+
+#ifdef Q_OS_WIN
+struct ProcessJobGuard final : QObject
+{
+    HANDLE job = nullptr;
+    explicit ProcessJobGuard(QObject* parent = nullptr) : QObject(parent)
+    {
+        setObjectName(QStringLiteral("ctxProcessJobGuard"));
+    }
+    ~ProcessJobGuard() override
+    {
+        if (job) {
+            TerminateJobObject(job, 1);
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
+    void attach(qint64 pid)
+    {
+        if (pid <= 0 || job) return;
+        HANDLE created = CreateJobObjectW(nullptr, nullptr);
+        if (!created) return;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+            CloseHandle(created);
+            return;
+        }
+        HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+        if (!process) {
+            CloseHandle(created);
+            return;
+        }
+        const bool ok = AssignProcessToJobObject(created, process) != FALSE;
+        CloseHandle(process);
+        if (!ok) {
+            CloseHandle(created);
+            return;
+        }
+        job = created;
+    }
+};
+#endif
+} // namespace
 
 AutomationRun::AutomationRun(AutomationService* owner, const ReminderRule& rule, int index)
     : QObject(owner), id(rule.id), owner_(owner), name_(rule.name)
@@ -33,6 +236,16 @@ void AutomationRun::cancel()
         disconnect(reply, nullptr, this, nullptr);
         reply->abort();
     }
+    for (const auto& proc : std::as_const(processes_)) {
+        if (!proc) continue;
+        disconnect(proc, nullptr, this, nullptr);
+#ifdef Q_OS_WIN
+        delete proc->findChild<QObject*>(QStringLiteral("ctxProcessJobGuard"), Qt::FindDirectChildrenOnly);
+#endif
+        if (proc->state() != QProcess::NotRunning) proc->kill();
+        else proc->deleteLater();
+    }
+    processes_.clear();
     deleteLater();
 }
 void AutomationRun::runBeforeSleep()
@@ -165,26 +378,65 @@ void AutomationRun::test(QJsonObject n, Decision done)
          : op == "contains" ? lhs.contains(rhs)
                             : diff == 0);
 }
-void AutomationRun::process(const QString& program, const QStringList& args, const QString& input)
+void AutomationRun::process(const QString& program, const QStringList& args, const QString& input,
+                            const QList<QPair<QString, QString>>& envVars)
 {
-    // The process outlives cancellation. Only its original run may consume the result.
     auto* p = new QProcess;
     p->setProcessChannelMode(QProcess::MergedChannels);
+    if (!envVars.isEmpty()) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        for (const auto& pair : envVars)
+            env.insert(pair.first, pair.second);
+        p->setProcessEnvironment(env);
+    }
 #ifdef Q_OS_WIN
     p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a) { a->flags |= 0x08000000; });
+    auto* jobGuard = new ProcessJobGuard(p);
 #endif
+    processes_.append(QPointer<QProcess>(p));
+    auto* timeout = new QTimer(p);
+    timeout->setSingleShot(true);
+    timeout->setInterval(kProcessTimeoutMs);
+    connect(timeout, &QTimer::timeout, this, [this, p] {
+        processes_.removeAll(QPointer<QProcess>(p));
+        disconnect(p, nullptr, this, nullptr);
+#ifdef Q_OS_WIN
+        delete p->findChild<QObject*>(QStringLiteral("ctxProcessJobGuard"), Qt::FindDirectChildrenOnly);
+#endif
+        if (p->state() != QProcess::NotRunning) p->kill();
+        else p->deleteLater();
+        result(false, tr("执行超时"), -1);
+    });
     connect(p, &QProcess::readyRead, p, [p] {
         auto output = p->property("output").toByteArray();
         output += p->readAll().left(65536 - output.size());
         p->setProperty("output", output);
     });
-    connect(p, &QProcess::errorOccurred, p, [p](auto e) {
-        if (e == QProcess::FailedToStart) p->deleteLater();
+    connect(p, &QProcess::started, p, [p, timeout
+#ifdef Q_OS_WIN
+                                         , jobGuard
+#endif
+    ] {
+#ifdef Q_OS_WIN
+        jobGuard->attach(p->processId());
+#endif
+        timeout->start();
+    });
+    connect(p, &QProcess::errorOccurred, p, [p, timeout](auto e) {
+        if (e == QProcess::FailedToStart) {
+            timeout->stop();
+            p->deleteLater();
+        }
     });
     connect(p, &QProcess::errorOccurred, this, [this, p](auto e) {
-        if (e == QProcess::FailedToStart) result(false, p->errorString(), -1);
+        if (e == QProcess::FailedToStart) {
+            processes_.removeAll(QPointer<QProcess>(p));
+            result(false, p->errorString(), -1);
+        }
     });
-    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus status) {
+    connect(p, &QProcess::finished, this, [this, p, timeout](int code, QProcess::ExitStatus status) {
+        timeout->stop();
+        processes_.removeAll(QPointer<QProcess>(p));
         result(status == QProcess::NormalExit && code == 0,
                QString::fromLocal8Bit(p->property("output").toByteArray()).trimmed(), code);
     });
@@ -240,7 +492,8 @@ void AutomationRun::step()
     const auto t = node.value("type").toString();
     vars_["日期"] = QDate::currentDate().toString(Qt::ISODate);
     vars_["时间"] = QTime::currentTime().toString(Qt::ISODate);
-    const auto a = expand(node.value("a").toString());
+    const auto rawA = node.value("a").toString();
+    const auto a = expand(rawA);
     const auto b = expand(node.value("b").toString());
     const auto c = expand(node.value("c").toString());
     save_ = node.value("save").toString();
@@ -297,7 +550,12 @@ void AutomationRun::step()
         return;
     }
     if (t == "open") {
-        result(QDesktopServices::openUrl(QFileInfo(a).isAbsolute() ? QUrl::fromLocalFile(a) : QUrl(a)));
+        QUrl url;
+        if (!safeOpenTarget(rawA, a, vars_, url)) {
+            result(false, tr("目标地址或文件路径不受支持"), -1);
+            return;
+        }
+        result(QDesktopServices::openUrl(url));
         return;
     }
     if (t == "barOn" || t == "barOff" || t == "timerOn" || t == "timerOff" || t == "switch") {
@@ -307,23 +565,31 @@ void AutomationRun::step()
     }
 #ifdef Q_OS_WIN
     if (t == "cmd") {
-        process(qEnvironmentVariable("ComSpec", QStringLiteral("cmd.exe")), {"/D", "/C", a});
+        QString command;
+        QList<QPair<QString, QString>> envVars;
+        const bool delayed = substituteCmdVars(rawA, vars_, command, envVars);
+        const QStringList args = delayed ? QStringList{"/D", "/V:ON", "/C", command}
+                                         : QStringList{"/D", "/C", command};
+        process(qEnvironmentVariable("ComSpec", QStringLiteral("cmd.exe")), args, {}, envVars);
         return;
     }
     if (t == "powershell" || t == "speech" || t == "audio") {
-        const auto script =
-            t == "powershell"
-                ? a
-                : QStringLiteral("$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.Encoding]::UTF8; "
-                                 "$v=[Console]::In.ReadToEnd(); ") +
-                      (t == "speech" ? QStringLiteral("Add-Type -AssemblyName System.Speech; (New-Object "
-                                                      "System.Speech.Synthesis.SpeechSynthesizer).Speak($v)")
-                                     : QStringLiteral(
-                                           "$p=New-Object -ComObject WMPlayer.OCX; $p.URL=$v; $p.controls.play(); "
-                                           "Start-Sleep -Milliseconds 750; while($p.playState -in 3,6,9){Start-Sleep "
-                                           "-Milliseconds 200}; if($p.error.errorCount){exit 1}"));
+        QString script;
+        QList<QPair<QString, QString>> envVars;
+        if (t == "powershell") {
+            substitutePowerShellVars(rawA, vars_, script, envVars);
+        } else {
+            script = QStringLiteral("$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.Encoding]::UTF8; "
+                                    "$v=[Console]::In.ReadToEnd(); ") +
+                     (t == "speech" ? QStringLiteral("Add-Type -AssemblyName System.Speech; (New-Object "
+                                                     "System.Speech.Synthesis.SpeechSynthesizer).Speak($v)")
+                                    : QStringLiteral(
+                                          "$p=New-Object -ComObject WMPlayer.OCX; $p.URL=$v; $p.controls.play(); "
+                                          "Start-Sleep -Milliseconds 750; while($p.playState -in 3,6,9){Start-Sleep "
+                                          "-Milliseconds 200}; if($p.error.errorCount){exit 1}"));
+        }
         process("powershell.exe", {"-NoProfile", "-NonInteractive", "-Command", script},
-                t == "powershell" ? QString() : a);
+                t == "powershell" ? QString() : a, envVars);
         return;
     }
 #endif

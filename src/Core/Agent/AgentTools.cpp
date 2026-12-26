@@ -43,17 +43,39 @@ bool covered(const QStringList &roots, const QString &path)
     for (const auto &root : roots) if (inside(root, path)) return true;
     return false;
 }
+bool permissionCovers(const QString &key, const QJsonValue &granted, const QJsonValue &requested)
+{
+    if (granted == requested) return true;
+    if (requested.isNull() || requested == QJsonValue(false)) return true;
+    if (key == u"network"_s) {
+        const auto allowed = granted.toObject().value(u"origins"_s).toArray();
+        for (const auto &origin : requested.toObject().value(u"origins"_s).toArray())
+            if (!allowed.contains(origin)) return false;
+        return true;
+    }
+    if (key == u"settings"_s) {
+        const auto oldMode = granted.toString();
+        const auto newMode = requested.toString();
+        if (oldMode == u"write-config"_s)
+            return newMode == u"read"_s || newMode == u"write"_s || newMode == u"read-config"_s;
+        if (oldMode == u"read-config"_s)
+            return newMode == u"read"_s;
+        if (oldMode == u"write"_s)
+            return newMode == u"read"_s;
+        return false;
+    }
+    if (key == u"restrictedSettings"_s)
+        return granted.toString() == u"write"_s && requested.toString() == u"read"_s;
+    if (key == u"profiles"_s)
+        return granted.toString() == u"write-current"_s && requested.toString() == u"read-current"_s;
+    return false;
+}
 bool addsPermissions(const QJsonObject &previous, const QJsonObject &next)
 {
     // Removing capabilities never requires a new grant. Anything not recognized is conservative.
     for (auto it = next.begin(); it != next.end(); ++it) {
-        const auto old = previous.value(it.key());
-        if (old == it.value()) continue;
-        if (it.key() == u"network"_s) {
-            const auto allowed = old.toObject().value(u"origins"_s).toArray();
-            for (const auto &origin : it.value().toObject().value(u"origins"_s).toArray()) if (!allowed.contains(origin)) return true;
-        } else if (old.toString().startsWith(u"write"_s) && it.value().toString().startsWith(u"read"_s)) continue;
-        else if (!it.value().isNull() && it.value() != QJsonValue(false)) return true;
+        if (!permissionCovers(it.key(), previous.value(it.key()), it.value()))
+            return true;
     }
     return false;
 }
@@ -147,7 +169,7 @@ void AgentService::authorizeFilePlugins(QStringList plugins, const QString &deta
 }
 
 void AgentService::authorizeFileAccess(const QStringList &paths, bool write, const QString &detail,
-                                       const QStringList &plugins, std::function<void(bool)> action)
+                                       const QStringList &plugins, std::function<void(bool)> action, bool expectDir)
 {
     if (!AgentPlatform::canExecute() || (write && permission_ == Permission::ReadOnly)) {
         sendResult({}, u"[MODE_DISABLED] 当前权限不允许此文件操作"_s); return;
@@ -157,12 +179,12 @@ void AgentService::authorizeFileAccess(const QStringList &paths, bool write, con
     for (const auto &path : paths) {
         const auto &denied = write ? deniedWriteRoots_ : deniedReadRoots_;
         bool wasDenied = covered(denied, path) || (write && covered(deniedReadRoots_, path));
-        if (!write && QFileInfo(path).isDir())
+        if (!write && expectDir)
             for (const auto &root : denied) wasDenied |= inside(path, root);
         if (wasDenied) {
             sendResult({}, u"[DENIED] 本轮已拒绝该目录访问；不得改用系统命令绕过"_s); return;
         }
-        const auto root = !write && QFileInfo(path).isDir() ? path : QFileInfo(path).absolutePath();
+        const auto root = !write && expectDir ? path : QFileInfo(path).absolutePath();
         if (!covered(readRoots_, path) && !covered(roots, root)) roots.append(root);
         ordinaryWrite |= write && pluginForPath(path).isEmpty();
     }
@@ -357,7 +379,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         }
         if (op == u"import"_s) {
             QString error;
-            const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(), false, &error);
+            const auto target = AgentPlatform::normalizePath(directoryForTurn_, args.value(u"path"_s).toString(), &error);
             if (target.isEmpty()) { sendResult({}, error); return; }
             const auto suffix = QFileInfo(target).suffix().toLower();
             if (suffix != u"json"_s && suffix != u"yaml"_s && suffix != u"yml"_s) {
@@ -368,7 +390,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
                 if (!allowed) { sendResult({}, u"用户拒绝"_s); return; }
                 QString error;
                 if (AgentPlatform::resolvePath(directoryForTurn_, target, false, &error) != target) {
-                    sendResult({}, u"[CONFLICT] 导入路径已变化"_s); return;
+                    sendResult({}, error.isEmpty() ? u"[CONFLICT] 导入路径已变化"_s : error); return;
                 }
                 Profile candidate;
                 ProfileExchange::Format format = ProfileExchange::Format::NativeJson;
@@ -408,17 +430,21 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         }
         if (op == u"export"_s) {
             QString error;
-            const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(), true, &error);
+            const auto target = AgentPlatform::normalizePath(directoryForTurn_, args.value(u"path"_s).toString(), &error);
             if (target.isEmpty()) { sendResult({}, error); return; }
-            const auto safeExport = [this, target] {
+            const auto safeExportLexical = [this, target] {
                 QString reason;
                 if (!AgentPlatform::canExecute() || permission_ == Permission::ReadOnly ||
                     covered(deniedWriteRoots_, target) || covered(deniedReadRoots_, target)) return false;
-                return AgentPlatform::resolvePath(directoryForTurn_, target, true, &reason) == target &&
-                       !ProfileManager::instance().isManagedExportPath(target) &&
-                       !inside(plugins_->pluginsDirectory(), target) && writableTarget(target, &reason);
+                return !inside(plugins_->pluginsDirectory(), target) && writableTarget(target, &reason);
             };
-            if (!safeExport()) {
+            const auto safeExport = [this, target, safeExportLexical] {
+                QString reason;
+                return safeExportLexical() &&
+                       AgentPlatform::resolvePath(directoryForTurn_, target, true, &reason) == target &&
+                       !ProfileManager::instance().isManagedExportPath(target);
+            };
+            if (!safeExportLexical()) {
                 sendResult({}, u"[PROTECTED_PATH] 当前权限或目标路径不允许导出档案，请检查授权和保存位置"_s);
                 return;
             }
@@ -695,9 +721,9 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
         const auto path = args.value(u"path"_s).toString();
         if (!Plugins::PackageArchive::hasSuffix(path)) { sendResult({}, u"请提供 .ctxpkg 文件路径"_s); return; }
         QString error;
-        const auto target = AgentPlatform::resolvePath(workspaceForTurn_, path, exporting, &error);
+        const auto target = AgentPlatform::normalizePath(workspaceForTurn_, path, &error);
         if (target.isEmpty() || (exporting && !writableTarget(target, &error))) { sendResult({}, error); return; }
-        if (exporting && (!pluginForPath(target).isEmpty() || QFileInfo::exists(target))) {
+        if (exporting && !pluginForPath(target).isEmpty()) {
             sendResult({}, u"请选择插件目录之外且尚不存在的输出路径"_s);
             return;
         }
@@ -709,6 +735,10 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
             QString failure;
             const auto checked = AgentPlatform::resolvePath({}, target, exporting, &failure);
             if (checked != target) { sendResult({}, failure.isEmpty() ? u"文件路径已变化，请重试"_s : failure); return; }
+            if (exporting && QFileInfo::exists(target)) {
+                sendResult({}, u"请选择插件目录之外且尚不存在的输出路径"_s);
+                return;
+            }
             if (exporting) {
                 QString version;
                 if (!plugins_->workspace()->exportArchive(plugin, target, false, &version, &failure)) {
@@ -751,12 +781,15 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
     const auto path = args.value(u"path"_s).toString();
     if (name == u"list_directory"_s || name == u"read_file"_s || name == u"find_files"_s || name == u"search_files"_s) {
         QString error;
-        const auto target = AgentPlatform::resolvePath(directoryForTurn_, args.value(u"path"_s).toString(u"."_s), name == u"read_file"_s, &error);
+        const bool expectDir = name != u"read_file"_s;
+        const auto target = AgentPlatform::normalizePath(directoryForTurn_, args.value(u"path"_s).toString(u"."_s), &error);
         if (target.isEmpty()) { sendResult({}, error); return; }
         auto resolved = args; resolved.insert(u"path"_s, target);
         authorizeFileAccess({target}, false, target, {}, [this, name, resolved, target](bool allow) {
             if (!allow) { sendResult({}, u"[DENIED] 用户拒绝读取；不得改用 shell 绕过"_s); return; }
             QString failure, output;
+            const auto checked = AgentPlatform::resolvePath({}, target, name == u"read_file"_s, &failure);
+            if (checked != target) { sendResult({}, failure.isEmpty() ? u"[INVALID_PATH] 路径校验失败"_s : failure); return; }
             updateTool(u"正在执行"_s, target);
             if (name == u"list_directory"_s) {
                 output = AgentPlatform::listDirectory({}, target, &failure);
@@ -767,7 +800,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
             } else {
                 startSearch(resolved, name == u"search_files"_s);
             }
-        }); return;
+        }, expectDir); return;
     }
     if (name == u"write_file"_s || name == u"edit_file"_s || name == u"delete_file"_s || name == u"rename_file"_s || name == u"apply_patch"_s) {
         QJsonArray changes = name == u"apply_patch"_s ? args.value(u"changes"_s).toArray() : QJsonArray{args};
@@ -782,7 +815,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
                 if (field == u"new_path"_s && change.value(u"action"_s) != u"rename"_s) continue;
                 QString error;
                 if (change.value(field).toString().isEmpty()) { sendResult({}, u"[INVALID_PATH] 修改路径不能为空"_s); return; }
-                const auto target = AgentPlatform::resolvePath(directoryForTurn_, change.value(field).toString(), true, &error);
+                const auto target = AgentPlatform::normalizePath(directoryForTurn_, change.value(field).toString(), &error);
                 if (target.isEmpty() || !writableTarget(target, &error)) { sendResult({}, error); return; }
                 change.insert(field, target); targets.append(target);
                 const auto targetPlugin = pluginForPath(target);
@@ -791,9 +824,15 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
             resolved.append(change);
         }
         authorizeFileAccess(targets, true, json(resolved), affectedPlugins,
-            [this, name, resolved, affectedPlugins](bool allow) {
+            [this, name, resolved, targets, affectedPlugins](bool allow) {
                 if (!allow) { sendResult({}, u"[DENIED] 用户拒绝修改；不得改用 shell 绕过"_s); return; }
                 QString error;
+                for (const auto &target : targets) {
+                    if (AgentPlatform::resolvePath({}, target, true, &error) != target) {
+                        sendResult({}, error.isEmpty() ? u"[INVALID_PATH] 路径校验失败"_s : error);
+                        return;
+                    }
+                }
                 auto prepared = resolved;
                 if (name == u"edit_file"_s) {
                     auto change = prepared.first().toObject();

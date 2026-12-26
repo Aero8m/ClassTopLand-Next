@@ -22,6 +22,7 @@ class CourseBarCornerClip;
 class QLabel;
 class QPropertyAnimation;
 class QTimer;
+class CourseBarLayerAnimator;
 struct ReminderNotification;
 
 class CourseBar : public QWidget
@@ -86,6 +87,7 @@ private:
     void toggleCollapsed();
     void applyPresentation();
     int barWidth(bool collapsed) const;
+    int layerRightMargin(bool collapsed, int width) const;
     QPoint barPosition(bool collapsed, int width) const;
     bool geometryUpdatePending_ = false;
     bool collapsed_ = false;
@@ -93,6 +95,7 @@ private:
     bool transitioning_ = false;
     int transitionWidth_ = 0;
     QPropertyAnimation* hideAnimation_ = nullptr;
+    CourseBarLayerAnimator* layerSlideAnimator_ = nullptr;
     QTimer* midpointTimer_ = nullptr;
     QWidget* notificationLayer_ = nullptr;
     QLabel* notificationIcon_ = nullptr;

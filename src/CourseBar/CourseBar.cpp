@@ -7,6 +7,7 @@
 #include "BuiltinComponents/Countdown/Countdown.h"
 #include "../Core/ThemeManager/ThemeManager.h"
 #include "../Core/Reminders/ReminderService.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 
 #include <ElaScrollPageArea.h>
 #include <QEvent>
@@ -18,8 +19,108 @@
 #include <QPropertyAnimation>
 #include <QResizeEvent>
 #include <QScreen>
+#include <QElapsedTimer>
+#include <QPointer>
 #include <QTimer>
+#include <QWindow>
+#include <functional>
 #include <utility>
+
+// Drive Wayland layer-shell margin transitions from the compositor frame callback
+// (QWindow::requestUpdate) so each step commits atomically at VSync cadence.
+class CourseBarLayerAnimator final : public QObject
+{
+public:
+    explicit CourseBarLayerAnimator(QWidget* target)
+        : QObject(target), target_(target)
+    {
+        fallbackTimer_.setSingleShot(true);
+        connect(&fallbackTimer_, &QTimer::timeout, this, [this] {
+            if (!active_) return;
+            if (!midpointFired_) {
+                midpointFired_ = true;
+                if (onMidpoint) onMidpoint();
+            }
+            if (onFrame) onFrame(endMargin_);
+            stop();
+            if (onFinished) onFinished();
+        });
+    }
+
+    ~CourseBarLayerAnimator() override { stop(); }
+
+    std::function<void(int margin)> onFrame;
+    std::function<void()> onMidpoint;
+    std::function<void()> onFinished;
+
+    void start(int startMargin, int endMargin, int durationMs, const QEasingCurve& easing)
+    {
+        stop();
+        if (!target_) return;
+        QWindow* handle = target_->windowHandle();
+        if (!handle) {
+            if (onMidpoint) onMidpoint();
+            if (onFrame) onFrame(endMargin);
+            if (onFinished) onFinished();
+            return;
+        }
+        startMargin_ = startMargin;
+        endMargin_ = endMargin;
+        durationMs_ = qMax(1, durationMs);
+        easing_ = easing;
+        midpointFired_ = false;
+        active_ = true;
+        watchedWindow_ = handle;
+        handle->installEventFilter(this);
+        elapsed_.start();
+        fallbackTimer_.start(durationMs_ + 200);
+        handle->requestUpdate();
+    }
+
+    void stop()
+    {
+        fallbackTimer_.stop();
+        active_ = false;
+        if (watchedWindow_) {
+            watchedWindow_->removeEventFilter(this);
+            watchedWindow_.clear();
+        }
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (active_ && watched == watchedWindow_.data() && event->type() == QEvent::UpdateRequest) {
+            const qint64 elapsedMs = elapsed_.elapsed();
+            const qreal progress = qBound<qreal>(0.0, elapsedMs / qreal(durationMs_), 1.0);
+            if (!midpointFired_ && elapsedMs >= durationMs_ / 2) {
+                midpointFired_ = true;
+                if (onMidpoint) onMidpoint();
+            }
+            const int margin = qRound(startMargin_ + (endMargin_ - startMargin_) * easing_.valueForProgress(progress));
+            if (onFrame) onFrame(margin);
+            if (progress >= 1.0) {
+                stop();
+                if (onFinished) onFinished();
+            } else if (watchedWindow_) {
+                watchedWindow_->requestUpdate();
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QWidget* target_ = nullptr;
+    QPointer<QWindow> watchedWindow_;
+    QElapsedTimer elapsed_;
+    QTimer fallbackTimer_;
+    QEasingCurve easing_;
+    int startMargin_ = 0;
+    int endMargin_ = 0;
+    int durationMs_ = 700;
+    bool midpointFired_ = false;
+    bool active_ = false;
+};
 
 // Paint last on the translucent backing store. A native window mask is
 // binary and would discard partially covered edge pixels at high DPI.
@@ -118,6 +219,10 @@ CourseBar::CourseBar(QWidget* parent, CourseBarComponentRegistry* registry, Cour
         scheduleGeometryUpdate();
     };
     connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, watchScreen);
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, watchScreen);
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] {
+        QTimer::singleShot(0, this, &CourseBar::scheduleGeometryUpdate);
+    });
     watchScreen(QGuiApplication::primaryScreen());
     updateBarGeometry();
 }
@@ -136,6 +241,7 @@ void CourseBar::initUI()
     setAttribute(Qt::WidgetAttribute::WA_ShowWithoutActivating,true);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     setFixedHeight(metrics_.height);
+    LinuxWindowHelper::prepareWindow(this, LinuxWindowHelper::Role::CourseBar, QGuiApplication::primaryScreen());
 
     cornerClip_ = new CourseBarCornerClip(this);
 
@@ -163,23 +269,34 @@ void CourseBar::initUI()
     hideAnimation_->setObjectName(QStringLiteral("presentationAnimation"));
     hideAnimation_->setDuration(700);
     hideAnimation_->setEasingCurve(QEasingCurve::InOutExpo);
+    layerSlideAnimator_ = new CourseBarLayerAnimator(this);
     midpointTimer_ = new QTimer(this);
     midpointTimer_->setSingleShot(true);
     midpointTimer_->setTimerType(Qt::PreciseTimer);
     midpointTimer_->setInterval(hideAnimation_->duration() / 2);
     connect(hideButton, &QPushButton::clicked, this, &CourseBar::toggleCollapsed);
-    connect(midpointTimer_, &QTimer::timeout, this, [this] {
+    const auto applyMidpoint = [this] {
         applyPresentation();
         resize(transitionWidth_, metrics_.height);
         mainLayout->activate();
-    });
-    connect(hideAnimation_, &QPropertyAnimation::finished, this, [this] {
+    };
+    connect(midpointTimer_, &QTimer::timeout, this, applyMidpoint);
+    const auto finishPresentation = [this] {
         midpointTimer_->stop();
         transitioning_ = false;
         geometryUpdatePending_ = false;
         updateBarGeometry();
         showNextNotification();
-    });
+    };
+    connect(hideAnimation_, &QPropertyAnimation::finished, this, finishPresentation);
+    layerSlideAnimator_->onFrame = [this](int margin) {
+        if (LinuxWindowHelper::isLayerShellWindow(this)) {
+            LinuxWindowHelper::updateLayerPlacement(
+                this, Qt::TopEdge | Qt::RightEdge, QMargins(0, 0, margin, 0), QGuiApplication::primaryScreen());
+        }
+    };
+    layerSlideAnimator_->onMidpoint = applyMidpoint;
+    layerSlideAnimator_->onFinished = finishPresentation;
 }
 
 void CourseBar::initComponents()
@@ -257,7 +374,8 @@ void CourseBar::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
     updateShape();
-    centerOnScreen();
+    if (!LinuxWindowHelper::isLayerShellWindow(this))
+        centerOnScreen();
     updateNotificationGeometry();
 }
 
@@ -300,14 +418,21 @@ void CourseBar::paintEvent(QPaintEvent*)
 void CourseBar::syncBackdrop()
 {
     const auto& bg = metrics_.appearance.background;
-    backdrop_.sync(this, bg.mode == QStringLiteral("acrylic") && bg.opacity > 0
-        ? metrics_.radius(bg.radius) : 0, dockedRight_);
+    const bool enabled = bg.mode == QStringLiteral("acrylic") && bg.opacity > 0;
+    backdrop_.sync(this, enabled ? metrics_.radius(bg.radius) : 0, dockedRight_, enabled);
 }
 
 void CourseBar::updateShape()
 {
+    const qreal radius = metrics_.radius(metrics_.appearance.background.radius);
+    if (LinuxWindowHelper::isX11() && !LinuxWindowHelper::isCompositingActive()) {
+        if (cornerClip_) cornerClip_->hide();
+        LinuxWindowHelper::applyRoundedMaskIfUncomposited(this, CourseBarStyle::shape(rect(), radius, dockedRight_));
+        return;
+    }
+    if (!mask().isEmpty()) clearMask();
     if (cornerClip_)
-        cornerClip_->setCorners(rect(), metrics_.radius(metrics_.appearance.background.radius), dockedRight_);
+        cornerClip_->setCorners(rect(), radius, dockedRight_);
 }
 
 void CourseBar::reloadAppearance()
@@ -343,6 +468,7 @@ void CourseBar::reloadAppearance()
 void CourseBar::reloadConfig()
 {
     hideAnimation_->stop();
+    if (layerSlideAnimator_) layerSlideAnimator_->stop();
     midpointTimer_->stop();
     transitioning_ = false;
     geometryUpdatePending_ = false;
@@ -432,8 +558,22 @@ void CourseBar::updateBarGeometry()
 
 void CourseBar::centerOnScreen()
 {
-    if (transitioning_ || !QGuiApplication::primaryScreen()) return;
+    QScreen* screen = QGuiApplication::primaryScreen();
+    if (transitioning_ || !screen) return;
+    if (LinuxWindowHelper::isLayerShellWindow(this)) {
+        LinuxWindowHelper::updateLayerPlacement(
+            this, Qt::TopEdge | Qt::RightEdge, QMargins(0, 0, layerRightMargin(collapsed_, width()), 0), screen);
+        return;
+    }
     move(barPosition(collapsed_, width()));
+}
+
+int CourseBar::layerRightMargin(bool collapsed, int width) const
+{
+    if (collapsed) return 0;
+    QScreen* screen = QGuiApplication::primaryScreen();
+    if (!screen) return 0;
+    return qMax(0, (screen->availableGeometry().width() - width) / 2);
 }
 
 QPoint CourseBar::barPosition(bool collapsed, int width) const
@@ -481,20 +621,30 @@ void CourseBar::applyPresentation()
     hideButton->raise();
     if (notificationLayer_ && notificationPhase_ != NotificationPhase::Hidden)
         notificationLayer_->raise();
-    cornerClip_->raise();
+    if (cornerClip_ && cornerClip_->isVisible()) cornerClip_->raise();
 }
 
 void CourseBar::toggleCollapsed()
 {
     if (transitioning_ || currentNotification_ || !QGuiApplication::primaryScreen()) return;
     updateBarGeometry();
+    const bool previousCollapsed = collapsed_;
+    const int previousWidth = width();
     collapsed_ = !collapsed_;
     transitionWidth_ = barWidth(collapsed_);
     transitioning_ = true;
-    hideAnimation_->setStartValue(pos());
-    hideAnimation_->setEndValue(barPosition(collapsed_, transitionWidth_));
-    hideAnimation_->start();
-    midpointTimer_->start();
+    if (LinuxWindowHelper::isLayerShellWindow(this) && layerSlideAnimator_) {
+        layerSlideAnimator_->start(
+            layerRightMargin(previousCollapsed, previousWidth),
+            layerRightMargin(collapsed_, transitionWidth_),
+            hideAnimation_->duration(),
+            hideAnimation_->easingCurve());
+    } else {
+        hideAnimation_->setStartValue(pos());
+        hideAnimation_->setEndValue(barPosition(collapsed_, transitionWidth_));
+        hideAnimation_->start();
+        midpointTimer_->start();
+    }
 }
 
 void CourseBar::refreshThemeColor()
@@ -635,7 +785,7 @@ void CourseBar::showNextNotification()
         notificationLayer_->setGeometry(notificationHiddenRect());
         notificationLayer_->show();
         notificationLayer_->raise();
-        cornerClip_->raise();
+        if (cornerClip_ && cornerClip_->isVisible()) cornerClip_->raise();
         notificationAnimation_->start();
         return;
     }
@@ -735,5 +885,5 @@ void CourseBar::updateNotificationGeometry()
         notificationAnimation_->setCurrentTime(time);
     }
     notificationLayer_->raise();
-    cornerClip_->raise();
+    if (cornerClip_ && cornerClip_->isVisible()) cornerClip_->raise();
 }

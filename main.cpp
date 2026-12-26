@@ -25,6 +25,9 @@
 #include "src/Utils/SingleInstance/SingleInstance.h"
 #include "src/Utils/SingleInstance/PluginPackageChannel.h"
 #include "src/Utils/UiAccess/UiAccess.h"
+#ifdef Q_OS_LINUX
+#include "src/Utils/LinuxWindow/LinuxStyleTweaks.h"
+#endif
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -118,7 +121,7 @@ int runUninstallPasswordCheck(int argc, char* argv[])
             continue;
         }
         if (arg == QStringLiteral("--data-dir")) {
-            if (index + 1 >= args.size()) return 0;
+            if (index + 1 >= args.size()) return 1;
             dataDirectory = args.at(++index);
             continue;
         }
@@ -127,22 +130,47 @@ int runUninstallPasswordCheck(int argc, char* argv[])
     const QString configPath = QDir(dataDirectory).filePath(QStringLiteral("MainConfig.json"));
     QFile file(configPath);
     if (!file.exists()) return 0;
-    if (!file.open(QIODevice::ReadOnly)) return 0;
+    const auto failBlocked = [&](const QString& reason) {
+        if (!silentCheck) {
+            QApplication app(argc, argv);
+            QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/icon.png")));
+            QMessageBox::critical(nullptr, QStringLiteral("无法验证卸载密码"), reason);
+        }
+        return 1;
+    };
+    if (!file.open(QIODevice::ReadOnly))
+        return failBlocked(QStringLiteral("无法读取配置文件，已阻止卸载以保护应用。"));
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
     if (file.error() != QFileDevice::NoError || parseError.error != QJsonParseError::NoError || !document.isObject())
-        return 0;
+        return failBlocked(QStringLiteral("配置文件已损坏或无法解析，已阻止卸载以保护应用。"));
 
     Config config;
-    if (!ConfigManager::decode(document.object(), config)) return 0;
+    if (!ConfigManager::decode(document.object(), config)) {
+        const auto root = document.object();
+        const auto cfgValue = root.value(QStringLiteral("config"));
+        if (!cfgValue.isObject())
+            return failBlocked(QStringLiteral("配置文件格式无法识别，已阻止卸载以保护应用。"));
+        const auto passwordValue = cfgValue.toObject().value(QStringLiteral("passwordProtectionConfig"));
+        if (!passwordValue.isObject() ||
+            !PasswordProtection::decodeJson(passwordValue.toObject(), config.passwordProtectionConfig) ||
+            !PasswordProtection::validate(config.passwordProtectionConfig))
+            return failBlocked(QStringLiteral("配置文件中的密码保护信息无法校验，已阻止卸载以保护应用。"));
+    }
     if (!config.passwordProtectionConfig.enabled) return 0;
     if (silentCheck) return 1;
 
     QApplication app(argc, argv);
     ApplicationServices services;
     QApplication::setApplicationName(QStringLiteral("ClassTopLand Next"));
+#ifdef Q_OS_LINUX
+    QApplication::setDesktopFileName(QStringLiteral("classtopland-next"));
+#endif
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/icon.png")));
     eApp->init();
+#ifdef Q_OS_LINUX
+    LinuxStyleTweaks::applyApplicationTweaks(app, eApp->getFontPixelSize());
+#endif
     ConfigManager::instance().config() = config;
     ThemeManager::instance().applyConfiguredTheme();
 
@@ -253,8 +281,14 @@ int main(int argc, char* argv[])
     }
     QApplication::setQuitOnLastWindowClosed(false);
     QApplication::setApplicationName(QStringLiteral("ClassTopLand Next"));
+#ifdef Q_OS_LINUX
+    QApplication::setDesktopFileName(QStringLiteral("classtopland-next"));
+#endif
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/res/images/icon.png")));
     eApp->init();
+#ifdef Q_OS_LINUX
+    LinuxStyleTweaks::applyApplicationTweaks(a, eApp->getFontPixelSize());
+#endif
     if (!UiAccess::finishStartup(startup, nullptr)) return 1;
     if (startup.handshake)
         if (const auto result = acquireInstance(instance, startup.dataDirectory, package, argc, argv)) return *result;

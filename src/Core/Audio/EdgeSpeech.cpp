@@ -11,9 +11,11 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUuid>
 #include <QWebSocket>
+#include <QXmlStreamWriter>
 #include <QtEndian>
 
 using namespace Qt::StringLiterals;
@@ -31,12 +33,30 @@ QString adjustment(int value)
 
 QString ssml(const SpeechRequest& request)
 {
-    const auto name = request.voice.section(u'-', 2);
-    return u"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>"
-           "<voice name='Microsoft Server Speech Text to Speech Voice (zh-CN, %1)'>"
-           "<prosody rate='%2%' pitch='%3Hz' volume='+0%'>%4</prosody></voice></speak>"_s
-        .arg(name.toHtmlEscaped(), adjustment(qRound(request.rate * 100)),
-             adjustment(qRound(request.pitch * 50)), request.text.toHtmlEscaped());
+    static const QRegularExpression voicePattern(QStringLiteral("\\Azh-CN-[A-Za-z0-9]+Neural\\z"));
+    const QString voice = voicePattern.match(request.voice).hasMatch()
+        ? request.voice
+        : QStringLiteral("zh-CN-XiaoxiaoNeural");
+    const auto name = voice.section(u'-', 2);
+    QString xml;
+    QXmlStreamWriter writer(&xml);
+    writer.setAutoFormatting(false);
+    writer.writeStartElement(QStringLiteral("speak"));
+    writer.writeAttribute(QStringLiteral("version"), QStringLiteral("1.0"));
+    writer.writeAttribute(QStringLiteral("xmlns"), QStringLiteral("http://www.w3.org/2001/10/synthesis"));
+    writer.writeAttribute(QStringLiteral("xml:lang"), QStringLiteral("zh-CN"));
+    writer.writeStartElement(QStringLiteral("voice"));
+    writer.writeAttribute(QStringLiteral("name"),
+                          QStringLiteral("Microsoft Server Speech Text to Speech Voice (zh-CN, %1)").arg(name));
+    writer.writeStartElement(QStringLiteral("prosody"));
+    writer.writeAttribute(QStringLiteral("rate"), adjustment(qRound(request.rate * 100)) + u'%');
+    writer.writeAttribute(QStringLiteral("pitch"), adjustment(qRound(request.pitch * 50)) + u"Hz"_s);
+    writer.writeAttribute(QStringLiteral("volume"), QStringLiteral("+0%"));
+    writer.writeCharacters(request.text);
+    writer.writeEndElement();
+    writer.writeEndElement();
+    writer.writeEndElement();
+    return xml;
 }
 }
 

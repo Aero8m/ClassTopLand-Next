@@ -11,7 +11,7 @@ class RoundedBackdrop final
 public:
     RoundedBackdrop();
     ~RoundedBackdrop();
-    void sync(QWidget* bar, double radius, bool dockedRight);
+    void sync(QWidget* bar, double radius, bool dockedRight, bool enabled = true);
 
 private:
     struct Impl;

@@ -11,6 +11,17 @@
 #include <QJsonParseError>
 #include <QLockFile>
 #include <QSaveFile>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <vector>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace {
 constexpr int kSchemaVersion = 1;
@@ -19,6 +30,53 @@ bool fail(QString* error, const QString& message)
 {
     if (error) *error = message;
     return false;
+}
+
+bool restrictOwnerOnly(const QString& path, bool isDirectory, QString* error)
+{
+#ifdef Q_OS_WIN
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return fail(error, QStringLiteral("无法打开当前进程令牌以设置集控文件权限"));
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<BYTE> buffer(size);
+    const bool ok = size > 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size);
+    CloseHandle(token);
+    if (!ok) return fail(error, QStringLiteral("无法读取当前用户标识以设置集控文件权限"));
+    LPWSTR sidText = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sidText))
+        return fail(error, QStringLiteral("无法转换用户标识以设置集控文件权限"));
+    const QString sddl = isDirectory
+        ? QStringLiteral("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;%1)").arg(QString::fromWCharArray(sidText))
+        : QStringLiteral("D:P(A;;FA;;;SY)(A;;FA;;;%1)").arg(QString::fromWCharArray(sidText));
+    LocalFree(sidText);
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.toStdWString().c_str(), SDDL_REVISION_1,
+                                                              &descriptor, nullptr))
+        return fail(error, QStringLiteral("无法构造集控文件权限描述符"));
+    PACL dacl = nullptr;
+    BOOL daclPresent = FALSE;
+    BOOL daclDefaulted = FALSE;
+    DWORD status = ERROR_INVALID_SECURITY_DESCR;
+    if (GetSecurityDescriptorDacl(descriptor, &daclPresent, &dacl, &daclDefaulted) && daclPresent) {
+        std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString();
+        status = SetNamedSecurityInfoW(nativePath.data(), SE_FILE_OBJECT,
+                                       DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                       nullptr, nullptr, dacl, nullptr);
+    }
+    LocalFree(descriptor);
+    if (status != ERROR_SUCCESS)
+        return fail(error, QStringLiteral("无法收紧集控数据权限（Windows %1）").arg(status));
+    return true;
+#else
+    const auto perms = isDirectory
+        ? (QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
+        : (QFile::ReadOwner | QFile::WriteOwner);
+    if (!QFile::setPermissions(path, perms))
+        return fail(error, QStringLiteral("无法收紧集控数据权限：%1").arg(path));
+    return true;
+#endif
 }
 
 bool knownKind(const QString& kind)
@@ -253,8 +311,11 @@ QString CloudStateStore::pendingPath(const QString& kind) const
 
 bool CloudStateStore::ensureDirectories(QString* error) const
 {
-    if (!QDir().mkpath(directory_) || !QDir().mkpath(QDir(directory_).filePath(QStringLiteral("pending"))))
+    const QString pendingDir = QDir(directory_).filePath(QStringLiteral("pending"));
+    if (!QDir().mkpath(directory_) || !QDir().mkpath(pendingDir))
         return fail(error, QStringLiteral("无法创建集控数据目录：%1").arg(directory_));
+    if (!restrictOwnerOnly(directory_, true, error) || !restrictOwnerOnly(pendingDir, true, error))
+        return false;
     return true;
 }
 
@@ -292,18 +353,24 @@ bool CloudStateStore::save(const Cloud::State& state, QString* error)
 {
     if (error) error->clear();
     if (!ensureDirectories(error)) return false;
-    QSaveFile file(statePath());
+    const QString path = statePath();
+#ifndef Q_OS_WIN
+    if (QFileInfo::exists(path) && !restrictOwnerOnly(path, false, error))
+        return false;
+#endif
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         return fail(error, QStringLiteral("无法写入集控状态文件：%1").arg(file.errorString()));
+#ifndef Q_OS_WIN
+    if (file.handle() >= 0 && ::fchmod(file.handle(), 0600) != 0)
+        return fail(error, QStringLiteral("无法设置集控状态文件权限"));
+#endif
     const QByteArray contents = QJsonDocument(toJson(state)).toJson(QJsonDocument::Indented);
     if (file.write(contents) != contents.size())
         return fail(error, QStringLiteral("无法写入集控状态文件：%1").arg(file.errorString()));
     if (!file.commit())
         return fail(error, QStringLiteral("无法保存集控状态文件：%1").arg(file.errorString()));
-#ifndef Q_OS_WIN
-    QFile::setPermissions(statePath(), QFile::ReadOwner | QFile::WriteOwner);
-#endif
-    return true;
+    return restrictOwnerOnly(path, false, error);
 }
 
 bool CloudStateStore::writePending(const QString& kind, const QByteArray& contents, QString* error)

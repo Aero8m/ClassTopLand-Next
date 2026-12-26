@@ -1,6 +1,7 @@
 #include "OnboardingOverlay.h"
 #include "../Core/ThemeManager/ThemeManager.h"
 #include "../Ui/UiWidgets.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 
 #include <ElaPushButton.h>
 #include <ElaText.h>
@@ -143,6 +144,7 @@ OnboardingOverlay::OnboardingOverlay()
     setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_QuitOnClose, false);
+    LinuxWindowHelper::prepareWindow(this, LinuxWindowHelper::Role::OnboardingOverlay);
     card_->setGraphicsEffect(qobject_cast<QGraphicsOpacityEffect*>(reveal_.targetObject()));
     for (auto* animation : {&focus_, &fade_, &floatIn_, &reveal_}) {
         animation->setDuration(280);
@@ -180,11 +182,15 @@ void OnboardingOverlay::present(int step, const QString& title, const QString& b
     floatIn_.start();
     reveal_.start();
     if (!isVisible()) {
-        setWindowOpacity(0);
-        show();
-        fade_.setStartValue(0.0);
-        fade_.setEndValue(1.0);
-        fade_.start();
+        if (LinuxWindowHelper::isWayland()) {
+            show();
+        } else {
+            setWindowOpacity(0);
+            show();
+            fade_.setStartValue(0.0);
+            fade_.setEndValue(1.0);
+            fade_.start();
+        }
     }
     raise();
     activateWindow();
@@ -193,7 +199,8 @@ void OnboardingOverlay::present(int step, const QString& title, const QString& b
 void OnboardingOverlay::reposition(QWidget* target, QScreen* fallback)
 {
     QRect global;
-    if (target && target->isVisible() && !target->window()->isMinimized()) {
+    if (target && target->isVisible() && !target->window()->isMinimized() &&
+        (LinuxWindowHelper::canPositionGlobally() || target->window() == this)) {
         QRect visible = target->rect();
         for (auto* w = target; !w->isWindow(); w = w->parentWidget()) {
             visible.translate(w->pos());
@@ -205,7 +212,15 @@ void OnboardingOverlay::reposition(QWidget* target, QScreen* fallback)
     if (!display) display = QGuiApplication::primaryScreen();
     if (!display) return;
     const auto bounds = display->geometry();
-    if (geometry() != bounds) {
+    if (LinuxWindowHelper::isLayerShellWindow(this)) {
+        if (screen() != display) {
+            focus_.stop();
+            setSpotlight({});
+            destination_ = {};
+        }
+        LinuxWindowHelper::updateLayerPlacement(
+            this, Qt::TopEdge | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge, {}, display);
+    } else if (geometry() != bounds) {
         focus_.stop();
         setSpotlight({});
         destination_ = {};
@@ -271,6 +286,10 @@ void OnboardingOverlay::closeEvent(QCloseEvent* event)
 void OnboardingOverlay::fadeOut()
 {
     fade_.stop();
+    if (LinuxWindowHelper::isWayland()) {
+        emit faded();
+        return;
+    }
     fade_.setStartValue(windowOpacity());
     fade_.setEndValue(0.0);
     fade_.start();

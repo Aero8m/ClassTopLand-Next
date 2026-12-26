@@ -266,6 +266,10 @@ QJsonObject toJson(const Config& config)
         {QStringLiteral("pluginButtons"), trayEntriesToJson(config.trayMenuConfig.pluginButtons)}};
     const QJsonObject passwordProtection{
         {QStringLiteral("enabled"), config.passwordProtectionConfig.enabled},
+        {QStringLiteral("algorithm"), config.passwordProtectionConfig.enabled
+            ? config.passwordProtectionConfig.algorithm.toLower() : QString()},
+        {QStringLiteral("iterations"), config.passwordProtectionConfig.enabled
+            ? config.passwordProtectionConfig.iterations : 0},
         {QStringLiteral("passwordSalt"), config.passwordProtectionConfig.enabled
             ? config.passwordProtectionConfig.passwordSalt.toLower() : QString()},
         {QStringLiteral("passwordHash"), config.passwordProtectionConfig.enabled
@@ -489,19 +493,8 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
     if (!passwordValue.isUndefined()) {
         const QString path = QStringLiteral("config.passwordProtectionConfig");
         if (!passwordValue.isObject()) return fail(error, path + QStringLiteral(" must be an object"));
-        const QJsonObject password = passwordValue.toObject();
-        const auto enabled = password.value(QStringLiteral("enabled"));
-        const auto salt = password.value(QStringLiteral("passwordSalt"));
-        const auto hash = password.value(QStringLiteral("passwordHash"));
-        if (!enabled.isUndefined() && !enabled.isBool())
-            return fail(error, path + QStringLiteral(".enabled must be a boolean"));
-        if (!salt.isUndefined() && !salt.isString())
-            return fail(error, path + QStringLiteral(".passwordSalt must be a string"));
-        if (!hash.isUndefined() && !hash.isString())
-            return fail(error, path + QStringLiteral(".passwordHash must be a string"));
-        config.passwordProtectionConfig.enabled = enabled.toBool(false);
-        config.passwordProtectionConfig.passwordSalt = salt.toString().toLower();
-        config.passwordProtectionConfig.passwordHash = hash.toString().toLower();
+        if (!PasswordProtection::decodeJson(passwordValue.toObject(), config.passwordProtectionConfig, error))
+            return false;
     }
 
     // Version 1 configs written before course bar settings were added use model defaults.

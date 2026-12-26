@@ -17,6 +17,7 @@ public:
     const Profile& draft() const { return draft_; }
     Profile& edit() { return draft_; }
     bool isDirty() const { return dirty_; }
+    quint64 resetRevision() const { return resetRevision_; }
     void notifyChanged();
     void reset(const Profile& profile);
     void markSaved();
@@ -42,5 +43,6 @@ private:
     Profile draft_;
     Profile saved_;
     bool dirty_ = false;
+    quint64 resetRevision_ = 0;
     QHash<QString, QString> subjectRenames_;
 };

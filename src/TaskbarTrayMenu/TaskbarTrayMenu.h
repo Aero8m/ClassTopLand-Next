@@ -5,6 +5,7 @@
 #include <ElaWidget.h>
 #include <QJsonArray>
 #include <QList>
+#include <QPointer>
 #include <functional>
 
 class QAbstractButton;
@@ -19,6 +20,8 @@ class QHideEvent;
 class QParallelAnimationGroup;
 class QPropertyAnimation;
 class QResizeEvent;
+class QScreen;
+class QVariantAnimation;
 class ElaText;
 
 namespace TrayMenuInternal {
@@ -64,6 +67,7 @@ public:
     bool isEditing() const { return editing_; }
     bool isHiding() const { return hiding_; }
     bool isLocked() const { return locked_; }
+    bool wasRecentlyDismissedByDeactivate(int windowMs = 200) const;
 
 Q_SIGNALS:
     void unlocked();
@@ -188,6 +192,10 @@ private:
     QParallelAnimationGroup* visibilityAnimation_ = nullptr;
     QPropertyAnimation* positionAnimation_ = nullptr;
     QPropertyAnimation* opacityAnimation_ = nullptr;
+    QVariantAnimation* layerSlideAnimation_ = nullptr;
+    Qt::Edges trayEdges_ = Qt::BottomEdge | Qt::RightEdge;
+    QPointer<QScreen> trayScreen_;
+    qint64 lastDeactivateHideMs_ = 0;
     QPoint animationOffset_{0, 12};
     bool hiding_ = false;
     bool onboardingActive_ = false;

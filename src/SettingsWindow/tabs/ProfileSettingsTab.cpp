@@ -112,7 +112,6 @@ bool selectImportRules(QWidget* parent, QJsonObject& root, bool& modified)
             return input->text().toInt() > 0 ? QString() : QStringLiteral("请输入正整数");
         };
         const bool accepted = AppUi::run(dialog);
-        dialog->submit = {};
         if (!accepted) return false;
         const int week = input->text().toInt();
         for (const auto key : {"days", "overrides"}) {
@@ -146,7 +145,6 @@ bool promptSemesterStartDate(QWidget* parent, Profile& profile)
             ? QString() : QStringLiteral("请填写有效的日期");
     };
     const bool accepted = AppUi::run(dialog);
-    dialog->submit = {};
     if (!accepted) return false;
     profile.semesterStartDate = QDate::fromString(date->text().trimmed(), Qt::ISODate);
     return true;
@@ -328,8 +326,6 @@ void ProfileSettingsTab::addProfile()
             return error;
         };
         const bool confirmed = AppUi::run(dialog);
-        // The dialog is retired after the nested event loop; clear stack captures.
-        dialog->submit = {};
         if (confirmed) refreshProfiles(createdId);
     }
     updateActions();
@@ -482,7 +478,6 @@ void ProfileSettingsTab::importProfile()
                 return failure;
             };
             const bool confirmed = AppUi::run(dialog);
-            dialog->submit = {};
             if (confirmed) {
                 refreshProfiles(createdId);
                 ElaMessageBar::success(ElaMessageBarType::TopRight, tr("导入成功"), tr("已创建档案“%1”。").arg(candidate.name), 4000, window());
@@ -617,7 +612,6 @@ void ProfileSettingsTab::exportProfile()
                 preview();
                 dialog->submit = [&] { return conversionError; };
                 const bool confirmed = AppUi::run(dialog);
-                dialog->submit = {};
                 disconnect(previewConnection);
                 if (!confirmed) return;
             } else if (!ProfileExchange::serialize(candidate, format, contents, &warnings, &error)) {

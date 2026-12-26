@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Core/Model/DesktopCountdownConfig.h"
+#include <QElapsedTimer>
 #include <QWidget>
 #include <QStringList>
 #include <functional>
@@ -41,7 +42,11 @@ private:
     QLabel* english_;
     QWidget* accent_;
     QStringList layoutKey_;
+    QStringList maskLayoutKey_;
+    QSize maskSize_;
+    QElapsedTimer maskTimer_;
     QString displayedEnglish_;
     QRect contentBounds_;
+    bool maskActive_ = false;
     bool expired_ = false;
 };

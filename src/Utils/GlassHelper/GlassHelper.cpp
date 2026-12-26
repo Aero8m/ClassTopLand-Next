@@ -1,12 +1,16 @@
 #include "GlassHelper.h"
+#include "../LinuxWindow/LinuxWindowHelper.h"
 #include <QWidget>
 #include <QDebug>
 #include <QPainter>
 #include <QSysInfo>
 #include <qguiapplication.h>
-#ifdef __linux__
+#if defined(__linux__) && defined(CTX_HAVE_X11)
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
+#ifdef None
+#undef None
+#endif
 #endif
 #ifdef _WIN32
 #include<windows.h>
@@ -38,9 +42,10 @@ BackgroundEventFilter::BackgroundEventFilter(QObject *parent) : QObject(parent) 
 
 void GlassHelper::enableBlurBehind(QWidget *widget,int alpha) {
 #ifdef __linux__
-    enableBlurBehindX11(widget);
-    auto *filter = new BackgroundEventFilter(widget);
-    widget->installEventFilter(filter);
+    if (!widget) return;
+    if (LinuxWindowHelper::isX11() && LinuxWindowHelper::isCompositingActive()) {
+        enableBlurBehindX11(widget);
+    }
 #elif defined(_WIN32)
     enableBlurBehindWin32(widget,alpha);
 #elif defined(__APPLE__)
@@ -51,43 +56,34 @@ void GlassHelper::enableBlurBehind(QWidget *widget,int alpha) {
 
 #ifdef __linux__
 void GlassHelper::enableBlurBehindX11(QWidget *widget) {
-    QString platform = QGuiApplication::platformName();
-    if (platform == "xcb" || platform == "x11") {
-        if (!widget->winId()) {
-            qWarning() << "Widget has no winId!";
-            return;
-        }
+#ifdef CTX_HAVE_X11
+    if (!widget || !LinuxWindowHelper::isX11())
+        return;
+    auto *x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+    Display *display = x11 ? x11->display() : nullptr;
+    if (!display)
+        return;
+    const ::Window window = static_cast<::Window>(widget->winId());
+    if (!window)
+        return;
 
-        Display *display = XOpenDisplay(nullptr);
-        if (!display) {
-            qWarning() << "Failed to open X display.";
-            return;
-        }
+    const ::Atom blurAtom = XInternAtom(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", False);
+    if (!blurAtom)
+        return;
 
-        Window window = static_cast<Window>(widget->winId());
-
-        Atom blurAtom = XInternAtom(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", false);
-        if (blurAtom == None) {
-            qWarning() << "_KDE_NET_WM_BLUR_BEHIND_REGION atom not found.";
-            XCloseDisplay(display);
-            return;
-        }
-
-        unsigned long blurValue = 1;
-        XChangeProperty(display,
-                        window,
-                        blurAtom,
-                        XA_CARDINAL,
-                        32,
-                        PropModeReplace,
-                        reinterpret_cast<unsigned char*>(&blurValue),
-                        1);
-
-        XFlush(display);
-        XCloseDisplay(display);
-    }else {
-        qWarning() << "Unsupported platform for blur behind.";
-    }
+    // KWin expects an empty CARDINAL property (0 elements) to blur the entire window.
+    XChangeProperty(display,
+                    window,
+                    blurAtom,
+                    XA_CARDINAL,
+                    32,
+                    PropModeReplace,
+                    nullptr,
+                    0);
+    XFlush(display);
+#else
+    Q_UNUSED(widget);
+#endif
 }
 #endif
 SystemType getWindowsVersion() {

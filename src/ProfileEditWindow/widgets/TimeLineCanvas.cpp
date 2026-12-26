@@ -1,6 +1,7 @@
 #include "TimeLineCanvas.h"
 #include "../ProfileEditSession.h"
 #include "../../Ui/UiWidgets.h"
+#include "../../Utils/LinuxWindow/LinuxWindowHelper.h"
 #include <ElaTheme.h>
 #include <ElaToolTip.h>
 #include <QHideEvent>
@@ -9,6 +10,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QTimer>
+#include <QToolTip>
 #include <QTouchEvent>
 #include <algorithm>
 #include <cmath>
@@ -53,8 +55,15 @@ TimeLineCanvas::TimeLineCanvas(QWidget* parent) : ElaScrollPageArea(parent)
     hoverTimer_->setSingleShot(true);
     hoverTimer_->setInterval(450);
     connect(hoverTimer_, &QTimer::timeout, this, [this] {
-        if (hovered_ >= 0 && !isDragging() && isVisible()) {
-            tip_->move(QCursor::pos() + QPoint(12, 16)); tip_->show();
+        if (hovered_ >= 0 && hovered_ < points_.size() && !isDragging() && isVisible()) {
+            if (LinuxWindowHelper::isCursorPositionReliable()) {
+                tip_->move(QCursor::pos() + QPoint(12, 16));
+                tip_->show();
+            } else {
+                const QPoint localPos = property("_ctl_hover_pos").toPoint();
+                const QString text = pointText(seconds(points_[hovered_].startTime), seconds(points_[hovered_].endTime));
+                QToolTip::showText(mapToGlobal(localPos) + QPoint(12, 16), text, this);
+            }
         }
     });
     connect(eTheme, &ElaTheme::themeModeChanged, this, qOverload<>(&TimeLineCanvas::update));
@@ -214,7 +223,7 @@ void TimeLineCanvas::mousePressEvent(QMouseEvent* event)
 }
 void TimeLineCanvas::beginDrag(QPointF position, bool touch)
 {
-    cancelDrag(); setFocus(); tip_->hide(); hoverTimer_->stop(); hovered_ = -1;
+    cancelDrag(); setFocus(); tip_->hide(); QToolTip::hideText(); hoverTimer_->stop(); hovered_ = -1;
     const qreal edgeTolerance = touch ? 16 : 6;
     int hit = hitTest(position);
     // Selected handles are accessible even just outside the block's actual bounds.
@@ -248,16 +257,17 @@ void TimeLineCanvas::updatePreview(qreal y)
 }
 void TimeLineCanvas::updateHover(QPointF position)
 {
+    setProperty("_ctl_hover_pos", position.toPoint());
     const int hit = hitTest(position);
     if (hit != hovered_) {
-        hovered_ = hit; tip_->hide(); hoverTimer_->stop();
+        hovered_ = hit; tip_->hide(); QToolTip::hideText(); hoverTimer_->stop();
         if (hit >= 0) {
             tip_->setToolTip(pointText(seconds(points_[hit].startTime), seconds(points_[hit].endTime)));
             tip_->adjustSize();
             hoverTimer_->start();
         }
     }
-    if (hit >= 0) tip_->updatePos();
+    if (hit >= 0 && LinuxWindowHelper::isCursorPositionReliable()) tip_->updatePos();
     auto cursor = hit >= 0 ? Qt::OpenHandCursor : Qt::ArrowCursor;
     if (selected_ >= 0) {
         const auto rect = pointRect(selected_);
@@ -312,9 +322,9 @@ void TimeLineCanvas::keyPressEvent(QKeyEvent* event)
 void TimeLineCanvas::hideEvent(QHideEvent* event)
 {
     touchId_ = -1;
-    cancelDrag(); hoverTimer_->stop(); tip_->hide(); ElaScrollPageArea::hideEvent(event);
+    cancelDrag(); hoverTimer_->stop(); tip_->hide(); QToolTip::hideText(); ElaScrollPageArea::hideEvent(event);
 }
 void TimeLineCanvas::leaveEvent(QEvent* event)
 {
-    hovered_ = -1; hoverTimer_->stop(); tip_->hide(); ElaScrollPageArea::leaveEvent(event);
+    hovered_ = -1; hoverTimer_->stop(); tip_->hide(); QToolTip::hideText(); ElaScrollPageArea::leaveEvent(event);
 }

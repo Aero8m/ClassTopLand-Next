@@ -792,6 +792,8 @@ bool run(FormDialog* dialog)
     QPointer<FormDialog> guard(dialog);
     dialog->exec();
     if (!guard) return false;
+    // Clear stack captures once the nested event loop returns while dialog is still alive.
+    dialog->submit = {};
     const bool result = dialog->confirmed;
     // Retire after the button handler has returned from the nested event loop.
     QTimer::singleShot(0, dialog, &QObject::deleteLater);

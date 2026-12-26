@@ -17,6 +17,36 @@
 #include "../../Core/ApplicationServices.h"
 #include <QDebug>
 
+#if defined(__linux__)
+#include "../LinuxWindow/LinuxWindowHelper.h"
+#include <QGuiApplication>
+#include <QImage>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPointer>
+#include <QRegion>
+#include <QTimer>
+#include <QVector>
+#include <QWindow>
+#include <QtMath>
+#ifdef CTX_HAVE_KWINDOWSYSTEM
+#include <KWindowEffects>
+#endif
+#ifdef CTX_HAVE_X11
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#ifdef None
+#undef None
+#endif
+#ifdef Status
+#undef Status
+#endif
+#ifdef Bool
+#undef Bool
+#endif
+#endif
+#endif
+
 #ifdef CTL_COMPOSITION_BACKDROP
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -154,6 +184,228 @@ struct RoundedBackdrop::Impl
             throw HRESULT_FROM_WIN32(GetLastError());
     }
 };
+#elif defined(__linux__)
+namespace {
+QPainterPath roundedBarShape(const QRectF& rect, qreal radius, bool dockedRight)
+{
+    QPainterPath path;
+    if (dockedRight && radius > 0 && !rect.isEmpty()) {
+        const qreal r = qMin(radius, qMin(rect.width(), rect.height() / 2.0));
+        path.moveTo(rect.topRight());
+        path.lineTo(rect.left() + r, rect.top());
+        path.arcTo(rect.left(), rect.top(), 2 * r, 2 * r, 90, 90);
+        path.lineTo(rect.left(), rect.bottom() - r);
+        path.arcTo(rect.left(), rect.bottom() - 2 * r, 2 * r, 2 * r, 180, 90);
+        path.lineTo(rect.bottomRight());
+        path.closeSubpath();
+        return path;
+    }
+    path.addRoundedRect(rect, radius, radius);
+    return path;
+}
+
+QRegion buildBlurRegion(const QSize& size, qreal radius, bool dockedRight)
+{
+    if (size.isEmpty() || radius <= 0.0)
+        return {};
+    const qreal clampedRadius = qMin(radius, qMin(dockedRight ? qreal(size.width()) : size.width() / 2.0,
+                                                  size.height() / 2.0));
+    QImage mask(size, QImage::Format_Grayscale8);
+    mask.fill(0);
+    {
+        QPainter painter(&mask);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::white);
+        painter.drawPath(roundedBarShape(QRectF(QPointF(0, 0), QSizeF(size)), clampedRadius, dockedRight));
+    }
+    QRegion region;
+    constexpr uchar kCoverageThreshold = 180;
+    for (int y = 0; y < size.height(); ++y) {
+        const uchar* row = mask.constScanLine(y);
+        int x = 0;
+        while (x < size.width()) {
+            while (x < size.width() && row[x] < kCoverageThreshold)
+                ++x;
+            if (x >= size.width())
+                break;
+            const int start = x;
+            while (x < size.width() && row[x] >= kCoverageThreshold)
+                ++x;
+            region += QRect(start, y, x - start, 1);
+        }
+    }
+    return region;
+}
+
+#ifdef CTX_HAVE_X11
+void setX11BlurRegion(QWidget* bar, bool enabled, const QRegion& logicalRegion)
+{
+    if (!bar || !LinuxWindowHelper::isX11())
+        return;
+    auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+    Display* display = x11 ? x11->display() : nullptr;
+    if (!display)
+        return;
+    const ::Window window = static_cast<::Window>(bar->winId());
+    if (!window)
+        return;
+    const ::Atom blurAtom = XInternAtom(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", False);
+    if (!blurAtom)
+        return;
+    if (!enabled) {
+        XDeleteProperty(display, window, blurAtom);
+        XFlush(display);
+        return;
+    }
+    if (logicalRegion.isEmpty()) {
+        // KWin treats an empty CARDINAL property (0 elements) as blurring the whole window.
+        XChangeProperty(display, window, blurAtom, XA_CARDINAL, 32, PropModeReplace, nullptr, 0);
+        XFlush(display);
+        return;
+    }
+    const qreal dpr = qMax<qreal>(1.0, bar->devicePixelRatioF());
+    QVector<unsigned long> rects;
+    rects.reserve(logicalRegion.rectCount() * 4);
+    for (const QRect& r : logicalRegion) {
+        const int x = qRound(r.x() * dpr);
+        const int y = qRound(r.y() * dpr);
+        const int w = qMax(0, qRound((r.x() + r.width()) * dpr) - x);
+        const int h = qMax(0, qRound((r.y() + r.height()) * dpr) - y);
+        if (w <= 0 || h <= 0)
+            continue;
+        rects.push_back(static_cast<unsigned long>(x));
+        rects.push_back(static_cast<unsigned long>(y));
+        rects.push_back(static_cast<unsigned long>(w));
+        rects.push_back(static_cast<unsigned long>(h));
+    }
+    if (rects.isEmpty()) {
+        XDeleteProperty(display, window, blurAtom);
+    } else {
+        XChangeProperty(display, window, blurAtom, XA_CARDINAL, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(rects.constData()),
+                        static_cast<int>(rects.size()));
+    }
+    XFlush(display);
+}
+#endif
+} // namespace
+
+struct RoundedBackdrop::Impl
+{
+    QPointer<QWindow> lastWindow;
+    QPointer<QWidget> lastWidget;
+    QSize lastSize;
+    qreal lastRadius = -1.0;
+    qreal lastDpr = 0.0;
+    bool lastDockedRight = false;
+    bool lastEnabled = false;
+    bool lastCompositing = false;
+    bool usedKWindowSystem = false;
+
+    ~Impl()
+    {
+        if (lastEnabled)
+            clear();
+    }
+
+    void clear()
+    {
+#ifdef CTX_HAVE_KWINDOWSYSTEM
+        if (usedKWindowSystem && lastWindow) {
+            KWindowEffects::enableBlurBehind(lastWindow.data(), false);
+            KWindowEffects::enableBackgroundContrast(lastWindow.data(), false);
+            if (lastWidget && lastWidget->isVisible() && LinuxWindowHelper::isWayland())
+                lastWidget->update(0, 0, 1, 1);
+        }
+#endif
+#ifdef CTX_HAVE_X11
+        if (!usedKWindowSystem && lastWidget && lastWidget->internalWinId() != 0)
+            setX11BlurRegion(lastWidget.data(), false, {});
+#endif
+        lastEnabled = false;
+        usedKWindowSystem = false;
+        lastSize = {};
+        lastRadius = -1.0;
+        lastDpr = 0.0;
+    }
+
+    void apply(QWidget* bar, double radius, bool dockedRight, bool enabled)
+    {
+        if (!bar)
+            return;
+        QWindow* window = bar->windowHandle();
+        const bool compositing = !LinuxWindowHelper::isX11() || LinuxWindowHelper::isCompositingActive();
+        const bool active = enabled && bar->isVisible() && !bar->isMinimized() && compositing && window != nullptr;
+
+        if (!active) {
+            if (lastEnabled || lastWindow != window) {
+                clear();
+                lastWindow = window;
+                lastWidget = bar;
+                lastCompositing = compositing;
+            }
+            return;
+        }
+
+        const QSize size = bar->size();
+        const qreal dpr = bar->devicePixelRatioF();
+        const qreal normalizedRadius = qMax<qreal>(0.0, radius);
+        if (lastEnabled && lastWindow == window && lastSize == size && qFuzzyCompare(lastRadius + 1.0, normalizedRadius + 1.0)
+            && qFuzzyCompare(lastDpr, dpr) && lastDockedRight == dockedRight && lastCompositing == compositing) {
+            return;
+        }
+
+        if (lastWindow && lastWindow != window && lastEnabled)
+            clear();
+
+        const QRegion region = buildBlurRegion(size, normalizedRadius, dockedRight);
+        bool applied = false;
+        bool deferredWaylandCommit = false;
+#ifdef CTX_HAVE_KWINDOWSYSTEM
+        const bool blurAvailable = KWindowEffects::isEffectAvailable(KWindowEffects::BlurBehind);
+        if (blurAvailable || LinuxWindowHelper::isWayland()) {
+            deferredWaylandCommit = LinuxWindowHelper::isWayland() && !blurAvailable;
+            KWindowEffects::enableBlurBehind(window, true, region);
+            if (KWindowEffects::isEffectAvailable(KWindowEffects::BackgroundContrast)) {
+                KWindowEffects::enableBackgroundContrast(window, true, 1.05, 1.0, 1.25, region);
+            } else {
+                KWindowEffects::enableBackgroundContrast(window, false);
+            }
+            applied = true;
+            usedKWindowSystem = true;
+        }
+#endif
+#ifdef CTX_HAVE_X11
+        if (!applied && LinuxWindowHelper::isX11()) {
+            setX11BlurRegion(bar, true, region);
+            applied = true;
+            usedKWindowSystem = false;
+        }
+#endif
+        lastWindow = window;
+        lastWidget = bar;
+        lastSize = size;
+        lastRadius = normalizedRadius;
+        lastDpr = dpr;
+        lastDockedRight = dockedRight;
+        lastCompositing = compositing;
+        lastEnabled = applied;
+        if (applied && LinuxWindowHelper::isWayland()) {
+            bar->update(0, 0, 1, 1);
+            if (deferredWaylandCommit) {
+                // On the first Wayland call, KF6WindowSystem binds ext_background_effect_manager_v1
+                // asynchronously and queues set_blur_region until capabilities arrive; trigger one
+                // follow-up commit so the pending blur region takes effect immediately.
+                QPointer<QWidget> target(bar);
+                QTimer::singleShot(50, bar, [target] {
+                    if (target && target->isVisible())
+                        target->update(0, 0, 1, 1);
+                });
+            }
+        }
+    }
+};
 #else
 struct RoundedBackdrop::Impl {};
 #endif
@@ -161,11 +413,11 @@ struct RoundedBackdrop::Impl {};
 RoundedBackdrop::RoundedBackdrop() = default;
 RoundedBackdrop::~RoundedBackdrop() = default;
 
-void RoundedBackdrop::sync(QWidget* bar, double radius, bool dockedRight)
+void RoundedBackdrop::sync(QWidget* bar, double radius, bool dockedRight, bool enabled)
 {
 #ifdef CTL_COMPOSITION_BACKDROP
     if (unavailable_) return;
-    if (radius <= 0 || !bar->isVisible() || bar->isMinimized()) {
+    if (!enabled || radius <= 0 || !bar->isVisible() || bar->isMinimized()) {
         if (impl_) ShowWindow(impl_->window, SW_HIDE);
         return;
     }
@@ -180,9 +432,18 @@ void RoundedBackdrop::sync(QWidget* bar, double radius, bool dockedRight)
         impl_.reset();
         qWarning() << "Rounded backdrop unavailable, using tint only:" << Qt::hex << error;
     }
+#elif defined(__linux__)
+    if (unavailable_ || !bar) return;
+    if (!impl_) {
+        if (!enabled || !bar->isVisible() || bar->isMinimized())
+            return;
+        impl_ = std::make_unique<Impl>();
+    }
+    impl_->apply(bar, radius, dockedRight, enabled);
 #else
     Q_UNUSED(bar)
     Q_UNUSED(radius)
     Q_UNUSED(dockedRight)
+    Q_UNUSED(enabled)
 #endif
 }

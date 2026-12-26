@@ -168,14 +168,22 @@ void TimeLinesTab::editLine(bool create)
 {
     using namespace AppUi;
     const int index = currentLine_;
-    if (!create && index < 0) return;
+    if (!create && (index < 0 || index >= session_->draft().timeLines.size())) return;
+    const quint64 revision = session_->resetRevision();
     auto* dialog = new FormDialog(this, create ? tr("新增时间线") : tr("重命名时间线"));
     auto* name = dialog->line(tr("名称"), create ? QString() : session_->draft().timeLines[index].name);
-    dialog->submit = [this, create, index, name] {
+    dialog->submit = [this, revision, create, index, name] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
         const auto value = name->text().trimmed();
         if (value.isEmpty()) return tr("时间线名称不能为空");
         if (create) session_->edit().timeLines.append(TimeLine(value));
-        else session_->edit().timeLines[index].name = value;
+        else {
+            auto& lines = session_->edit().timeLines;
+            if (index < 0 || index >= lines.size())
+                return tr("时间线已变化，请关闭并重新打开此窗口");
+            lines[index].name = value;
+        }
         session_->notifyChanged(); return QString();
     };
     if (run(dialog) && create) lines_->setCurrentIndex(lines_->count() - 1);

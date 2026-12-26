@@ -6,6 +6,7 @@
 #include <QFontMetrics>
 #include <QString>
 #include "../Core/Model/CourseBarConfig.h"
+#include "../Utils/LinuxWindow/LinuxStyleTweaks.h"
 #include "CourseBarText.h"
 
 // All dimensions are logical pixels. Qt handles the display's device pixel ratio.
@@ -54,7 +55,13 @@ struct CourseBarMetrics
         const auto& text = appearance.text;
         QFont result(text.fontFamily);
         if (!QFontDatabase::hasFamily(text.fontFamily))
+        {
+#ifdef Q_OS_LINUX
+            result.setFamily(LinuxStyleTweaks::pickLinuxDefaultUiFont().family());
+#else
             result.setFamily(QStringLiteral("Microsoft YaHei UI"));
+#endif
+        }
         result.setWeight(static_cast<QFont::Weight>(text.fontWeight));
         result.setPixelSize(scaled(notification ? appearance.notification.fontSize : text.fontSize));
         return result;

@@ -15,7 +15,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
-if (NOT CMAKE_PREFIX_PATH)
+if (WIN32 AND NOT CMAKE_PREFIX_PATH)
     set(CMAKE_PREFIX_PATH "C:/Qt/6.9.3/msvc2022_64/lib/cmake" CACHE STRING "Package search prefixes")
 endif ()
 
@@ -31,6 +31,12 @@ find_package(Qt6 COMPONENTS
         Network
         UiTools
         REQUIRED)
+if (NOT TARGET Qt6::WidgetsPrivate)
+    find_package(Qt6 REQUIRED COMPONENTS WidgetsPrivate)
+endif ()
+if (NOT TARGET Qt6::QmlPrivate)
+    find_package(Qt6 REQUIRED COMPONENTS QmlPrivate)
+endif ()
 find_package(Qt6ZlibPrivate QUIET)
 if (TARGET Qt6::ZlibPrivate)
     set(CTX_PLUGIN_ZLIB Qt6::ZlibPrivate)
@@ -351,6 +357,10 @@ add_executable(ClassTopLand-Next
         src/Utils/SingleInstance/SingleInstance.h
         src/Utils/SingleInstance/PluginPackageChannel.cpp
         src/Utils/SingleInstance/PluginPackageChannel.h
+        src/Utils/LinuxWindow/LinuxWindowHelper.cpp
+        src/Utils/LinuxWindow/LinuxWindowHelper.h
+        src/Utils/LinuxWindow/LinuxStyleTweaks.cpp
+        src/Utils/LinuxWindow/LinuxStyleTweaks.h
         src/VERSION.h)
 
 if (MSVC)
@@ -429,6 +439,34 @@ target_link_libraries(ClassTopLand-Next
         Qt::UiTools
         Ela::WidgetTools
 )
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(X11 QUIET)
+    if (X11_FOUND)
+        target_compile_definitions(ClassTopLand-Next PRIVATE CTX_HAVE_X11)
+        target_link_libraries(ClassTopLand-Next X11::X11)
+    endif ()
+    option(CTX_USE_LAYERSHELL_QT "Enable optional Wayland LayerShellQt support" ON)
+    if (CTX_USE_LAYERSHELL_QT)
+        find_package(LayerShellQt QUIET)
+        if (LayerShellQt_FOUND AND TARGET LayerShellQt::Interface)
+            target_compile_definitions(ClassTopLand-Next PRIVATE CTX_HAVE_LAYER_SHELL)
+            target_link_libraries(ClassTopLand-Next LayerShellQt::Interface)
+        else ()
+            message(STATUS "LayerShellQt not found; building without Wayland layer-shell support")
+        endif ()
+    endif ()
+    option(CTX_USE_KWINDOWSYSTEM "Enable optional KDE KWindowSystem blur support" ON)
+    if (CTX_USE_KWINDOWSYSTEM)
+        find_package(KF6WindowSystem QUIET)
+        if (KF6WindowSystem_FOUND AND TARGET KF6::WindowSystem)
+            target_compile_definitions(ClassTopLand-Next PRIVATE CTX_HAVE_KWINDOWSYSTEM)
+            target_link_libraries(ClassTopLand-Next KF6::WindowSystem)
+        else ()
+            message(STATUS "KF6WindowSystem not found; building without KWindowSystem blur support")
+        endif ()
+    endif ()
+endif ()
 
 if (CTX_CURL_LICENSE)
     add_custom_command(TARGET ClassTopLand-Next POST_BUILD

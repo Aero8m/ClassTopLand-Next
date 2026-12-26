@@ -153,13 +153,14 @@ bool isInside(const QString &root, const QString &target, bool includeRoot = fal
 QString resolveRelative(const QString &root, const QString &relative)
 {
     const auto input = QDir::fromNativeSeparators(relative);
-    if (input.contains(QChar::Null) || input.startsWith(QStringLiteral("//?/")) ||
-        input.startsWith(QStringLiteral("//./")) || input.split(QLatin1Char('/')).contains(QStringLiteral(".."))) return {};
+    if (input.contains(QChar::Null) || input.startsWith(QStringLiteral("//")) ||
+        input.split(QLatin1Char('/')).contains(QStringLiteral(".."))) return {};
     if (QDir::isRelativePath(input) && root.isEmpty()) return {};
     const auto path = QDir::cleanPath(QDir::isRelativePath(input)
         ? QDir(root).absoluteFilePath(input.isEmpty() ? QStringLiteral(".") : input) : input);
-    // Reject drive-relative paths, alternate data streams and Win32 path aliases.
-    if (!QFileInfo(path).isAbsolute() || path.mid(2).contains(QLatin1Char(':'))) return {};
+    // Reject UNC paths, drive-relative paths, alternate data streams and Win32 path aliases.
+    if (path.startsWith(QStringLiteral("//")) || !QFileInfo(path).isAbsolute() ||
+        path.mid(2).contains(QLatin1Char(':'))) return {};
     for (const auto &part : path.split(QLatin1Char('/')))
         if (part.endsWith(QLatin1Char(' ')) || part.endsWith(QLatin1Char('.'))) return {};
     return path;
@@ -237,19 +238,30 @@ bool removeKey(const QString &id, const QString &endpoint)
 #endif
 }
 
-QString resolvePath(const QString &root, const QString &path, bool allowMissing, QString *error)
+QString normalizePath(const QString &root, const QString &path, QString *error)
 {
-    const auto resolved =
 #ifdef Q_OS_WIN
-        resolveRelative(root, path);
-#else
-        QString();
-        Q_UNUSED(root) Q_UNUSED(path)
-#endif
-    if (resolved.isEmpty()) {
-        fail(error, QStringLiteral("[INVALID_PATH] 请提供有效绝对路径，或相对于当前编辑目录的路径；不支持 ..、设备路径和备用数据流"));
+    if (!canExecute()) {
+        fail(error, QStringLiteral("[MODE_DISABLED] 管理员模式下禁止 Agent 文件操作"));
         return {};
     }
+    const auto resolved = resolveRelative(root, path);
+    if (resolved.isEmpty()) {
+        fail(error, QStringLiteral("[INVALID_PATH] 请提供有效本地绝对路径，或相对于当前编辑目录的路径；不支持 UNC、..、设备路径和备用数据流"));
+        return {};
+    }
+    return resolved;
+#else
+    Q_UNUSED(root) Q_UNUSED(path)
+    fail(error, QStringLiteral("[MODE_DISABLED] 仅 Windows 支持文件操作"));
+    return {};
+#endif
+}
+
+QString resolvePath(const QString &root, const QString &path, bool allowMissing, QString *error)
+{
+    const auto resolved = normalizePath(root, path, error);
+    if (resolved.isEmpty()) return {};
     return safePath({}, resolved, allowMissing, error);
 }
 

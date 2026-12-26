@@ -1,6 +1,7 @@
 #include "FullscreenReminderOverlay.h"
 #include "UiWidgets.h"
 #include "../Core/ThemeManager/ThemeManager.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 
 #include <ElaPushButton.h>
 #include <ElaScrollArea.h>
@@ -323,6 +324,7 @@ void FullscreenReminderOverlay::showNext()
         const qreal dpr = qMax<qreal>(1.0, screen->devicePixelRatio());
 
         auto* window = new ScrimWindow;
+        LinuxWindowHelper::prepareWindow(window, LinuxWindowHelper::Role::FullscreenOverlay, screen);
         ScreenRefs refs;
         refs.window = window;
 
@@ -452,8 +454,15 @@ void FullscreenReminderOverlay::showNext()
         auto* esc = new QShortcut(QKeySequence(Qt::Key_Escape), window);
         connect(esc, &QShortcut::activated, this, [this] { closeCurrent(true); });
 
-        window->setGeometry(geom);
-        window->setWindowOpacity(0.0);
+        if (LinuxWindowHelper::isLayerShellWindow(window)) {
+            LinuxWindowHelper::updateLayerPlacement(
+                window, Qt::TopEdge | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge, {}, screen);
+        } else {
+            window->setGeometry(geom);
+        }
+        const bool useWindowOpacity = !LinuxWindowHelper::isWayland();
+        if (useWindowOpacity)
+            window->setWindowOpacity(0.0);
         window->show();
         window->raise();
         if (screen == QGuiApplication::primaryScreen()) {
@@ -461,12 +470,14 @@ void FullscreenReminderOverlay::showNext()
             okButton->setFocus();
         }
 
-        auto* fadeIn = new QPropertyAnimation(window, "windowOpacity", window);
-        fadeIn->setDuration(160);
-        fadeIn->setStartValue(0.0);
-        fadeIn->setEndValue(1.0);
-        fadeIn->setEasingCurve(QEasingCurve::OutCubic);
-        fadeIn->start(QAbstractAnimation::DeleteWhenStopped);
+        if (useWindowOpacity) {
+            auto* fadeIn = new QPropertyAnimation(window, "windowOpacity", window);
+            fadeIn->setDuration(160);
+            fadeIn->setStartValue(0.0);
+            fadeIn->setEndValue(1.0);
+            fadeIn->setEasingCurve(QEasingCurve::OutCubic);
+            fadeIn->start(QAbstractAnimation::DeleteWhenStopped);
+        }
 
         screens_.append(refs);
     }

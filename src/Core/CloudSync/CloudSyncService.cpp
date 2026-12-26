@@ -1745,8 +1745,11 @@ void CloudSyncService::applyContent(quint64 token, const Cloud::Target& target, 
     emit displayConfigApplied();
     if (document.object().contains(QStringLiteral("windowInterceptionConfig")) &&
         (!windowRulesReload_ || !windowRulesReload_(&error))) {
-        failChannel(token, target, attempt, QStringLiteral("window_rules_apply_failed"),
-                    error.isEmpty() ? tr("窗口规则重新加载失败") : error, done);
+        const QString reason = QStringLiteral("window_rules_apply_failed: ") +
+            (error.isEmpty() ? tr("窗口规则重新加载失败") : error);
+        report(QStringLiteral("Display configuration applied with window rule warning, attempt %1").arg(attempt),
+               reason);
+        completeChannel(token, target, attempt, QStringLiteral("applied"), reason.left(1000), true, done);
         return;
     }
     completeChannel(token, target, attempt, QStringLiteral("applied"), {}, true, done);

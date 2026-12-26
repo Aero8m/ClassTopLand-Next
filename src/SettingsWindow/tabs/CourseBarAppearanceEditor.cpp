@@ -17,6 +17,7 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -194,10 +195,14 @@ Editor::Editor(QWidget* parent, CourseBarComponentRegistry* registry)
     if (registry_) connect(registry_, &CourseBarComponentRegistry::presetsChanged, this, &Editor::rebuildCards);
     connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, &Editor::refresh);
     rebuildCards();
-    const auto available = parent->screen()->availableGeometry();
-    const QSize target(qMin(620, available.width() - 32), qMin(548, qRound(available.height() * .71)));
-    resize(target);
-    move(available.center() - QPoint(width() / 2, height() / 2));
+    QScreen* screen = parent ? parent->screen() : nullptr;
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (screen) {
+        const auto available = screen->availableGeometry();
+        const QSize target(qMin(620, available.width() - 32), qMin(548, qRound(available.height() * .71)));
+        resize(target);
+        move(available.center() - QPoint(width() / 2, height() / 2));
+    }
 }
 
 void Editor::rebuildCards()

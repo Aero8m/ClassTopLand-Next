@@ -1,5 +1,6 @@
 #include "DesktopCountdown.h"
 #include "../Core/ConfigManager/ConfigManager.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 
 #include <QFontDatabase>
 #include <QFontMetricsF>
@@ -127,6 +128,7 @@ DesktopCountdown::DesktopCountdown(Clock clock, QWidget* parent)
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating);
     setFocusPolicy(Qt::NoFocus);
+    LinuxWindowHelper::prepareWindow(this, LinuxWindowHelper::Role::DesktopCountdown, targetScreen());
     const auto label = [this](const QString& name, const QString& color) {
         auto* item = new QLabel(this);
         item->setObjectName(name);
@@ -343,7 +345,18 @@ void DesktopCountdown::updateGeometryAndFonts()
     english_->setText(displayedEnglish_);
     // DayTimer positions its whole canvas against the full screen, retaining
     // its intentional outer whitespace. Only visible content is kept clear of taskbars.
-    if (config_.useLegacyPlacement) {
+    if (LinuxWindowHelper::isLayerShellWindow(this)) {
+        int rightMargin = 0;
+        int bottomMargin = 0;
+        if (config_.useLegacyPlacement) {
+            bottomMargin = qMax(0, qRound((screenGeometry.height() - height()) * 0.05));
+        } else {
+            rightMargin = qMax(0, config_.rightMargin);
+            bottomMargin = qMax(0, config_.bottomMargin);
+        }
+        LinuxWindowHelper::updateLayerPlacement(
+            this, Qt::BottomEdge | Qt::RightEdge, QMargins(0, 0, rightMargin, bottomMargin), screen);
+    } else if (config_.useLegacyPlacement) {
         const int x = screenGeometry.right() + 1 - width();
         const int y = screenGeometry.top() + qRound((screenGeometry.height() - height()) * 0.95);
         const int left = available.left() - contentBounds_.left();
@@ -354,6 +367,31 @@ void DesktopCountdown::updateGeometryAndFonts()
         // Include the screen origin: secondary screens may have negative coordinates.
         move(qMax(available.left(), available.right() + 1 - width() - config_.rightMargin),
              qMax(available.top(), available.bottom() + 1 - height() - config_.bottomMargin));
+    }
+    if (LinuxWindowHelper::isX11() && !LinuxWindowHelper::isCompositingActive()) {
+        const bool needMask = !maskActive_ || maskLayoutKey_ != key || maskSize_ != size() ||
+                              !maskTimer_.isValid() || maskTimer_.elapsed() >= 500;
+        if (needMask) {
+            const qreal dpr = qMax<qreal>(1.0, devicePixelRatioF());
+            QImage maskImage(QSize(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr))),
+                             QImage::Format_ARGB32_Premultiplied);
+            if (!maskImage.isNull()) {
+                maskImage.setDevicePixelRatio(dpr);
+                maskImage.fill(Qt::transparent);
+                render(&maskImage);
+                LinuxWindowHelper::applyAlphaMaskIfUncomposited(this, maskImage);
+            }
+            maskActive_ = true;
+            maskLayoutKey_ = key;
+            maskSize_ = size();
+            maskTimer_.restart();
+        }
+    } else if (maskActive_ || !mask().isEmpty()) {
+        maskActive_ = false;
+        maskLayoutKey_.clear();
+        maskSize_ = {};
+        maskTimer_.invalidate();
+        clearMask();
     }
 }
 

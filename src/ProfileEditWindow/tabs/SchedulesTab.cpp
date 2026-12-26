@@ -137,7 +137,9 @@ void SchedulesTab::editWeek(bool create)
 {
     using namespace AppUi;
     const int index = weeks_->currentIndex();
-    if (!create && index < 0) return;
+    if (!create && (index < 0 || index >= session_->draft().schedules.size())) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = create ? QString() : session_->draft().schedules[index].id;
     auto* dialog = new FormDialog(this, create ? tr("新增周课表") : tr("编辑周课表"));
     auto* name = dialog->line(tr("名称"), create ? QString() : session_->draft().schedules[index].name);
     auto* mode = new ElaComboBox; mode->addItems({tr("全部周"), tr("单周"), tr("双周")});
@@ -149,30 +151,45 @@ void SchedulesTab::editWeek(bool create)
         for (int i = 0; i < session_->draft().schedules.size(); ++i)
             copyFrom->addItem(session_->draft().schedules[i].name, i);
         dialog->field(tr("复制自"), copyFrom);
-        connect(copyFrom, qOverload<int>(&ElaComboBox::currentIndexChanged), dialog, [this, copyFrom, mode] {
+        connect(copyFrom, qOverload<int>(&ElaComboBox::currentIndexChanged), dialog, [this, revision, copyFrom, mode] {
+            if (session_->resetRevision() != revision) return;
             const int source = copyFrom->currentData().toInt();
-            mode->setCurrentIndex(source < 0 ? 0 : static_cast<int>(session_->draft().schedules[source].mode));
+            mode->setCurrentIndex(source < 0 || source >= session_->draft().schedules.size()
+                ? 0 : static_cast<int>(session_->draft().schedules[source].mode));
         });
     }
-    dialog->submit = [this, create, index, name, mode, copyFrom] {
+    dialog->submit = [this, revision, create, index, weekId, name, mode, copyFrom] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
         if (name->text().trimmed().isEmpty()) return tr("课表名称不能为空");
         const auto selectedMode = static_cast<WeekScheduleMode>(mode->currentIndex());
         if (create) {
             WeekSchedule week(name->text().trimmed(), selectedMode);
             const int source = copyFrom->currentData().toInt();
             if (source >= 0) {
+                if (source >= session_->draft().schedules.size())
+                    return tr("复制来源已不存在，请关闭并重新打开此窗口");
                 week.daySchedules = session_->draft().schedules[source].daySchedules;
             } else {
                 const auto names = dayNames();
                 for (int day = 1; day <= 7; ++day) week.daySchedules.append(DaySchedule(names[day - 1], day));
             }
             session_->edit().schedules.append(week);
-        } else { auto& week = session_->edit().schedules[index]; week.name = name->text().trimmed(); week.mode = selectedMode; }
+        } else {
+            auto& schedules = session_->edit().schedules;
+            if (index < 0 || index >= schedules.size() || schedules[index].id != weekId)
+                return tr("周课表已变化，请关闭并重新打开此窗口");
+            auto& week = schedules[index];
+            week.name = name->text().trimmed();
+            week.mode = selectedMode;
+        }
         session_->notifyChanged(); return QString();
     };
     if (run(dialog)) {
         if (create) weeks_->setCurrentIndex(weeks_->count() - 1);
-        if (session_->draft().schedules[weeks_->currentIndex()].mode != WeekScheduleMode::All &&
+        const int current = weeks_->currentIndex();
+        if (current >= 0 && current < session_->draft().schedules.size() &&
+            session_->draft().schedules[current].mode != WeekScheduleMode::All &&
             !session_->draft().semesterStartDate.isValid())
             ElaMessageBar::warning(ElaMessageBarType::TopRight, tr("单双周配置"), tr("请在“基本信息”中设置学期第一天，以启用单双周自动匹配。"), 6000, window());
     }
@@ -187,14 +204,23 @@ void SchedulesTab::editDay()
 {
     using namespace AppUi;
     const int week = weeks_->currentIndex(), day = dayIndex(), weekday = weekdays_->currentIndex() + 1;
-    if (week < 0) return;
+    if (week < 0 || week >= session_->draft().schedules.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = session_->draft().schedules[week].id;
     auto* dialog = new FormDialog(this, day < 0 ? tr("添加星期") : tr("编辑日课表"));
     auto* name = dialog->line(tr("日课表名称"), day < 0 ? dayNames()[weekday - 1] : session_->draft().schedules[week].daySchedules[day].name);
     auto* enabledDay = new ElaComboBox; enabledDay->addItems(dayNames()); enabledDay->setCurrentIndex(weekday - 1);
     dialog->field(tr("适用星期"), enabledDay);
-    dialog->submit = [this, week, day, name, enabledDay] {
+    dialog->submit = [this, revision, week, weekId, day, name, enabledDay] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
         if (name->text().trimmed().isEmpty()) return tr("日课表名称不能为空");
-        auto& days = session_->edit().schedules[week].daySchedules;
+        auto& schedules = session_->edit().schedules;
+        if (week < 0 || week >= schedules.size() || schedules[week].id != weekId)
+            return tr("周课表已变化，请关闭并重新打开此窗口");
+        auto& days = schedules[week].daySchedules;
+        if (day >= days.size())
+            return tr("日课表已变化，请关闭并重新打开此窗口");
         const int weekday = enabledDay->currentIndex() + 1;
         for (int i = 0; i < days.size(); ++i) if (i != day && days[i].enableDay == weekday) return tr("该星期已存在日课表");
         if (day < 0) days.append(DaySchedule(name->text().trimmed(), weekday));
@@ -213,7 +239,10 @@ void SchedulesTab::editCourse(int index)
 {
     using namespace AppUi;
     const int week = weeks_->currentIndex(), day = dayIndex();
-    if (day < 0) return;
+    if (week < 0 || week >= session_->draft().schedules.size() || day < 0 ||
+        day >= session_->draft().schedules[week].daySchedules.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = session_->draft().schedules[week].id;
     const auto& courses = session_->draft().schedules[week].daySchedules[day].classes;
     if (index < -1 || index >= courses.size()) return;
     Class value({}, QTime(8, 0), QTime(8, 45));
@@ -224,18 +253,28 @@ void SchedulesTab::editCourse(int index)
     subject->setCurrentText(value.subject); dialog->field(tr("科目"), subject);
     auto* from = new TimePicker(value.startTime); auto* to = new TimePicker(value.endTime);
     dialog->field(tr("开始时间"), from); dialog->field(tr("结束时间"), to);
-    dialog->submit = [this, week, day, index, subject, from, to] {
+    dialog->submit = [this, revision, week, weekId, day, index, subject, from, to] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
         if (subject->currentText().trimmed().isEmpty()) return tr("请选择课程科目");
         const QTime start = from->time(), end = to->time();
         if (!start.isValid() || !end.isValid() || start >= end) return tr("开始时间必须早于结束时间");
-        auto& courses = session_->edit().schedules[week].daySchedules[day].classes;
+        auto& schedules = session_->edit().schedules;
+        if (week < 0 || week >= schedules.size() || schedules[week].id != weekId ||
+            day < 0 || day >= schedules[week].daySchedules.size())
+            return tr("课表已变化，请关闭并重新打开此窗口");
+        auto& courses = schedules[week].daySchedules[day].classes;
+        if (index >= courses.size())
+            return tr("课程列表已变化，请关闭并重新打开此窗口");
         for (int i = 0; i < courses.size(); ++i)
             if (i != index && start < courses[i].endTime && courses[i].startTime < end) return tr("当天课程时间重叠");
         Class course(subject->currentText().trimmed(), start, end);
         if (index < 0) courses.append(course); else courses[index] = course;
         session_->notifyChanged(); return QString();
     };
-    if (run(dialog)) select(table_, index < 0 ? session_->draft().schedules[week].daySchedules[day].classes.size() - 1 : index);
+    if (run(dialog) && week < session_->draft().schedules.size() &&
+        day < session_->draft().schedules[week].daySchedules.size())
+        select(table_, index < 0 ? session_->draft().schedules[week].daySchedules[day].classes.size() - 1 : index);
 }
 void SchedulesTab::removeCourse()
 {

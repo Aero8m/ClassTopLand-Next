@@ -65,6 +65,7 @@ void ProfileEditSession::notifyChanged()
 
 void ProfileEditSession::reset(const Profile& profile)
 {
+    ++resetRevision_;
     subjectRenames_.clear();
     saved_ = draft_ = profile;
     dirty_ = false;
@@ -155,7 +156,12 @@ bool ProfileEditSession::removeSubject(int index, QString* error)
     for (const auto& record : draft_.dateOverrides) for (const auto& course : record.classes)
         if (course.subject == draft_.subjects[index].name)
             return fail(error, tr("科目正在被特殊安排使用，请先修改对应课程或恢复日期安排"));
+    const QString removedName = draft_.subjects[index].name;
     draft_.subjects.removeAt(index);
+    for (auto it = subjectRenames_.begin(); it != subjectRenames_.end(); ) {
+        if (it.value() == removedName) it = subjectRenames_.erase(it);
+        else ++it;
+    }
     notifyChanged();
     return true;
 }

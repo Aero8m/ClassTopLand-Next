@@ -27,11 +27,11 @@ signals:
     void changed();
 
 private:
-    struct Job { EdgeSpeech* client = nullptr; Completion done; };
+    struct Job { EdgeSpeech* client = nullptr; Completion done; bool ignoreLocalSetting = false; };
     void refresh();
     void next();
     void retry();
-    void stopAll();
+    void stopAll(bool includeRemote = false);
     QByteArray read(const QString& path, const QString& key) const;
     bool save(const QString& key, const QByteArray& data, bool course);
     QString path(const QString& key, bool course) const;

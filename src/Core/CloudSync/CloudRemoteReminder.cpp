@@ -13,6 +13,13 @@ constexpr int kMinPollMs = 3000;
 constexpr int kMaxPollMs = 120000;
 constexpr int kMaxBackoffMs = 60000;
 constexpr int kMaxSeenIds = 200;
+constexpr int kMaxPendingReceipts = 200;
+
+bool validEdgeVoice(const QString& voice)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\Azh-CN-[A-Za-z0-9]+Neural\\z"));
+    return pattern.match(voice).hasMatch();
+}
 
 bool validId(const QString& id)
 {
@@ -83,6 +90,8 @@ void CloudRemoteReminder::reportResult(const QString& deliveryId, const QString&
 {
     if (!active_ || !validId(deliveryId)) return;
     pendingReceipts_.append(ReceiptItem{deliveryId, status, reason.left(1000)});
+    while (pendingReceipts_.size() > kMaxPendingReceipts)
+        pendingReceipts_.removeFirst();
     if (!polling_) {
         timer_.stop();
         schedulePoll(0);
@@ -135,9 +144,9 @@ void CloudRemoteReminder::flushNextReceipt(std::function<void()> done)
                           (reply.ok() || reply.status == 404 || reply.status == 409 || reply.status == 422);
                       if (!settled) {
                           qCWarning(lcRemoteReminder) << "Failed to send reminder receipt, HTTP" << reply.status;
-                          polling_ = false;
                           backoffMs_ = qMin(backoffMs_ * 2, kMaxBackoffMs);
-                          schedulePoll(backoffMs_);
+                          // Do not let a transiently failing receipt permanently block reminder polling.
+                          done();
                           return;
                       }
                       pendingReceipts_.removeFirst();
@@ -173,9 +182,10 @@ void CloudRemoteReminder::doPoll()
                       }
                       backoffMs_ = 5000;
                       const QJsonObject data = dataObject(reply.body);
-                      nextPollMs_ = qBound(kMinPollMs,
-                                           data.value(QStringLiteral("poll_after_seconds")).toInt(7) * 1000,
-                                           kMaxPollMs);
+                      nextPollMs_ = qBound(kMinPollMs / 1000,
+                                           data.value(QStringLiteral("poll_after_seconds")).toInt(7),
+                                           kMaxPollMs / 1000) * 1000;
+                      bool queuedImmediateReceipt = false;
                       const QJsonObject item = data.value(QStringLiteral("reminder")).toObject();
                       if (!item.isEmpty()) {
                           const QString deliveryId = item.value(QStringLiteral("delivery_id")).toString();
@@ -196,8 +206,11 @@ void CloudRemoteReminder::doPoll()
                               payload.ttsEnabled = audio.value(QStringLiteral("ttsEnabled")).toBool(false);
                               payload.ttsVolume = qBound(0, audio.value(QStringLiteral("ttsVolume")).toInt(80), 100);
                               payload.edgeEnabled = audio.value(QStringLiteral("edgeEnabled")).toBool(true);
-                              payload.edgeVoice = audio.value(QStringLiteral("edgeVoice"))
-                                                      .toString(QStringLiteral("zh-CN-XiaoxiaoNeural"));
+                              const QString edgeVoice = audio.value(QStringLiteral("edgeVoice"))
+                                                            .toString(QStringLiteral("zh-CN-XiaoxiaoNeural"));
+                              payload.edgeVoice = validEdgeVoice(edgeVoice)
+                                                      ? edgeVoice
+                                                      : QStringLiteral("zh-CN-XiaoxiaoNeural");
                               payload.voice = audio.value(QStringLiteral("voice")).toString();
                               payload.rate = qBound(-1.0, audio.value(QStringLiteral("rate")).toDouble(0.0), 1.0);
                               payload.pitch = qBound(-1.0, audio.value(QStringLiteral("pitch")).toDouble(0.0), 1.0);
@@ -206,11 +219,13 @@ void CloudRemoteReminder::doPoll()
                               if (!payload.expiresAtUtc.isValid() ||
                                   payload.expiresAtUtc <= QDateTime::currentDateTimeUtc()) {
                                   reportResult(deliveryId, QStringLiteral("expired"), tr("提醒到达时已过期"));
+                                  queuedImmediateReceipt = true;
                               } else {
                                   emit reminderReceived(payload);
                               }
                           }
                       }
-                      schedulePoll(nextPollMs_);
+                      if (!queuedImmediateReceipt && !timer_.isActive())
+                          schedulePoll(nextPollMs_);
                   });
 }

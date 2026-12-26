@@ -1,4 +1,5 @@
 #include "CourseBarPreview.h"
+#include "../../Utils/LinuxWindow/LinuxWindowHelper.h"
 #include "../../CourseBar/CourseBarComponentRegistry.h"
 #include "../../CourseBar/CourseBarItem.h"
 #include "../../Ui/UiWidgets.h"
@@ -302,7 +303,13 @@ void CourseBarPreview::setConfig(const CourseBarConfig& config, const CourseBarC
     }
     rebuildSegments();
     updateLayout();
-    if (interactive_ && !dragging_) updateHover(mapFromGlobal(QCursor::pos()));
+    if (interactive_ && !dragging_) {
+        if (LinuxWindowHelper::isCursorPositionReliable()) {
+            updateHover(mapFromGlobal(QCursor::pos()));
+        } else if (property("_ctl_last_hover").isValid()) {
+            updateHover(property("_ctl_last_hover").toPointF());
+        }
+    }
     update();
 }
 
@@ -713,11 +720,16 @@ void CourseBarPreview::mouseMoveEvent(QMouseEvent* event)
             dragging_ = false;
             pressedIndex_ = -1;
             insertion_ = -1;
-            updateHover(mapFromGlobal(QCursor::pos()));
+            if (LinuxWindowHelper::isCursorPositionReliable()) {
+                updateHover(mapFromGlobal(QCursor::pos()));
+            } else {
+                updateHover(property("_ctl_last_hover").toPointF());
+            }
             update();
             return;
         }
     }
+    setProperty("_ctl_last_hover", event->position());
     updateHover(event->position());
     ElaScrollPageArea::mouseMoveEvent(event);
 }

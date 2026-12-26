@@ -122,7 +122,7 @@ private:
     QString pluginForPath(const QString &path) const;
     bool writableTarget(const QString &path, QString *error) const;
     void authorizeFileAccess(const QStringList &paths, bool write, const QString &detail,
-                             const QStringList &plugins, std::function<void(bool)> action);
+                             const QStringList &plugins, std::function<void(bool)> action, bool expectDir = false);
     void authorizeFilePlugins(QStringList plugins, const QString &detail, std::function<void(bool)> action);
     void authorizeWrite(const QString &detail, std::function<void(bool)> action);
     void authorizePlugin(const QString &plugin, const QString &detail, std::function<void(bool)> action);

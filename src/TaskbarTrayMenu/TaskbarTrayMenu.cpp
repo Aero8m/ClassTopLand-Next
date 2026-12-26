@@ -2,6 +2,7 @@
 #include "../Core/Plugins/PluginManifest.h"
 #include "../Core/ThemeManager/ThemeManager.h"
 #include "../Ui/UiWidgets.h"
+#include "../Utils/LinuxWindow/LinuxWindowHelper.h"
 #include <QJsonObject>
 
 #include <ElaApplication.h>
@@ -18,6 +19,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
+#include <QDateTime>
 #include <QDataStream>
 #include <QDrag>
 #include <QDragEnterEvent>
@@ -43,6 +45,7 @@
 #include <QShortcut>
 #include <QTextDocument>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <functional>
 
@@ -658,6 +661,7 @@ TaskbarTrayMenu::TaskbarTrayMenu(QWidget* parent)
     setIsFixedSize(true);
     setAppBarHeight(36);
     setAttribute(Qt::WA_QuitOnClose, false);
+    LinuxWindowHelper::prepareWindow(this, LinuxWindowHelper::Role::TrayPanel, QGuiApplication::primaryScreen());
     // This panel is a layered window (translucent and frameless), so its content
     // reaches the screen only through UpdateLayeredWindow. The DWM backdrop that
     // Mica applies to the window breaks those blits, which leaves the layered
@@ -675,9 +679,33 @@ TaskbarTrayMenu::TaskbarTrayMenu(QWidget* parent)
     connect(visibilityAnimation_, &QParallelAnimationGroup::finished, this, [this] {
         if (hiding_) hide();
     });
+    layerSlideAnimation_ = new QVariantAnimation(this);
+    layerSlideAnimation_->setObjectName(QStringLiteral("layerSlideAnimation"));
+    connect(layerSlideAnimation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+        if (LinuxWindowHelper::isLayerShellWindow(this)) {
+            const int edge = value.toInt();
+            const QMargins margins = trayEdges_.testFlag(Qt::TopEdge)
+                                         ? QMargins(AnchorGap, edge, AnchorGap, AnchorGap)
+                                         : QMargins(AnchorGap, AnchorGap, AnchorGap, edge);
+            QScreen* target = trayScreen_ ? trayScreen_.data() : QGuiApplication::primaryScreen();
+            LinuxWindowHelper::updateLayerPlacement(this, trayEdges_, margins, target);
+        }
+    });
+    connect(layerSlideAnimation_, &QVariantAnimation::finished, this, [this] {
+        if (hiding_) hide();
+    });
 
     connect(this, &ElaWidget::closeButtonClicked, this, &TaskbarTrayMenu::hideMenu);
     connect(qApp, &QGuiApplication::focusWindowChanged, this, [this] { scheduleDismissal(); });
+    connect(qApp, &QGuiApplication::screenRemoved, this, [this](QScreen* removed) {
+        if (trayScreen_ == removed) {
+            trayScreen_.clear();
+            if (layerSlideAnimation_ && layerSlideAnimation_->state() == QAbstractAnimation::Running) {
+                layerSlideAnimation_->stop();
+                if (hiding_) hide();
+            }
+        }
+    });
     connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { update(); });
     connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, [this] { update(); });
     auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
@@ -1533,6 +1561,16 @@ void TaskbarTrayMenu::setPluginButtons(const QJsonArray& buttons)
 QPoint TaskbarTrayMenu::positionForAnchor(const QRect& trayGeometry, const QSize& size,
                                            const QRect& available, QPoint* offset) const
 {
+    if (!trayGeometry.isValid() && !LinuxWindowHelper::isCursorPositionReliable()) {
+        QScreen* screen = QGuiApplication::screenAt(available.center());
+        if (!screen) screen = QGuiApplication::primaryScreen();
+        const QPoint position = LinuxWindowHelper::defaultScreenPosition(size, screen, AnchorGap);
+        if (offset) {
+            const Qt::Edges edges = LinuxWindowHelper::detectKdePanelEdge(screen);
+            *offset = QPoint(0, edges.testFlag(Qt::TopEdge) ? -SlideDistance : SlideDistance);
+        }
+        return position;
+    }
     const QPoint anchor = trayGeometry.isValid() ? trayGeometry.center() : QCursor::pos();
     const QRect anchorRect = trayGeometry.isValid() ? trayGeometry : QRect(anchor, QSize(1, 1));
     QPoint position(anchorRect.right() - size.width(), anchorRect.top() - size.height() - AnchorGap);
@@ -1575,13 +1613,23 @@ QSize TaskbarTrayMenu::lockedPanelSize(const QRect& available) const
 
 void TaskbarTrayMenu::updateLockedPanelGeometry()
 {
-    const QPoint anchor = lastTrayGeometry_.isValid() ? lastTrayGeometry_.center() : QCursor::pos();
-    QScreen* screen = QGuiApplication::screenAt(anchor);
+    QScreen* screen = nullptr;
+    if (lastTrayGeometry_.isValid())
+        screen = QGuiApplication::screenAt(lastTrayGeometry_.center());
+    else if (LinuxWindowHelper::isCursorPositionReliable())
+        screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen) screen = QGuiApplication::primaryScreen();
     if (!screen) return;
     const QRect available = screen->availableGeometry();
     const QSize targetSize = lockedPanelSize(available);
     setFixedSize(targetSize);
+    if (LinuxWindowHelper::isLayerShellWindow(this)) {
+        trayScreen_ = screen;
+        trayEdges_ = LinuxWindowHelper::detectKdePanelEdge(screen);
+        LinuxWindowHelper::updateLayerPlacement(
+            this, trayEdges_, QMargins(AnchorGap, AnchorGap, AnchorGap, AnchorGap), trayScreen_);
+        return;
+    }
     move(positionForAnchor(lastTrayGeometry_, targetSize, available, &animationOffset_));
 }
 
@@ -1634,28 +1682,50 @@ void TaskbarTrayMenu::showLockedMenu(const QRect& trayGeometry)
     lockFooter_->show();
     rebuildTabOrder();
 
-    const QPoint anchor = trayGeometry.isValid() ? trayGeometry.center() : QCursor::pos();
-    QScreen* screen = QGuiApplication::screenAt(anchor);
+    QScreen* screen = nullptr;
+    if (trayGeometry.isValid())
+        screen = QGuiApplication::screenAt(trayGeometry.center());
+    else if (LinuxWindowHelper::isCursorPositionReliable())
+        screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen) screen = QGuiApplication::primaryScreen();
     if (!screen) return;
 
     const QRect available = screen->availableGeometry();
     const QSize targetSize = lockedPanelSize(available);
     setFixedSize(targetSize);
-    const QPoint position = positionForAnchor(trayGeometry, targetSize, available, &animationOffset_);
     visibilityAnimation_->stop();
+    if (layerSlideAnimation_) layerSlideAnimation_->stop();
     hiding_ = false;
-    if (!isVisible()) {
-        QPoint start = boundedPosition(position + animationOffset_, available, size());
-        if (start == position) start = boundedPosition(position - animationOffset_, available, size());
-        animationOffset_ = start - position;
-        move(start);
-        setWindowOpacity(0.0);
+    if (LinuxWindowHelper::isLayerShellWindow(this)) {
+        trayScreen_ = screen;
+        trayEdges_ = LinuxWindowHelper::detectKdePanelEdge(screen);
+        const QMargins rest(AnchorGap, AnchorGap, AnchorGap, AnchorGap);
+        const QMargins hidden = trayEdges_.testFlag(Qt::TopEdge)
+                                    ? QMargins(AnchorGap, 0, AnchorGap, AnchorGap)
+                                    : QMargins(AnchorGap, AnchorGap, AnchorGap, 0);
+        LinuxWindowHelper::updateLayerPlacement(this, trayEdges_, isVisible() ? rest : hidden, trayScreen_);
+        show();
+        raise();
+        activateWindow();
+        layerSlideAnimation_->setDuration(OpenDuration);
+        layerSlideAnimation_->setEasingCurve(QEasingCurve::OutCubic);
+        layerSlideAnimation_->setStartValue(isVisible() ? AnchorGap : 0);
+        layerSlideAnimation_->setEndValue(AnchorGap);
+        layerSlideAnimation_->start();
+    } else {
+        const QPoint position = positionForAnchor(trayGeometry, targetSize, available, &animationOffset_);
+        if (!isVisible()) {
+            QPoint start = boundedPosition(position + animationOffset_, available, size());
+            if (start == position) start = boundedPosition(position - animationOffset_, available, size());
+            animationOffset_ = start - position;
+            move(start);
+            if (!LinuxWindowHelper::isWayland()) setWindowOpacity(0.0);
+        }
+        show();
+        raise();
+        activateWindow();
+        startTransition(position, 1.0, OpenDuration);
     }
-    show();
-    raise();
-    activateWindow();
-    startTransition(position, 1.0, OpenDuration);
     QTimer::singleShot(0, lockPasswordEdit_, [this] {
         if (locked_ && isVisible() && lockPasswordEdit_) {
             lockPasswordEdit_->setFocus(Qt::ActiveWindowFocusReason);
@@ -1668,7 +1738,7 @@ void TaskbarTrayMenu::handleUnlockSubmit()
 {
     if (!locked_) return;
     const QString input = lockPasswordEdit_->text();
-    const QString error = unlockValidator_ ? unlockValidator_(input) : QString();
+    const QString error = unlockValidator_ ? unlockValidator_(input) : tr("密码验证器未就绪");
     if (!error.isEmpty()) {
         lockError_->setText(error);
         lockError_->show();
@@ -1681,16 +1751,27 @@ void TaskbarTrayMenu::handleUnlockSubmit()
     emit unlocked();
     ++presentationRevision_;
     visibilityAnimation_->stop();
+    if (layerSlideAnimation_) layerSlideAnimation_->stop();
     hiding_ = false;
-    setWindowOpacity(1.0);
-    const QPoint anchor = lastTrayGeometry_.isValid() ? lastTrayGeometry_.center() : QCursor::pos();
-    QScreen* screen = QGuiApplication::screenAt(anchor);
+    if (!LinuxWindowHelper::isWayland()) setWindowOpacity(1.0);
+    QScreen* screen = nullptr;
+    if (lastTrayGeometry_.isValid())
+        screen = QGuiApplication::screenAt(lastTrayGeometry_.center());
+    else if (LinuxWindowHelper::isCursorPositionReliable())
+        screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen) screen = QGuiApplication::primaryScreen();
     if (screen) {
         const QRect available = screen->availableGeometry();
         const QSize targetSize = panelSize(available);
         setFixedSize(targetSize);
-        move(positionForAnchor(lastTrayGeometry_, targetSize, available, &animationOffset_));
+        if (LinuxWindowHelper::isLayerShellWindow(this)) {
+            trayScreen_ = screen;
+            trayEdges_ = LinuxWindowHelper::detectKdePanelEdge(screen);
+            LinuxWindowHelper::updateLayerPlacement(
+                this, trayEdges_, QMargins(AnchorGap, AnchorGap, AnchorGap, AnchorGap), trayScreen_);
+        } else {
+            move(positionForAnchor(lastTrayGeometry_, targetSize, available, &animationOffset_));
+        }
     }
     update();
     raise();
@@ -1707,23 +1788,45 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
         activateWindow();
         return;
     }
-    const QPoint anchor = trayGeometry.isValid() ? trayGeometry.center() : QCursor::pos();
-    QScreen* screen = QGuiApplication::screenAt(anchor);
+    QScreen* screen = nullptr;
+    if (trayGeometry.isValid())
+        screen = QGuiApplication::screenAt(trayGeometry.center());
+    else if (LinuxWindowHelper::isCursorPositionReliable())
+        screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen) screen = QGuiApplication::primaryScreen();
     if (!screen) return;
 
     const QRect available = screen->availableGeometry();
     setFixedSize(panelSize(available));
-    const QPoint position = positionForAnchor(trayGeometry, size(), available, &animationOffset_);
     visibilityAnimation_->stop();
+    if (layerSlideAnimation_) layerSlideAnimation_->stop();
     hiding_ = false;
+    if (LinuxWindowHelper::isLayerShellWindow(this)) {
+        trayScreen_ = screen;
+        trayEdges_ = LinuxWindowHelper::detectKdePanelEdge(screen);
+        const QMargins rest(AnchorGap, AnchorGap, AnchorGap, AnchorGap);
+        const QMargins hidden = trayEdges_.testFlag(Qt::TopEdge)
+                                    ? QMargins(AnchorGap, 0, AnchorGap, AnchorGap)
+                                    : QMargins(AnchorGap, AnchorGap, AnchorGap, 0);
+        LinuxWindowHelper::updateLayerPlacement(this, trayEdges_, hidden, trayScreen_);
+        show();
+        raise();
+        activateWindow();
+        layerSlideAnimation_->setDuration(OpenDuration);
+        layerSlideAnimation_->setEasingCurve(QEasingCurve::OutCubic);
+        layerSlideAnimation_->setStartValue(0);
+        layerSlideAnimation_->setEndValue(AnchorGap);
+        layerSlideAnimation_->start();
+        return;
+    }
+    const QPoint position = positionForAnchor(trayGeometry, size(), available, &animationOffset_);
     if (!isVisible()) {
         QPoint start = boundedPosition(position + animationOffset_, available, size());
         // A boundary must not collapse the slide into a zero-distance animation.
         if (start == position) start = boundedPosition(position - animationOffset_, available, size());
         animationOffset_ = start - position;
         move(start);
-        setWindowOpacity(0.0);
+        if (!LinuxWindowHelper::isWayland()) setWindowOpacity(0.0);
     }
     show();
     raise();
@@ -1837,6 +1940,16 @@ void TaskbarTrayMenu::hideMenu()
         hide();
         return;
     }
+    if (LinuxWindowHelper::isLayerShellWindow(this) && layerSlideAnimation_) {
+        visibilityAnimation_->stop();
+        layerSlideAnimation_->stop();
+        layerSlideAnimation_->setDuration(CloseDuration);
+        layerSlideAnimation_->setEasingCurve(QEasingCurve::InCubic);
+        layerSlideAnimation_->setStartValue(AnchorGap);
+        layerSlideAnimation_->setEndValue(0);
+        layerSlideAnimation_->start();
+        return;
+    }
     const QRect available = currentScreen->availableGeometry();
     const QPoint position = boundedPosition(pos() + animationOffset_, available, size());
     startTransition(position, 0.0, CloseDuration);
@@ -1857,10 +1970,16 @@ void TaskbarTrayMenu::startTransition(const QPoint& position, qreal opacity, int
     positionAnimation_->setStartValue(pos());
     positionAnimation_->setEndValue(position);
     positionAnimation_->setEasingCurve(easing);
-    opacityAnimation_->setDuration(duration);
-    opacityAnimation_->setStartValue(windowOpacity());
-    opacityAnimation_->setEndValue(opacity);
-    opacityAnimation_->setEasingCurve(easing);
+    if (!LinuxWindowHelper::isWayland()) {
+        opacityAnimation_->setDuration(duration);
+        opacityAnimation_->setStartValue(windowOpacity());
+        opacityAnimation_->setEndValue(opacity);
+        opacityAnimation_->setEasingCurve(easing);
+        if (visibilityAnimation_->indexOfAnimation(opacityAnimation_) < 0)
+            visibilityAnimation_->addAnimation(opacityAnimation_);
+    } else if (visibilityAnimation_->indexOfAnimation(opacityAnimation_) >= 0) {
+        visibilityAnimation_->removeAnimation(opacityAnimation_);
+    }
     visibilityAnimation_->start();
 }
 
@@ -1877,12 +1996,21 @@ void TaskbarTrayMenu::setOnboardingActive(bool active)
     }
 }
 
+bool TaskbarTrayMenu::wasRecentlyDismissedByDeactivate(int windowMs) const
+{
+    return lastDeactivateHideMs_ > 0 &&
+           (QDateTime::currentMSecsSinceEpoch() - lastDeactivateHideMs_) < windowMs;
+}
+
 void TaskbarTrayMenu::scheduleDismissal()
 {
     if (!isVisible() || editing_) return;
     const quint64 revision = presentationRevision_;
     QTimer::singleShot(0, this, [this, revision] {
-        if (!onboardingActive_ && !editing_ && revision == presentationRevision_ && isVisible() && !isActiveWindow()) hideMenu();
+        if (!onboardingActive_ && !editing_ && revision == presentationRevision_ && isVisible() && !isActiveWindow()) {
+            lastDeactivateHideMs_ = QDateTime::currentMSecsSinceEpoch();
+            hideMenu();
+        }
     });
 }
 
@@ -1909,11 +2037,12 @@ void TaskbarTrayMenu::closeEvent(QCloseEvent* event)
 void TaskbarTrayMenu::hideEvent(QHideEvent* event)
 {
     if (visibilityAnimation_) visibilityAnimation_->stop();
+    if (layerSlideAnimation_) layerSlideAnimation_->stop();
     hiding_ = false;
     ++presentationRevision_;
     if (editing_) exitEditMode(true);
     if (locked_) resetLockInputs();
-    setWindowOpacity(1.0);
+    if (!LinuxWindowHelper::isWayland()) setWindowOpacity(1.0);
     ElaWidget::hideEvent(event);
 }
 
@@ -1940,6 +2069,7 @@ void TaskbarTrayMenu::paintEvent(QPaintEvent* event)
 void TaskbarTrayMenu::resizeEvent(QResizeEvent* event)
 {
     ElaWidget::resizeEvent(event);
+    LinuxWindowHelper::applyRoundedMaskIfUncomposited(this, CornerRadius);
     // Clip the titlebar's close-button hover and Windows 10 border at the top corners.
     // Keep the top-level window unmasked so its translucent edges stay antialiased.
     if (auto* appBar = findChild<ElaAppBar*>()) {
