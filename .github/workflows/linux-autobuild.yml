@@ -205,6 +205,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Mark the mounted workspace safe for subsequent git calls (including CMakeLists.txt).
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           build_number="$(git rev-parse HEAD | cut -c1-7)"
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           update_sequence=0
