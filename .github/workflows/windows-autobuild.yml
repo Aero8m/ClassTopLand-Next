@@ -148,10 +148,21 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  build-linux:
+    name: Build Linux x86_64 packages
+    # Required by GitHub Actions static validation because linux-autobuild.yml
+    # includes the workflow_dispatch-only attach-release job; its build job
+    # remains restricted to contents: read.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/linux-autobuild.yml
+
   release:
     name: Publish automatic release as Latest
-    needs: build
+    needs: [build, build-linux]
     if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
       github.repository == 'Aero8m/ClassTopLand-Next' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
@@ -161,13 +172,14 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: windows-autobuild-release-${{ needs.build.outputs.build_number }}
+      group: autobuild-release-${{ needs.build.outputs.build_number }}
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
       UPDATE_SEQUENCE: ${{ needs.build.outputs.update_sequence }}
+      LINUX_BUILD_RESULT: ${{ needs.build-linux.result }}
 
     steps:
       - name: Checkout release commit and tags
@@ -181,6 +193,13 @@ jobs:
         with:
           name: ClassTopLand-Next-windows-x64-${{ needs.build.outputs.build_number }}
           path: out/setupExe
+
+      - name: Download Linux packages
+        if: needs.build-linux.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ClassTopLand-Next-linux-x64-${{ needs.build.outputs.build_number }}
+          path: out/linuxPackages
 
       - name: Create or update release
         shell: bash
@@ -201,13 +220,33 @@ jobs:
             printf '\n本 Release 为自动构建版本，可能会有不稳定现象。\n'
           } > "$notes_file"
           installer="out/setupExe/ClassTopLand-Next-setup_build_${BUILD_NUMBER}-amd64.exe"
-          if gh release view "$BUILD_NUMBER" > /dev/null 2>&1; then
-            asset_name="$(basename "$installer")"
-            gh release view "$BUILD_NUMBER" --json isDraft,isPrerelease,assets \
-              --jq '(.isDraft == false) and (.isPrerelease == false) and any(.assets[]; .name == "'"$asset_name"'" and .state == "uploaded")' \
-              | grep -Fx true
-            printf 'Keeping previously published installer for %s\n' "$BUILD_NUMBER"
+          test -f "$installer"
+          linux_assets=()
+          if [[ "$LINUX_BUILD_RESULT" == "success" ]]; then
+            linux_appimage="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.AppImage"
+            linux_tarball="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.tar.gz"
+            test -f "$linux_appimage"
+            test -f "$linux_tarball"
+            linux_assets=("$linux_appimage" "$linux_tarball")
           else
-            gh release create "$BUILD_NUMBER" "$installer" --target "$GITHUB_SHA" \
+            printf '::warning::Linux build finished with status %s; publishing Windows installer only.\n' "$LINUX_BUILD_RESULT"
+          fi
+          if release_json="$(gh release view "$BUILD_NUMBER" --json isDraft,isPrerelease,assets 2>/dev/null)"; then
+            asset_name="$(basename "$installer")"
+            printf '%s\n' "$release_json" | jq -e --arg name "$asset_name" \
+              '(.isDraft == false) and (.isPrerelease == false) and any(.assets[]; .name == $name and .state == "uploaded")' \
+              > /dev/null
+            printf 'Keeping previously published installer for %s\n' "$BUILD_NUMBER"
+            for linux_asset in "${linux_assets[@]}"; do
+              linux_name="$(basename "$linux_asset")"
+              if printf '%s\n' "$release_json" | jq -e --arg name "$linux_name" \
+                'any(.assets[]; .name == $name and .state == "uploaded")' > /dev/null; then
+                printf 'Keeping previously published %s for %s\n' "$linux_name" "$BUILD_NUMBER"
+              else
+                gh release upload "$BUILD_NUMBER" "$linux_asset"
+              fi
+            done
+          else
+            gh release create "$BUILD_NUMBER" "$installer" "${linux_assets[@]}" --target "$GITHUB_SHA" \
               --title "build $BUILD_NUMBER" --notes-file "$notes_file" --latest
           fi

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ClassTopLand Next
+GenericName=Desktop Course Schedule
+Comment=基于 Qt 6 和 ElaWidgetTools-Plus 的桌面课程显示组件
+Exec=ClassTopLand-Next %U
+Icon=classtopland-next
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+StartupWMClass=ClassTopLand-Next

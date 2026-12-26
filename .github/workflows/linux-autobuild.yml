@@ -1,0 +1,328 @@
+name: Linux Autobuild
+
+on:
+  workflow_call:
+    outputs:
+      build_number:
+        description: 7-character commit SHA used for artifact naming
+        value: ${{ jobs.build.outputs.build_number }}
+      update_sequence:
+        description: Numeric build sequence for this workflow run
+        value: ${{ jobs.build.outputs.update_sequence }}
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Attach Linux assets to an existing Release for this commit (main branch only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Linux x86_64 packages
+    runs-on: ubuntu-latest
+    container:
+      image: almalinux:8
+    timeout-minutes: 45
+    env:
+      QT_VERSION: '6.9.3'
+      QT_INSTALL_DIR: ${{ github.workspace }}/build-deps/qt
+      QT_ROOT_DIR: ${{ github.workspace }}/build-deps/qt/6.9.3/gcc_64
+      OPENSSL_VERSION: '3.5.10'
+      OPENSSL_SHA256: '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03'
+      OPENSSL_ROOT_DIR: ${{ github.workspace }}/build-deps/openssl3
+      SCCACHE_DIR: ${{ github.workspace }}/build/sccache
+      SCCACHE_CACHE_SIZE: 512M
+      # Recheck preprocessed sources when reusing cached objects across commits.
+      SCCACHE_DIRECT: 'false'
+    outputs:
+      build_number: ${{ steps.version.outputs.build_number }}
+      update_sequence: ${{ steps.version.outputs.update_sequence }}
+
+    steps:
+      - name: Checkout source and submodules
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install AlmaLinux 8 build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          dnf install -y epel-release dnf-plugins-core
+          dnf config-manager --set-enabled powertools
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc-toolset-12 \
+            python3.11 \
+            python3.11-pip \
+            git \
+            curl \
+            tar \
+            xz \
+            which \
+            file \
+            binutils \
+            patchelf \
+            desktop-file-utils \
+            ca-certificates \
+            make \
+            perl-core \
+            pkgconf-pkg-config \
+            zlib-devel \
+            libX11-devel \
+            libXext-devel \
+            libXrender-devel \
+            libXi-devel \
+            libXrandr-devel \
+            libXcursor-devel \
+            libXfixes-devel \
+            libXtst-devel \
+            libSM-devel \
+            libICE-devel \
+            libxcb-devel \
+            xcb-util-devel \
+            xcb-util-image-devel \
+            xcb-util-keysyms-devel \
+            xcb-util-renderutil-devel \
+            xcb-util-wm-devel \
+            xcb-util-cursor-devel \
+            libxkbcommon-devel \
+            libxkbcommon-x11-devel \
+            mesa-libGL-devel \
+            mesa-libEGL-devel \
+            fontconfig-devel \
+            freetype-devel \
+            dbus-devel \
+            glib2-devel \
+            expat-devel \
+            pulseaudio-libs-devel \
+            alsa-lib-devel
+          dnf clean all
+
+      - name: Install CMake 4, Ninja, aqtinstall, and Pillow
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3.11 -m pip install --no-cache-dir --disable-pip-version-check \
+            cmake==4.0.3 \
+            ninja \
+            aqtinstall \
+            Pillow
+          cmake --version
+          ninja --version
+          aqt version
+
+      - name: Cache OpenSSL 3 SDK
+        id: openssl-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.OPENSSL_ROOT_DIR }}
+          key: almalinux-8-gcc12-openssl-${{ env.OPENSSL_VERSION }}-x64-v1
+
+      - name: Build OpenSSL 3 for Qt 6.9.3 TLS and libcurl parity
+        if: steps.openssl-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Qt 6.9.3 official linux_gcc_64 TLS backend is built against OpenSSL 3.x,
+          # while AlmaLinux 8 and Debian 10 / Deepin 20 only ship OpenSSL 1.1.1.
+          source /opt/rh/gcc-toolset-12/enable
+          src_dir="$RUNNER_TEMP/openssl-${OPENSSL_VERSION}"
+          tarball="$RUNNER_TEMP/openssl-${OPENSSL_VERSION}.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
+            -o "$tarball"
+          echo "${OPENSSL_SHA256}  ${tarball}" | sha256sum -c -
+          rm -rf "$src_dir" "$OPENSSL_ROOT_DIR"
+          tar -C "$RUNNER_TEMP" -xzf "$tarball"
+          cd "$src_dir"
+          ./Configure \
+            --prefix="$OPENSSL_ROOT_DIR" \
+            --libdir=lib \
+            --openssldir=/etc/ssl \
+            shared \
+            no-tests \
+            no-docs \
+            linux-x86_64
+          make -j"$(nproc)"
+          make install_sw
+          rm -rf "$src_dir" "$tarball"
+
+      - name: Verify OpenSSL 3 installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "$OPENSSL_ROOT_DIR/lib/libssl.so.3"
+          test -f "$OPENSSL_ROOT_DIR/lib/libcrypto.so.3"
+
+      - name: Cache Qt SDK
+        id: qt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.QT_INSTALL_DIR }}
+          key: almalinux-8-qt-${{ env.QT_VERSION }}-linux-gcc-64-v1
+
+      - name: Install Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$QT_INSTALL_DIR"
+          aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 \
+            -m qtmultimedia qtspeech qtwebsockets \
+            -O "$QT_INSTALL_DIR"
+
+      - name: Verify Qt installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d "$QT_ROOT_DIR/lib/cmake/Qt6" ]]; then
+            echo "Expected Qt6 CMake directory not found: $QT_ROOT_DIR/lib/cmake/Qt6" >&2
+            find "$QT_INSTALL_DIR" -maxdepth 3 >&2 || true
+            exit 1
+          fi
+          "$QT_ROOT_DIR/bin/qmake" --version
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+
+      - name: Cache Linux compilation results
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: almalinux-8-gcc12-x64-release-sccache-v1-${{ github.sha }}
+          restore-keys: |
+            almalinux-8-gcc12-x64-release-sccache-v1-
+
+      - name: Set build number
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_number="$(git rev-parse HEAD | cut -c1-7)"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          update_sequence=0
+          if [[ "$GITHUB_REPOSITORY" == "Aero8m/ClassTopLand-Next" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            update_sequence="$GITHUB_RUN_NUMBER"
+          fi
+          echo "update_sequence=$update_sequence" >> "$GITHUB_OUTPUT"
+          python3.11 - "$GITHUB_WORKSPACE/src/VERSION.h" "$build_number" <<'PY'
+          import pathlib
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          build_number = sys.argv[2]
+          content = path.read_text(encoding="utf-8")
+          if "|BUILD_VERSION|" not in content:
+              raise SystemExit("The build version placeholder is missing from src/VERSION.h.")
+          path.write_text(content.replace("|BUILD_VERSION|", build_number), encoding="utf-8")
+          PY
+
+      - name: Configure and build Release
+        shell: bash
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+        run: |
+          set -euo pipefail
+          # gcc-toolset-12 links against AlmaLinux 8's base libstdc++.so.6 (GLIBCXX_3.4.25)
+          # plus libstdc++_nonshared.a, preserving compatibility with Debian 10 / Deepin 20.
+          source /opt/rh/gcc-toolset-12/enable
+          gcc --version
+          g++ --version
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCTX_BUILD_TESTS=ON \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+            -DOPENSSL_USE_STATIC_LIBS=OFF \
+            -DCURL_CA_FALLBACK=ON \
+            -DCTX_UPDATE_BUILD_NUMBER="${{ steps.version.outputs.update_sequence }}"
+          cmake --build build --parallel 4
+
+      - name: Run core tests
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          source /opt/rh/gcc-toolset-12/enable
+          ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Build AppImage and tar.gz packages
+        shell: bash
+        env:
+          PYTHON_BIN: python3.11
+        run: |
+          set -euo pipefail
+          source /opt/rh/gcc-toolset-12/enable
+          export LD_LIBRARY_PATH="${OPENSSL_ROOT_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          bash packaging/linux/build-appimage.sh \
+            --build-dir build \
+            --qt-root "$QT_ROOT_DIR" \
+            --build-number "${{ steps.version.outputs.build_number }}" \
+            --output-dir out/linuxPackages \
+            --tools-dir "$RUNNER_TEMP/linuxdeploy-tools" \
+            --max-glibc 2.28 \
+            --max-glibcxx 3.4.25 \
+            --max-cxxabi 1.3.11
+          tarball="out/linuxPackages/ClassTopLand-Next-alpha-build_${{ steps.version.outputs.build_number }}-x86_64.tar.gz"
+          tar -tzf "$tarball" | grep -E '/usr/lib/libssl\.so\.3$' >/dev/null
+          tar -tzf "$tarball" | grep -E '/usr/lib/libcrypto\.so\.3$' >/dev/null
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ClassTopLand-Next-linux-x64-${{ steps.version.outputs.build_number }}
+          path: |
+            out/linuxPackages/ClassTopLand-Next-alpha-build_${{ steps.version.outputs.build_number }}-x86_64.AppImage
+            out/linuxPackages/ClassTopLand-Next-alpha-build_${{ steps.version.outputs.build_number }}-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  attach-release:
+    name: Attach Linux packages to existing Release
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_release &&
+      github.repository == 'Aero8m/ClassTopLand-Next' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: autobuild-release-${{ needs.build.outputs.build_number }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+
+    steps:
+      - name: Download Linux packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ClassTopLand-Next-linux-x64-${{ needs.build.outputs.build_number }}
+          path: out/linuxPackages
+
+      - name: Upload Linux assets to existing Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$BUILD_NUMBER" --json isDraft,isPrerelease | jq -e '(.isDraft == false) and (.isPrerelease == false)' > /dev/null; then
+            echo "Release $BUILD_NUMBER does not exist or is not published yet. Publish the Windows release first to avoid creating a Latest release without the Windows installer." >&2
+            exit 1
+          fi
+          appimage="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.AppImage"
+          tarball="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.tar.gz"
+          test -f "$appimage"
+          test -f "$tarball"
+          gh release upload "$BUILD_NUMBER" "$appimage" "$tarball" --clobber
