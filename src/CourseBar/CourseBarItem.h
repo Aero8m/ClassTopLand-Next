@@ -52,6 +52,35 @@ class CourseBarItem : public QWidget
     int leftMargin_ = -1, rightMargin_ = -1;
 };
 
+// Pure geometry calculation shared between live CourseView and settings previews.
+struct CourseBarItemLayoutSpec
+{
+    int textWidth = 0;
+    bool active = false;
+    // -1 inherits the host's share of the adjacent gap; explicit values use 49px bar units.
+    int leftMargin = -1;
+    int rightMargin = -1;
+};
+
+struct CourseBarItemPlacement
+{
+    int x = 0;
+    int leftEdge = 0;
+    int rightEdge = 0;
+    int textWidth = 0;
+    int width() const { return textWidth + leftEdge + rightEdge; }
+};
+
+struct CourseBarItemLayoutResult
+{
+    QList<CourseBarItemPlacement> items;
+    int totalWidth = 0;
+};
+
+CourseBarItemLayoutResult computeCourseBarItemLayout(const QList<CourseBarItemLayoutSpec> &items,
+                                                     const CourseBarMetrics &metrics,
+                                                     int originX = 0);
+
 // Returns the full preferred width, including the built-in active-edge extensions.
 int layoutCourseBarItems(const QList<CourseBarItem *> &items, const CourseBarMetrics &metrics,
                          const QPoint &origin = {});

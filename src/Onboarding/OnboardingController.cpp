@@ -194,7 +194,7 @@ void OnboardingController::showSettingsDetail(int detail)
             {QStringLiteral("courseBarHeightSpin"), tr("调到后排也能看清的大小"),
              tr("先增大「课程条高度」，再用下方的「控件间距」调整信息之间的距离。间距会随高度缩放，设为 0 可以让组件紧挨在一起。")},
             {QStringLiteral("courseBarPreview"), tr("拖动预览，调整信息顺序"),
-             tr("在「布局预览」中拖动组件，比如把课程移到日期前面。点击预览里的组件可以定位到它的设置。这里只展示已启用的组件。")},
+             tr("在「外观与布局」预览中直接拖动组件，比如把课程移到日期前面。点击预览里的组件可以定位到它的设置。这里只展示已启用的组件。")},
             {QStringLiteral("courseBarComponentType"), tr("添加或暂时隐藏组件"),
              tr("选择「文本提示」并点「添加」，就可以写一句班级通知。也可以添加日期、课程查看或倒计时。暂时不用时，关闭对应组件的开关即可。")}
         }},

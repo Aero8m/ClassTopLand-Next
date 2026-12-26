@@ -1,9 +1,11 @@
 #pragma once
 
+#include <QString>
+
 class CourseBarComponentRegistry;
-class QVBoxLayout;
 class QWidget;
 
 namespace CourseBarAppearanceEditor {
-void addSection(QVBoxLayout* layout, QWidget* parent, CourseBarComponentRegistry* registry);
+void open(QWidget* parent, CourseBarComponentRegistry* registry);
+QString currentAppearanceName(const CourseBarComponentRegistry* registry);
 }

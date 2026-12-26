@@ -500,34 +500,14 @@ void Editor::buildFields(QVBoxLayout* layout)
 }
 }
 
-void CourseBarAppearanceEditor::addSection(QVBoxLayout* layout, QWidget* parent, CourseBarComponentRegistry* registry)
+void CourseBarAppearanceEditor::open(QWidget* parent, CourseBarComponentRegistry* registry)
 {
-    auto* area = AppUi::section(layout, QObject::tr("课程条外观"));
-    auto* row = new QHBoxLayout;
-    auto* name = AppUi::text({}, parent);
-    name->setTextFormat(Qt::PlainText);
-    name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    row->addWidget(name, 1);
-    auto* open = AppUi::button(QObject::tr("自定义外观"), parent);
-    open->setObjectName("editCourseBarAppearance");
-    row->addWidget(open);
-    area->addLayout(row);
-    auto* preview = new CourseBarPreview(parent);
-    area->addWidget(preview);
-    auto refresh = [name, preview, registry] {
-        const auto& bar = ConfigManager::instance().config().courseBarConfig;
-        name->setText(QObject::tr("当前外观    %1").arg(currentName(bar, all(bar, registry))));
-        name->setToolTip(name->text());
-        preview->style = bar.appearance;
-        preview->update();
-    };
-    QObject::connect(open, &ElaPushButton::clicked, parent, [parent, registry] {
-        auto* editor = new Editor(parent->window(), registry);
-        editor->show();
-    });
-    auto& manager = ConfigManager::instance();
-    QObject::connect(&manager, &ConfigManager::courseBarAppearanceChanged, preview, refresh);
-    QObject::connect(&manager, &ConfigManager::courseBarChanged, preview, refresh);
-    if (registry) QObject::connect(registry, &CourseBarComponentRegistry::presetsChanged, preview, refresh);
-    refresh();
+    auto* editor = new Editor(parent, registry);
+    editor->show();
+}
+
+QString CourseBarAppearanceEditor::currentAppearanceName(const CourseBarComponentRegistry* registry)
+{
+    const auto& bar = ConfigManager::instance().config().courseBarConfig;
+    return currentName(bar, all(bar, registry));
 }

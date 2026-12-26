@@ -81,6 +81,16 @@ inline void highlight(QPainter& p, const QRectF& rect, const CourseBarMetrics& m
     p.fillPath(shape(rect, m.radius(h.radius)), color(h.color, h.opacity));
 }
 
+inline void drawCenteredText(QPainter& painter, const QRectF& rect, const QFont& font,
+                             const QString& text, const QColor& color, qreal ratio)
+{
+    const auto textImage = courseBarTextImage(font, text, ratio, color);
+    if (textImage.image.isNull()) return;
+    const qreal x = rect.x() + qRound((rect.width() * ratio - textImage.image.width()) / 2) / ratio;
+    const qreal y = rect.y() + qRound(((rect.height() - textImage.lineHeight) / 2.0 + textImage.top) * ratio) / ratio;
+    painter.drawImage(QPointF(x, y), textImage.image);
+}
+
 inline void progress(QPainter& p, const QRect& rect, const CourseBarMetrics& m, double remaining)
 {
     const auto& bar = m.appearance.progress;

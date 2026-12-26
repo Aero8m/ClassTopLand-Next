@@ -134,42 +134,63 @@ void CourseBarItem::paintEvent(QPaintEvent *)
     QPainter painter(this);
     CourseBarStyle::highlight(painter, rect(), metrics_);
 }
-namespace
+CourseBarItemLayoutResult computeCourseBarItemLayout(const QList<CourseBarItemLayoutSpec> &items,
+                                                     const CourseBarMetrics &metrics,
+                                                     int originX)
 {
-int arrangeItems(const QList<CourseBarItem *> &items, const CourseBarMetrics &metrics,
-                 const QPoint &origin, bool position)
-{
+    CourseBarItemLayoutResult result;
     const int spacing = metrics.courseSpacing();
     const int activeSpacing = qRound(spacing * 1.2);
     const int extension = qRound(activeSpacing * 0.6);
     QList<int> leftMargins, rightMargins;
+    leftMargins.reserve(items.size());
+    rightMargins.reserve(items.size());
     auto margin = [&metrics](int value, int inherited) {
         return value < 0 ? inherited : value == 0 ? 0 : metrics.scaled(value);
     };
     for (qsizetype i = 0; i < items.size(); ++i)
     {
-        const int before = i > 0 ? (items[i - 1]->active() || items[i]->active() ? activeSpacing : spacing) : 0;
-        const int after = i + 1 < items.size() ? (items[i]->active() || items[i + 1]->active() ? activeSpacing : spacing) : 0;
-        leftMargins.append(margin(items[i]->leftMargin(), before / 2));
-        rightMargins.append(margin(items[i]->rightMargin(), after - after / 2));
+        const int before = i > 0 ? (items[i - 1].active || items[i].active ? activeSpacing : spacing) : 0;
+        const int after = i + 1 < items.size() ? (items[i].active || items[i + 1].active ? activeSpacing : spacing) : 0;
+        leftMargins.append(margin(items[i].leftMargin, before / 2));
+        rightMargins.append(margin(items[i].rightMargin, after - after / 2));
     }
-    int width = !items.isEmpty() && items.first()->active() ? extension : 0;
+    int width = !items.isEmpty() && items.first().active ? extension : 0;
+    result.items.reserve(items.size());
     for (qsizetype i = 0; i < items.size(); ++i)
     {
-        auto *item = items[i];
+        const auto &item = items[i];
         width += leftMargins[i];
         // Tight margins must not let an active highlight cover a neighbouring item's text.
-        const int leftEdge = !item->active() ? 0 : i == 0 ? extension : qMin(extension, rightMargins[i - 1] + leftMargins[i]);
-        const int rightEdge = !item->active() ? 0 : i + 1 == items.size() ? extension : qMin(extension, rightMargins[i] + leftMargins[i + 1]);
-        if (position)
-        {
-            item->setHorizontalExtension(leftEdge, rightEdge);
-            item->move(origin + QPoint(width - leftEdge, 0));
-        }
-        width += item->textWidth() + rightMargins[i];
+        const int leftEdge = !item.active ? 0 : i == 0 ? extension : qMin(extension, rightMargins[i - 1] + leftMargins[i]);
+        const int rightEdge = !item.active ? 0 : i + 1 == items.size() ? extension : qMin(extension, rightMargins[i] + leftMargins[i + 1]);
+        result.items.append({originX + width - leftEdge, leftEdge, rightEdge, item.textWidth});
+        width += item.textWidth + rightMargins[i];
     }
-    if (!items.isEmpty() && items.last()->active()) width += extension;
-    return width;
+    if (!items.isEmpty() && items.last().active) width += extension;
+    result.totalWidth = width;
+    return result;
+}
+namespace
+{
+int arrangeItems(const QList<CourseBarItem *> &items, const CourseBarMetrics &metrics,
+                 const QPoint &origin, bool position)
+{
+    QList<CourseBarItemLayoutSpec> specs;
+    specs.reserve(items.size());
+    for (auto *item : items)
+        specs.append({item->textWidth(), item->active(), item->leftMargin(), item->rightMargin()});
+    const auto layout = computeCourseBarItemLayout(specs, metrics, origin.x());
+    if (position)
+    {
+        for (qsizetype i = 0; i < items.size(); ++i)
+        {
+            const auto &place = layout.items[i];
+            items[i]->setHorizontalExtension(place.leftEdge, place.rightEdge);
+            items[i]->move(place.x, origin.y());
+        }
+    }
+    return layout.totalWidth;
 }
 }
 int layoutCourseBarItems(const QList<CourseBarItem *> &items, const CourseBarMetrics &metrics,

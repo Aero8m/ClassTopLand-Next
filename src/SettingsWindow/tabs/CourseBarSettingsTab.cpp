@@ -1,5 +1,6 @@
 #include "CourseBarSettingsTab.h"
 #include "CourseBarAppearanceEditor.h"
+#include "CourseBarPreview.h"
 #include "../../CourseBar/CourseBarComponentRegistry.h"
 
 #include "../../Core/ConfigManager/ConfigManager.h"
@@ -16,7 +17,6 @@
 #include <ElaTheme.h>
 #include <ElaToggleSwitch.h>
 #include <QDrag>
-#include <QDataStream>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QHBoxLayout>
@@ -31,7 +31,6 @@
 #include <limits>
 
 namespace {
-constexpr auto componentMime = "application/x-qabstractitemmodeldatalist";
 QString componentName(CourseBarComponentType type)
 {
     switch (type) {
@@ -93,7 +92,7 @@ protected:
     {
         if (!currentItem()) return;
         QDrag drag(this);
-        drag.setMimeData(model()->mimeData({model()->index(currentRow(), 0)}));
+        drag.setMimeData(CourseBarDrag::mimeData(currentItem()->data(Qt::UserRole).toInt(), scope_));
         drag.setPixmap(viewport()->grab(visualItemRect(currentItem())));
         drag.exec(Qt::MoveAction);
     }
@@ -159,14 +158,7 @@ private:
     }
     int sourceIndex(const QMimeData* mime) const
     {
-        if (!mime->hasFormat(componentMime)) return -1;
-        QDataStream stream(mime->data(componentMime));
-        int row = -1, column = -1;
-        QMap<int, QVariant> roles;
-        stream >> row >> column >> roles;
-        if (stream.status() != QDataStream::Ok || !stream.atEnd() ||
-            roles.value(Qt::UserRole + 1).toString() != scope_ || !roles.contains(Qt::UserRole)) return -1;
-        return roles.value(Qt::UserRole).toInt();
+        return CourseBarDrag::sourceIndex(mime, scope_);
     }
     int insertionAt(const QPoint& point) const
     {
@@ -216,26 +208,31 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
     addRow(basics, tr("控件间距"), componentSpacingSpin_);
 
     const QString scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    CourseBarAppearanceEditor::addSection(layout, this, registry_);
 
-    auto* previewBody = section(layout, tr("布局预览"));
+    auto* previewBody = section(layout, tr("外观与布局"));
+    auto* appearanceRow = new QHBoxLayout;
+    appearanceRow->setSpacing(Metrics::ActionSpacing);
+    appearanceName_ = text({}, this);
+    appearanceName_->setTextFormat(Qt::PlainText);
+    appearanceName_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    appearanceRow->addWidget(appearanceName_, 1);
+    auto* openAppearance = button(tr("自定义外观"), this);
+    openAppearance->setObjectName(QStringLiteral("editCourseBarAppearance"));
+    appearanceRow->addWidget(openAppearance);
+    previewBody->addLayout(appearanceRow);
     previewStatus_ = caption({}, this);
     previewStatus_->setObjectName(QStringLiteral("courseBarPreviewStatus"));
     previewBody->addWidget(previewStatus_);
-    auto* previewRow = new QHBoxLayout;
-    previewRow->setSpacing(Metrics::ActionSpacing);
-    auto* handle = text(tr("收起"), this);
-    handle->setAlignment(Qt::AlignCenter);
-    handle->setFixedWidth(40);
-    handle->setToolTip(tr("收起按钮固定在最左侧"));
-    previewRow->addWidget(handle);
-    preview_ = new CourseBarComponentList(true, scope, this);
+    preview_ = new CourseBarPreview(this);
     preview_->setObjectName(QStringLiteral("courseBarPreview"));
     preview_->setAccessibleName(tr("拖拽调整课程条组件位置"));
     preview_->setToolTip(tr("拖动调整顺序，点击定位组件；仅显示已启用的组件"));
-    preview_->setFixedHeight(92);
-    previewRow->addWidget(preview_, 1);
-    previewBody->addLayout(previewRow);
+    preview_->setFixedHeight(76);
+    preview_->setInteractive(true, scope);
+    previewBody->addWidget(preview_);
+    connect(openAppearance, &ElaPushButton::clicked, this, [this] {
+        CourseBarAppearanceEditor::open(window(), registry_);
+    });
 
     auto* retainedHeader = new QHBoxLayout;
     retainedHeader->setSpacing(Metrics::ActionSpacing);
@@ -344,16 +341,21 @@ CourseBarSettingsTab::CourseBarSettingsTab(QWidget* parent, CourseBarComponentRe
         }
         save(CourseBarConfig{}, 0, true);
     });
-    connect(preview_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
-        if (item) selectComponent(item->data(Qt::UserRole).toInt());
+    connect(preview_, &CourseBarPreview::componentSelected, this, [this](int index) {
+        selectComponent(index);
+    });
+    connect(preview_, &CourseBarPreview::componentMoved, this, [this](int from, int to) {
+        moveComponent(from, to);
     });
     connect(components_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
         if (item) selectComponent(item->data(Qt::UserRole).toInt());
     });
-    preview_->moved = components_->moved = [this](int from, int to) { moveComponent(from, to); };
+    components_->moved = [this](int from, int to) { moveComponent(from, to); };
     connect(eTheme, &ElaTheme::themeModeChanged, this, [this] { refreshTheme(); });
     connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, this, &CourseBarSettingsTab::refreshTheme);
     connect(&ConfigManager::instance(), &ConfigManager::courseBarChanged, this, &CourseBarSettingsTab::scheduleRefresh);
+    connect(&ConfigManager::instance(), &ConfigManager::courseBarAppearanceChanged, this, &CourseBarSettingsTab::scheduleRefresh);
+    if (registry_) connect(registry_, &CourseBarComponentRegistry::presetsChanged, this, &CourseBarSettingsTab::scheduleRefresh);
     refresh();
 }
 
@@ -448,11 +450,12 @@ void CourseBarSettingsTab::refresh()
         if (index < 0 || config_.components.at(index).text == it.value()) it = pendingTexts_.erase(it);
         else ++it;
     }
-    const QSignalBlocker previewBlock(preview_), listBlock(components_);
-    preview_->clear();
+    const QSignalBlocker listBlock(components_);
     components_->clear();
+    bool hasEnabled = false;
     for (int i = 0; i < config_.components.size(); ++i) {
         const auto component = config_.components.at(i);
+        if (component.enabled) hasEnabled = true;
         const QString name = registry_ ? registry_->name(component) : componentName(component.type);
         auto* item = new QListWidgetItem(components_);
         components_->identify(item, i);
@@ -532,33 +535,10 @@ void CourseBarSettingsTab::refresh()
         connect(remove, &ElaPushButton::clicked, this, [this, i] {
             auto candidate = config_; candidate.components.removeAt(i); save(candidate, i);
         });
-        if (component.enabled) {
-            auto* sample = new QListWidgetItem(preview_);
-            preview_->identify(sample, i);
-            switch (component.type) {
-            case CourseBarComponentType::Date:
-                sample->setText(tr("日期\n周一 10/05"));
-                break;
-            case CourseBarComponentType::CourseView:
-                sample->setText(tr("课程查看\n语文　数学　英语"));
-                break;
-            case CourseBarComponentType::TextTip:
-                sample->setText(tr("文本提示\n%1").arg(component.text));
-                break;
-            case CourseBarComponentType::Countdown:
-                sample->setText(tr("倒计时\n00:35:00"));
-                break;
-            case CourseBarComponentType::Plugin:
-                sample->setText(name + QLatin1Char('\n') + (registry_ ? registry_->previewText(component) : tr("静态预览")));
-                break;
-            }
-            sample->setTextAlignment(Qt::AlignCenter);
-            sample->setToolTip(tr("第 %1 个组件：%2；拖动调整位置").arg(i + 1).arg(name));
-            sample->setSizeHint(QSize(component.type == CourseBarComponentType::Date ||
-                                      component.type == CourseBarComponentType::Countdown ? 140 : 240,
-                                      qBound(48, config_.height, 64)));
-        }
     }
+    appearanceName_->setText(tr("当前外观    %1").arg(CourseBarAppearanceEditor::currentAppearanceName(registry_)));
+    appearanceName_->setToolTip(appearanceName_->text());
+    preview_->setConfig(config_, registry_);
     components_->setVisible(!config_.components.isEmpty());
     int listHeight = components_->spacing();
     for (int i = 0; i < components_->count(); ++i)
@@ -566,7 +546,7 @@ void CourseBarSettingsTab::refresh()
     components_->setFixedHeight(qBound(62, listHeight, 310));
     emptyLabel_->setVisible(config_.components.isEmpty());
     previewStatus_->setText(!config_.enable ? tr("课程条已关闭")
-        : preview_->count() == 0 ? tr("暂无启用的组件") : QString());
+        : !hasEnabled ? tr("暂无启用的组件") : QString());
     previewStatus_->setVisible(!previewStatus_->text().isEmpty());
     selected_ = config_.components.isEmpty() ? -1 : qBound(0, selected_, static_cast<int>(config_.components.size()) - 1);
     selectComponent(selected_);
@@ -596,20 +576,16 @@ void CourseBarSettingsTab::refreshTheme()
         "QListWidget::item:hover { background: %5; }")
         .arg(textCol, baseCol, borderCol, accent, hoverCol)
         .arg(AppUi::Metrics::CardRadius);
-    preview_->setStyleSheet(style);
     components_->setStyleSheet(style);
+    preview_->update();
 }
 
 void CourseBarSettingsTab::selectComponent(int index)
 {
     selected_ = index;
-    const QSignalBlocker previewBlock(preview_), listBlock(components_);
+    const QSignalBlocker listBlock(components_);
     components_->setCurrentRow(index);
-    preview_->setCurrentRow(-1);
-    for (int i = 0; i < preview_->count(); ++i)
-        if (preview_->item(i)->data(Qt::UserRole).toInt() == index) {
-            preview_->setCurrentRow(i); break;
-        }
+    preview_->setSelectedComponent(index);
 }
 
 void CourseBarSettingsTab::moveComponent(int from, int to)

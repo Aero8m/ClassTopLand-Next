@@ -25,12 +25,8 @@ protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter painter(this);
-        const qreal ratio = devicePixelRatioF();
-        const auto textImage = courseBarTextImage(font(), text(), ratio, CourseBarStyle::color(color_));
-        if (textImage.image.isNull()) return;
-        const qreal x = qRound((width() * ratio - textImage.image.width()) / 2) / ratio;
-        const qreal y = qRound(((height() - textImage.lineHeight) / 2.0 + textImage.top) * ratio) / ratio;
-        painter.drawImage(QPointF(x, y), textImage.image);
+        CourseBarStyle::drawCenteredText(painter, rect(), font(), text(),
+                                         CourseBarStyle::color(color_), devicePixelRatioF());
     }
 };
 

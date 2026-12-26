@@ -8,6 +8,7 @@
 
 class CourseBarComponentRegistry;
 class CourseBarComponentList;
+class CourseBarPreview;
 class ElaComboBox;
 class ElaDialog;
 class ElaPushButton;
@@ -56,13 +57,14 @@ private:
     ElaSpinBox* heightSpin_;
     ElaSpinBox* componentSpacingSpin_;
     ElaComboBox* typeCombo_;
+    ElaText* appearanceName_;
     ElaText* previewStatus_;
     ElaText* retainedSummary_;
     ElaPushButton* retainedToggle_;
     QWidget* retainedContent_;
     QVBoxLayout* retainedListLayout_;
     ElaText* emptyLabel_;
-    CourseBarComponentList* preview_;
+    CourseBarPreview* preview_;
     CourseBarComponentList* components_;
 };
 
