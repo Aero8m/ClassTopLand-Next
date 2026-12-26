@@ -122,6 +122,12 @@ QT_PLUGINS_DIR="${QT_ROOT}/plugins"
   exit 1
 }
 
+# Make Qt's own lib directory visible to ldd and linuxdeploy when Qt is not
+# installed in a system library path (e.g., aqtinstall SDK in CI).
+if [[ -d "${QT_ROOT}/lib" ]]; then
+  export LD_LIBRARY_PATH="${QT_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
+
 LINUXDEPLOY="${TOOLS_DIR}/linuxdeploy-x86_64.AppImage"
 download_verified "$LINUXDEPLOY_URL" "$LINUXDEPLOY" "$LINUXDEPLOY_SHA256"
 
