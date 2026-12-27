@@ -160,6 +160,7 @@ struct Snapshot
     bool cloudProfileCurrent = false;
     QDateTime lastSyncAt;
     QString lastError;
+    QString scheduledProfileSummary;
     QHash<QString, ChannelSnapshot> channels;
 };
 

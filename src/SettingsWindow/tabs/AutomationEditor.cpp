@@ -1293,7 +1293,7 @@ void NodeEditor::buildTestBody()
         auto* combo = new ElaComboBox(bodyHost_);
         combo->addItem(QStringLiteral("请选择科目"), QString());
         bool found = false;
-        for (const auto& subject : ProfileManager::instance().profile().subjects) {
+        for (const auto& subject : ProfileManager::instance().baselineProfile().subjects) {
             combo->addItem(subject.name, subject.name);
             if (subject.name == value) found = true;
         }
@@ -1741,7 +1741,7 @@ void RuleEditor::Impl::buildContent()
         subjectLayout->setContentsMargins(0, 0, 0, 0);
         subject = new ElaComboBox(subjectRow);
         subject->addItem(QStringLiteral("请选择科目"), QString());
-        for (const auto& item : ProfileManager::instance().profile().subjects)
+        for (const auto& item : ProfileManager::instance().baselineProfile().subjects)
             subject->addItem(item.name, item.name);
         int subjectIndex = subject->findData(original.subject);
         if (subjectIndex < 0 && !original.subject.isEmpty()) {

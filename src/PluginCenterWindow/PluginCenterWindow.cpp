@@ -367,6 +367,7 @@ void PluginCenterWindow::showEvent(QShowEvent *event)
 {
     ElaWindow::showEvent(event);
     AppUi::syncWindowBackdropOnShow(this);
+    if (!event->spontaneous()) AppUi::settleLayout(this);
 }
 
 void PluginCenterWindow::closeEvent(QCloseEvent *event)

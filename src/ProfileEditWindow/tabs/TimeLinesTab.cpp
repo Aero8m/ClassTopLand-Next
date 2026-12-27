@@ -293,8 +293,15 @@ void TimeLinesTab::updateLayout()
 {
     if (!columns_) return;
     const bool narrow = width() < 830;
-    columns_->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    const auto desired = narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+    const bool directionChanged = columns_->direction() != desired;
+    if (directionChanged) columns_->setDirection(desired);
     auto* panel = editor_->parentWidget();
     panel->setMinimumWidth(narrow ? 0 : 238); panel->setMaximumWidth(narrow ? QWIDGETSIZE_MAX : 258);
     scroll_->setFixedHeight(narrow ? 300 : qMax(220, height() - 350));
+    if (directionChanged) {
+        columns_->invalidate();
+        columns_->activate();
+        updateGeometry();
+    }
 }

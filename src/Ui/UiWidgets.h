@@ -47,7 +47,7 @@ class LazyPages final : public QObject {
 public:
     explicit LazyPages(ElaWindow* window);
     void add(const QString& id, const QString& title, ElaIconType::IconName icon,
-             std::function<QWidget*(QWidget*)> create);
+             std::function<QWidget*(QWidget*)> create, const QString& expanderKey = {});
     QWidget* showPage(const QString& id);
     QString currentPage() const;
 
@@ -69,6 +69,7 @@ private:
 // Shared top-level ElaWindow setup and Windows backdrop restoration on reopen.
 void configureMainWindow(ElaWindow* window, const QString& title);
 void syncWindowBackdropOnShow(QWidget* window);
+void settleLayout(QWidget* root);
 
 // Touch gestures only; mouse selection, editing and drag/drop remain available.
 void enableTouchScrolling(QAbstractScrollArea* area, Qt::Orientations directions = Qt::Vertical);

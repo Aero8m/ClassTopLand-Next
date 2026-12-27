@@ -244,6 +244,8 @@ void CloudSettingsTab::refresh()
     };
     lines << channelLine(Cloud::profileKey(), tr("课表档案"));
     lines << channelLine(Cloud::displayKey(), tr("展示配置"));
+    if (!snap.scheduledProfileSummary.isEmpty())
+        lines << tr("定时档案：%1").arg(snap.scheduledProfileSummary);
     if (!snap.lastError.isEmpty()) lines << tr("最近错误：%1").arg(snap.lastError);
     detail_->setText(lines.join(QLatin1Char('\n')));
 

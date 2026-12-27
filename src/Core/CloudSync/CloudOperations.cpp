@@ -89,7 +89,7 @@ QJsonObject CloudOperations::telemetry(bool cloudProfileActive)
         {QStringLiteral("monitors"), monitors},
         {QStringLiteral("cloud_profile_active"), cloudProfileActive}};
     if (result.value(QStringLiteral("profile_id")).toString().isEmpty()) return result;
-    Profile calendar = ProfileManager::instance().profile();
+    Profile calendar = ProfileManager::instance().baselineProfile();
     calendar.timeLines.clear();
     calendar.reminderRules.clear();
     for (auto& subject : calendar.subjects) subject.teacher.clear();

@@ -193,12 +193,15 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     edit_ = button(tr("编辑当前档案"), this);
     edit_->setToolTip(tr("其他档案需先切换后编辑"));
     switch_ = button(tr("切换并重启"), this);
+    schedule_ = button(tr("设为定时档案…"), this);
+    schedule_->setToolTip(tr("为选中档案预设自动生效时段（不依赖集控）"));
     delete_ = button(tr("删除"), this);
     add_->setObjectName(QStringLiteral("addProfile"));
     edit_->setObjectName(QStringLiteral("editCurrentProfile"));
     switch_->setObjectName(QStringLiteral("switchProfile"));
+    schedule_->setObjectName(QStringLiteral("scheduleProfile"));
     delete_->setObjectName(QStringLiteral("deleteProfile"));
-    for (auto* action : {add_, edit_, switch_, delete_}) actions->addWidget(action);
+    for (auto* action : {add_, edit_, switch_, schedule_, delete_}) actions->addWidget(action);
     controls->addLayout(actions);
     auto* exchangeActions = new QHBoxLayout;
     exchangeActions->setSpacing(Metrics::ActionSpacing);
@@ -228,6 +231,11 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     connect(add_, &ElaPushButton::clicked, this, &ProfileSettingsTab::addProfile);
     connect(edit_, &ElaPushButton::clicked, this, &ProfileSettingsTab::profileEditorRequested);
     connect(switch_, &ElaPushButton::clicked, this, &ProfileSettingsTab::switchProfile);
+    connect(schedule_, &ElaPushButton::clicked, this, [this] {
+        const int index = selectedIndex();
+        if (busy_ || index < 0 || !entries_[index].isValid()) return;
+        emit scheduleProfileRequested(entries_[index].id);
+    });
     connect(delete_, &ElaPushButton::clicked, this, &ProfileSettingsTab::deleteProfile);
     connect(import_, &ElaPushButton::clicked, this, &ProfileSettingsTab::importProfile);
     connect(export_, &ElaPushButton::clicked, this, &ProfileSettingsTab::exportProfile);
@@ -295,6 +303,7 @@ void ProfileSettingsTab::updateActions()
     add_->setEnabled(!busy_);
     edit_->setEnabled(!busy_ && !ProfileManager::instance().filePath().isEmpty());
     switch_->setEnabled(!busy_ && other && entries_[index].isValid());
+    schedule_->setEnabled(!busy_ && index >= 0 && entries_[index].isValid());
     delete_->setEnabled(!busy_ && other);
     import_->setEnabled(!busy_ && !ProfileManager::instance().filePath().isEmpty());
     export_->setEnabled(!busy_ && index >= 0 && entries_[index].isValid());

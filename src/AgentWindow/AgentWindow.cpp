@@ -2390,6 +2390,7 @@ void AgentWindow::showEvent(QShowEvent *event)
 {
     ElaWindow::showEvent(event);
     AppUi::syncWindowBackdropOnShow(this);
+    if (!event->spontaneous()) AppUi::settleLayout(this);
 }
 
 void AgentWindow::closeEvent(QCloseEvent *event)

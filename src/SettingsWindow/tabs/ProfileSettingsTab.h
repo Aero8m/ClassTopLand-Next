@@ -22,6 +22,7 @@ public:
 signals:
     void profileEditorRequested();
     void profileSwitchRequested(const QString& id);
+    void scheduleProfileRequested(const QString& id);
 protected:
     void showEvent(QShowEvent* event) override;
 private:
@@ -39,6 +40,7 @@ private:
     ElaPushButton* add_;
     ElaPushButton* edit_;
     ElaPushButton* switch_;
+    ElaPushButton* schedule_;
     ElaPushButton* delete_;
     ElaPushButton* import_;
     ElaPushButton* export_;

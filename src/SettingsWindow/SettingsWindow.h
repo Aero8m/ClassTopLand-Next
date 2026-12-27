@@ -4,7 +4,12 @@
 #include <functional>
 #include <memory>
 
+class HomeSettingsTab;
 class ProfileSettingsTab;
+class ScheduledProfilesSettingsTab;
+class LocalScheduledProfiles;
+class CloudScheduledProfiles;
+class ScheduledProfileCoordinator;
 class DataMigrationSettingsTab;
 class ReminderSettingsTab;
 class AutomationSettingsTab;
@@ -30,7 +35,10 @@ class SettingsWindow : public ElaWindow
 public:
     SettingsWindow(WindowInterceptionService* interception, CourseBarComponentRegistry* registry,
                    CloudSyncService* cloud, std::function<AgentService*()> agent, UpdateService* update,
-                   AutomationService* automation = nullptr, AudioService* audio = nullptr);
+                   AutomationService* automation = nullptr, AudioService* audio = nullptr,
+                   LocalScheduledProfiles* localScheduled = nullptr,
+                   CloudScheduledProfiles* cloudScheduled = nullptr,
+                   ScheduledProfileCoordinator* scheduledCoordinator = nullptr);
     ~SettingsWindow() override;
     void refreshProfiles();
     void openAgentPage(const QString &draftSession);
@@ -65,6 +73,9 @@ private:
     std::unique_ptr<AppUi::LazyPages> pages_;
     CourseBarComponentRegistry* registry_ = nullptr;
     CloudSyncService* cloud_ = nullptr;
+    LocalScheduledProfiles* localScheduled_ = nullptr;
+    CloudScheduledProfiles* cloudScheduled_ = nullptr;
+    ScheduledProfileCoordinator* scheduledCoordinator_ = nullptr;
     std::function<AgentService*()> agent_;
     UpdateService* update_ = nullptr;
     void initUI(AutomationService* automation);
@@ -74,7 +85,9 @@ private:
     QString onboardingNodeKey_;
     AboutDialog* aboutDialog_ = nullptr;
     QString pendingProfileError_;
+    HomeSettingsTab* homeTab_ = nullptr;
     ProfileSettingsTab* profileTab_ = nullptr;
+    ScheduledProfilesSettingsTab* scheduledProfilesTab_ = nullptr;
     ReminderSettingsTab* reminderTab_ = nullptr;
     AutomationSettingsTab* automationTab_ = nullptr;
     CourseBarSettingsTab* courseBarTab_ = nullptr;

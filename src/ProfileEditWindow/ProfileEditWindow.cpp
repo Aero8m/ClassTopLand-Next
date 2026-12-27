@@ -20,7 +20,7 @@ ProfileEditWindow::ProfileEditWindow(QWidget* parent)
     : ElaWindow(parent), pages_(std::make_unique<AppUi::LazyPages>(this))
 {
     session_ = new ProfileEditSession(this);
-    session_->reset(ProfileManager::instance().profile());
+    session_->reset(ProfileManager::instance().baselineProfile());
     initUI();
 }
 ProfileEditWindow::~ProfileEditWindow() = default;
@@ -62,12 +62,20 @@ void ProfileEditWindow::initUI()
     auto* shortcut = new QShortcut(QKeySequence::Save, this);
     connect(shortcut, &QShortcut::activated, this, [this] { if (!resolvingClose_) saveProfile(); });
     connect(session_, &ProfileEditSession::changed, this, &ProfileEditWindow::updateState);
+    connect(&ProfileManager::instance(), &ProfileManager::committed, this, &ProfileEditWindow::updateState);
     updateState();
 }
 void ProfileEditWindow::updateState()
 {
     const bool dirty = session_->isDirty();
-    state_->setText(dirty ? tr("未保存") : tr("已保存"));
+    const auto temporary = ProfileManager::instance().temporaryProfile();
+    QString status = dirty ? tr("未保存") : tr("已保存");
+    if (temporary) {
+        const QString source = temporary->source == ProfileManager::TemporarySource::Local
+            ? tr("本地临时档案") : tr("集控临时档案");
+        status += tr(" · 当前%1「%2」生效中，修改将在恢复后生效").arg(source, temporary->title);
+    }
+    state_->setText(status);
     setWindowTitle(dirty ? tr("档案编辑 *") : tr("档案编辑"));
     save_->setEnabled(dirty); discard_->setEnabled(dirty);
 }
@@ -97,7 +105,7 @@ bool ProfileEditWindow::saveProfile()
     if (!ProfileManager::instance().commit(session_->draft(), &error, &canceled)) {
         AppUi::error(this, tr("保存失败：%1").arg(error)); return false;
     }
-    session_->reset(ProfileManager::instance().profile());
+    session_->reset(ProfileManager::instance().baselineProfile());
     emit profileSaved();
     auto warnings = session_->warnings();
     if (!canceled.isEmpty()) {
@@ -145,4 +153,5 @@ void ProfileEditWindow::showEvent(QShowEvent* event)
 {
     ElaWindow::showEvent(event);
     AppUi::syncWindowBackdropOnShow(this);
+    if (!event->spontaneous()) AppUi::settleLayout(this);
 }

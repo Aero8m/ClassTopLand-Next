@@ -4,6 +4,8 @@
 #include "../CloudSync/CloudStateStore.h"
 #include "../ConfigManager/ConfigManager.h"
 #include "../Plugins/PluginManifest.h"
+#include "../ScheduledProfiles/LocalScheduledProfiles.h"
+#include "../ScheduledProfiles/ScheduledProfileTypes.h"
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -13,6 +15,8 @@ using namespace Qt::StringLiterals;
 namespace {
 const auto configFile = u"MainConfig.json"_s;
 const auto cloudFile = u"cloud/state.json"_s;
+const auto scheduledManifestFile = u"scheduled-profiles/manifest.json"_s;
+const auto scheduledSnapshotsPrefix = u"scheduled-profiles/snapshots/"_s;
 const auto secretsFile = u"credentials/keys.json"_s;
 const auto missingFile = u"credentials/missing.json"_s;
 const QStringList pluginRoots{u"plugins"_s, u"plugin-data"_s, u"plugin-history"_s, u"plugin-versions"_s};
@@ -205,6 +209,21 @@ void inspect(Backup& backup)
             backup.pluginFolders[id] = path.section('/', 1, 1);
         }
     }
+    if (backup.files.contains(scheduledManifestFile)) {
+        QList<LocalScheduledProfiles::Entry> entries;
+        QString error;
+        if (!LocalScheduledProfiles::validateManifestBytes(backup.files.value(scheduledManifestFile), entries, &error))
+            throw u"定时档案清单无效："_s + error;
+        for (const auto& entry : entries) {
+            if (!entry.snapshotAvailable) continue;
+            const auto snapKey = scheduledSnapshotsPrefix + entry.id + u".json"_s;
+            require(backup.files.contains(snapKey), u"缺少定时档案快照："_s + entry.title);
+            Profile decoded;
+            if (!ScheduledProfiles::decodeSnapshot(backup.files.value(snapKey), entry.formatVersion,
+                                                   entry.sha256, /*allowFileAudio=*/true, decoded, &error))
+                throw u"定时档案快照损坏（"_s + entry.title + u"）："_s + error;
+        }
+    }
     require(backup.profiles.contains(backup.config.profileName), u"备份缺少当前档案"_s);
     const auto allowed = providers(backup.config);
     const auto secrets = QJsonDocument::fromJson(backup.files.value(secretsFile));
@@ -346,8 +365,22 @@ QString restore(const QDir& root, const Backup& backup, const Options& options, 
             const auto prefix = path.section('/', 0, pluginRoots.contains(first) ? 1 : 0) + '/';
             if (path.startsWith(prefix) && prefixes.contains(prefix)) changes[prefixes.value(prefix) + path.mid(prefix.size())] = it.value();
             else if (options.other && !ignored(path) && !pluginRoots.contains(first.toLower()) &&
-                     !QStringList{u"agent"_s, u"cloud"_s, u"profiles"_s, u"mainconfig.json"_s}.contains(first.toLower())) {
+                     !QStringList{u"agent"_s, u"cloud"_s, u"profiles"_s, u"scheduled-profiles"_s, u"mainconfig.json"_s}.contains(first.toLower())) {
                 if (!QFileInfo::exists(checkedPath(root, path))) changes[path] = it.value();
+            }
+        }
+        if (options.other && backup.files.contains(scheduledManifestFile) &&
+            !QFileInfo::exists(checkedPath(root, scheduledManifestFile))) {
+            changes[scheduledManifestFile] = backup.files.value(scheduledManifestFile);
+            QList<LocalScheduledProfiles::Entry> entries;
+            QString manifestError;
+            if (!LocalScheduledProfiles::validateManifestBytes(backup.files.value(scheduledManifestFile), entries, &manifestError))
+                throw manifestError;
+            for (const auto& entry : entries) {
+                if (!entry.snapshotAvailable) continue;
+                const auto snapKey = scheduledSnapshotsPrefix + entry.id + u".json"_s;
+                if (backup.files.contains(snapKey))
+                    changes[snapKey] = backup.files.value(snapKey);
             }
         }
         if (options.cloud) {

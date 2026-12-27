@@ -67,7 +67,8 @@ bool ProfileManager::load(const QString& filePath, QString* error)
     if (!QFileInfo::exists(path)) {
         profile_ = Profile{};
         filePath_ = path;
-        emit committed(++revision_);
+        emit baselineCommitted(++baselineRevision_);
+        if (!temporary_) emit committed(++revision_);
         return true;
     }
 
@@ -82,8 +83,22 @@ bool ProfileManager::load(const QString& filePath, QString* error)
     if (migrated && !writeProfileFile(path, loaded, error)) return false;
     profile_ = std::move(loaded);
     filePath_ = path;
-    emit committed(++revision_);
+    emit baselineCommitted(++baselineRevision_);
+    if (!temporary_) emit committed(++revision_);
     return true;
+}
+
+void ProfileManager::setTemporaryProfile(TemporaryProfile entry)
+{
+    temporary_ = std::move(entry);
+    emit committed(++revision_);
+}
+
+void ProfileManager::clearTemporaryProfile()
+{
+    if (!temporary_) return;
+    temporary_.reset();
+    emit committed(++revision_);
 }
 
 bool ProfileManager::save(QString* error) const
@@ -124,7 +139,8 @@ bool ProfileManager::commit(const Profile& candidate, QString* error, QList<QDat
     if (!prepareCommit(candidate, committed, canceledDates, error)) return false;
     if (!writeProfile(committed, error)) return false;
     profile_ = std::move(committed);
-    emit this->committed(++revision_);
+    emit baselineCommitted(++baselineRevision_);
+    if (!temporary_) emit this->committed(++revision_);
     return true;
 }
 
@@ -200,7 +216,8 @@ bool ProfileManager::cleanPastDateOverrides(const QDate& today, QString* error, 
     // Do not call commit: its wall-clock filter would defeat the injected date.
     if (!writeProfile(candidate, error)) return false;
     profile_ = std::move(candidate);
-    emit committed(++revision_);
+    emit baselineCommitted(++baselineRevision_);
+    if (!temporary_) emit committed(++revision_);
     std::sort(canceled.begin(), canceled.end());
     if (canceledDates) *canceledDates = canceled;
     return true;

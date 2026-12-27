@@ -56,6 +56,7 @@ private:
     int editorMinimumWidth_ = 0;
     int editorMaximumWidth_ = QWIDGETSIZE_MAX;
     bool expanding_ = false;
+    bool laidOut_ = false;
 };
 
 class SettingsActions : public QWidget {

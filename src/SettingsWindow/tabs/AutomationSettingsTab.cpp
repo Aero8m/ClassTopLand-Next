@@ -32,7 +32,7 @@ const QString newRuleKey = QStringLiteral("__automation_new__");
 
 bool hasSubject(const QString& name)
 {
-    const auto& subjects = ProfileManager::instance().profile().subjects;
+    const auto& subjects = ProfileManager::instance().baselineProfile().subjects;
     return std::any_of(subjects.cbegin(), subjects.cend(), [&](const Subject& subject) { return subject.name == name; });
 }
 
@@ -265,6 +265,7 @@ AutomationSettingsTab::AutomationSettingsTab(AutomationService* service, QWidget
 {
     setObjectName(QStringLiteral("automationSettingsTab"));
     buildUi();
+    connect(&ProfileManager::instance(), &ProfileManager::baselineCommitted, this, &AutomationSettingsTab::refreshFromProfile);
     connect(&ProfileManager::instance(), &ProfileManager::committed, this, &AutomationSettingsTab::refreshFromProfile);
     refreshFromProfile();
 }
@@ -405,7 +406,7 @@ void AutomationSettingsTab::rebuildList()
         delete item;
     }
 
-    const auto& rules = ProfileManager::instance().profile().reminderRules;
+    const auto& rules = ProfileManager::instance().baselineProfile().reminderRules;
     int total = rules.size();
     for (qsizetype index = 0; index < rules.size(); ++index) {
         const auto& rule = rules.at(index);
@@ -445,7 +446,14 @@ void AutomationSettingsTab::rebuildList()
 void AutomationSettingsTab::refreshFromProfile()
 {
     const auto& manager = ProfileManager::instance();
-    profile_->setText(tr("当前档案：%1").arg(manager.profile().name));
+    const auto temporary = manager.temporaryProfile();
+    QString label = tr("当前档案：%1").arg(manager.baselineProfile().name);
+    if (temporary) {
+        const QString source = temporary->source == ProfileManager::TemporarySource::Local
+            ? tr("本地临时档案") : tr("集控临时档案");
+        label += tr("（%1「%2」生效中，修改将在恢复后生效）").arg(source, temporary->title);
+    }
+    profile_->setText(label);
     if (editor_ && editor_->isDirty()) {
         // Never replace a draft with a background profile update. Saving performs
         // the per-rule conflict check and reports if the same rule changed.
@@ -524,7 +532,7 @@ void AutomationSettingsTab::openRule(QString id)
     const auto profile = ProfileManager::instance().filePath();
     if (!leaveEditor() || !guard || profile != ProfileManager::instance().filePath()) return;
     const ReminderRule* rule = nullptr;
-    const auto& rules = ProfileManager::instance().profile().reminderRules;
+    const auto& rules = ProfileManager::instance().baselineProfile().reminderRules;
     for (const auto& candidate : rules)
         if (candidate.id == id) rule = &candidate;
     if (!rule) return;
@@ -607,7 +615,7 @@ QString AutomationSettingsTab::saveCurrent(const ReminderRule& value)
     QString error;
     if (!Reminders::validate(QList<ReminderRule>{value}, &error))
         return error.isEmpty() ? tr("规则校验失败。") : error;
-    auto candidate = manager.profile();
+    auto candidate = manager.baselineProfile();
     if (newDraft_) {
         candidate.reminderRules.append(value);
     } else {
@@ -640,7 +648,7 @@ void AutomationSettingsTab::deleteCurrent()
     QString message = tr("确定删除“%1”？").arg(rule->name);
     if (editor_ && editor_->isDirty()) message += tr("\n这条规则未保存的修改也会一并删除。");
     if (!AppUi::confirm(this, tr("删除自动化规则"), message)) return;
-    auto candidate = ProfileManager::instance().profile();
+    auto candidate = ProfileManager::instance().baselineProfile();
     const QString id = selectedId_;
     candidate.reminderRules.erase(
         std::remove_if(candidate.reminderRules.begin(), candidate.reminderRules.end(),
@@ -672,7 +680,7 @@ void AutomationSettingsTab::duplicateCurrent()
     ReminderRule copy = *source;
     copy.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     copy.name = source->name + tr(" 副本");
-    auto candidate = ProfileManager::instance().profile();
+    auto candidate = ProfileManager::instance().baselineProfile();
     const auto it = std::find_if(candidate.reminderRules.begin(), candidate.reminderRules.end(),
                                  [&](const auto& rule) { return rule.id == source->id; });
     if (it == candidate.reminderRules.end()) {
@@ -711,7 +719,7 @@ void AutomationSettingsTab::toggleRule(const QString& id, bool enabled)
         editor_->setEnabledFromList(enabled);
         return;
     }
-    auto candidate = ProfileManager::instance().profile();
+    auto candidate = ProfileManager::instance().baselineProfile();
     auto it = std::find_if(candidate.reminderRules.begin(), candidate.reminderRules.end(),
                            [&](const auto& rule) { return rule.id == id; });
     if (it == candidate.reminderRules.end()) {
@@ -735,7 +743,7 @@ void AutomationSettingsTab::toggleNewDraft(bool enabled)
 const ReminderRule* AutomationSettingsTab::selectedSavedRule() const
 {
     if (selectedId_.isEmpty()) return nullptr;
-    const auto& rules = ProfileManager::instance().profile().reminderRules;
+    const auto& rules = ProfileManager::instance().baselineProfile().reminderRules;
     for (const auto& rule : rules)
         if (rule.id == selectedId_) return &rule;
     return nullptr;

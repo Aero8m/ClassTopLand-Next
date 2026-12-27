@@ -50,14 +50,17 @@ LazyPages::LazyPages(ElaWindow* window) : QObject(window), window_(window)
 }
 
 void LazyPages::add(const QString& id, const QString& title, ElaIconType::IconName icon,
-                    std::function<QWidget*(QWidget*)> create)
+                    std::function<QWidget*(QWidget*)> create, const QString& expanderKey)
 {
     auto* host = new QWidget(window_);
     auto* layout = new QVBoxLayout(host);
     layout->setContentsMargins(0, 0, 0, 0);
     pages_.insert(id, {host, std::move(create)});
     host->installEventFilter(this);
-    window_->addPageNode(title, host, icon);
+    if (expanderKey.isEmpty())
+        window_->addPageNode(title, host, icon);
+    else
+        window_->addPageNode(title, host, expanderKey, icon);
 }
 
 QWidget* LazyPages::ensure(Page& page)
@@ -66,6 +69,11 @@ QWidget* LazyPages::ensure(Page& page)
         auto create = std::exchange(page.create, {});
         page.content = create(page.host);
         page.host->layout()->addWidget(page.content);
+        page.content->ensurePolished();
+        if (page.host->isVisible()) {
+            page.content->show();
+            settleLayout(page.host);
+        }
     }
     return page.content;
 }
@@ -75,7 +83,16 @@ QWidget* LazyPages::showPage(const QString& id)
     auto it = pages_.find(id);
     if (it == pages_.end()) return nullptr;
     auto* content = ensure(*it);
-    window_->navigation(it->host->property("ElaPageKey").toString());
+    const auto key = it->host->property("ElaPageKey").toString();
+    if (!window_->isVisible()) {
+        // Skip Popup transition while hidden so page 0 is not flashed or built unnecessarily.
+        const auto previous = window_->getStackSwitchMode();
+        window_->setStackSwitchMode(ElaWindowType::None);
+        window_->navigation(key);
+        window_->setStackSwitchMode(previous);
+    } else {
+        window_->navigation(key);
+    }
     return content;
 }
 
@@ -92,7 +109,10 @@ bool LazyPages::eventFilter(QObject* object, QEvent* event)
     if (event->type() == QEvent::Show) {
         for (auto& page : pages_) {
             if (page.host != object) continue;
+            const bool created = static_cast<bool>(page.create);
             ensure(page);
+            if (!created && !page.host->property("ElaPageTransitionRestore").toBool())
+                settleLayout(page.host);
             break;
         }
     }
@@ -403,6 +423,48 @@ void syncWindowBackdropOnShow(QWidget* window)
 #else
     Q_UNUSED(window);
 #endif
+}
+
+void settleLayout(QWidget* root)
+{
+    if (!root) return;
+    thread_local bool settling = false;
+    if (settling) return;
+    struct Guard {
+        Guard() { settling = true; }
+        ~Guard() { settling = false; }
+    } guard;
+    root->ensurePolished();
+    // Flush multi-pass heightForWidth/scroll-area LayoutRequest events before
+    // the first paint or Ela's synchronous Popup transition snapshot.
+    for (int pass = 0; pass < 4; ++pass) {
+        const auto rawChildren = root->findChildren<QWidget*>();
+        QList<QPointer<QWidget>> children;
+        children.reserve(rawChildren.size());
+        QList<QRect> before;
+        before.reserve(rawChildren.size() + 1);
+        before.append(root->geometry());
+        for (auto* child : rawChildren) {
+            children.append(child);
+            before.append(child->geometry());
+        }
+        for (auto it = children.crbegin(); it != children.crend(); ++it) {
+            if (*it && (*it)->isVisible())
+                QCoreApplication::sendPostedEvents(*it, QEvent::LayoutRequest);
+        }
+        QCoreApplication::sendPostedEvents(root, QEvent::LayoutRequest);
+        if (auto* layout = root->layout()) layout->activate();
+        for (const auto& child : children) {
+            if (child && child->isVisible() && child->layout())
+                child->layout()->activate();
+        }
+        bool changed = root->geometry() != before.first();
+        for (int i = 0; !changed && i < children.size(); ++i) {
+            if (children[i] && children[i]->geometry() != before[i + 1])
+                changed = true;
+        }
+        if (!changed) break;
+    }
 }
 
 ElaScrollArea* transparentScrollArea(QWidget* parent, Qt::Orientations touchDirections)

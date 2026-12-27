@@ -6,6 +6,7 @@
 #include "../Automation/AutomationService.h"
 #include <QPointer>
 #include "CloudPower.h"
+#include "CloudScheduledProfiles.h"
 #include "CloudScreen.h"
 
 #include "../ConfigManager/ConfigManager.h"
@@ -228,6 +229,23 @@ Cloud::Snapshot CloudSyncService::snapshot() const
     snap.cloudProfileCurrent = isCurrentCloudProfile();
     snap.lastSyncAt = state_.lastSyncAt;
     snap.lastError = statusError_.isEmpty() ? state_.lastError : statusError_;
+    if (scheduledProfiles_) {
+        const auto active = ProfileManager::instance().temporaryProfile();
+        const auto entries = scheduledProfiles_->entries();
+        if (active && active->source == ProfileManager::TemporarySource::Cloud) {
+            snap.scheduledProfileSummary = tr("生效中：%1（%2 自动恢复）")
+                .arg(active->title, active->endsAtUtc.toLocalTime().toString(QStringLiteral("MM-dd HH:mm")));
+        } else if (active && active->source == ProfileManager::TemporarySource::Local) {
+            snap.scheduledProfileSummary = entries.isEmpty()
+                ? tr("本地临时档案「%1」生效中").arg(active->title)
+                : tr("本地临时档案「%1」生效中；集控已缓存 %2 项待命").arg(active->title).arg(entries.size());
+        } else if (!entries.isEmpty()) {
+            const auto& next = entries.first();
+            snap.scheduledProfileSummary = tr("已缓存 %1 项，下一项：%2（%3 开始）")
+                .arg(entries.size())
+                .arg(next.title, next.startsAtUtc.toLocalTime().toString(QStringLiteral("MM-dd HH:mm")));
+        }
+    }
     for (auto it = state_.channels.cbegin(); it != state_.channels.cend(); ++it) {
         Cloud::ChannelSnapshot channel;
         channel.appliedGeneration = it->appliedGeneration;
@@ -649,6 +667,7 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
                            if (!sameDevice) {
                                store_.removePending(Cloud::profileKey());
                                store_.removePending(Cloud::displayKey());
+                               if (scheduledProfiles_) scheduledProfiles_->clearAll();
                                retryAfter_.clear();
                                blockSignature_.clear();
                            }
@@ -775,6 +794,7 @@ bool CloudSyncService::unbind(QString* error)
     if (pairingCompletion_) finishPairing(false, tr("配对已取消"));
     store_.removePending(Cloud::profileKey());
     store_.removePending(Cloud::displayKey());
+    if (scheduledProfiles_) scheduledProfiles_->clearAll();
     statusError_.clear();
     blockSignature_.clear();
     retryAfter_.clear();
@@ -939,6 +959,15 @@ void CloudSyncService::doSync(quint64 token)
                        qtUpdateEnabled_ = data.value(QStringLiteral("qt_update")).toBool();
                        qtPluginInstallEnabled_ = data.value(QStringLiteral("qt_plugin_install")).toBool();
                        qtRemoteRemindersEnabled_ = data.value(QStringLiteral("qt_remote_reminders")).toBool();
+                       qtScheduledProfilesEnabled_ = data.value(QStringLiteral("qt_scheduled_profiles")).toBool();
+                       if (qtScheduledProfilesEnabled_ && scheduledProfiles_) {
+                           const QString version = data.value(QStringLiteral("scheduled_profiles_version")).toString();
+                           const QDateTime serverTime =
+                               QDateTime::fromString(data.value(QStringLiteral("server_time")).toString(), Qt::ISODate).toUTC();
+                           QPointer<CloudSyncService> guard(this);
+                           scheduledProfiles_->sync(api_, state_.origin, bearer(), version, serverTime,
+                                                    [guard] { if (guard) guard->handleUnauthorized(); });
+                       }
                        if (remoteReminder_) {
                            if (state_.enabled && qtRemoteRemindersEnabled_)
                                remoteReminder_->configure(state_.origin, bearer());
@@ -1037,7 +1066,7 @@ void CloudSyncService::pollOperation(quint64 token)
     if (ruleSession_.isEmpty() || now - lastRulePoll_ > 60000)
         ruleSession_ = QUuid::createUuid().toString(QUuid::Id128);
     lastRulePoll_ = now;
-    if (automation_ && isCurrentCloudProfile()) {
+    if (automation_ && isCurrentCloudProfile() && !ProfileManager::instance().isTemporaryActive()) {
         QJsonArray hashes;
         const auto rules = Reminders::toJson(ProfileManager::instance().profile().reminderRules);
         for (const auto& value : rules) {
@@ -1054,6 +1083,14 @@ void CloudSyncService::pollOperation(quint64 token)
         telemetry.insert(QStringLiteral("screen_snapshots"), true);
     if (qtRemoteRemindersEnabled_)
         telemetry.insert(QStringLiteral("remote_reminders"), true);
+    if (qtScheduledProfilesEnabled_ && scheduledProfiles_) {
+        telemetry.insert(QStringLiteral("scheduled_profiles"), true);
+        if (const auto skew = scheduledProfiles_->clockSkewSeconds())
+            telemetry.insert(QStringLiteral("clock_skew_seconds"), *skew);
+        const auto active = scheduledProfiles_->activeTelemetry();
+        if (!active.isEmpty())
+            telemetry.insert(QStringLiteral("active_scheduled_profile"), active);
+    }
     if (qtPowerEnabled_ && CloudPower::supported()) {
         telemetry.insert(QStringLiteral("power_control"), true);
         if (!powerBootId_.isEmpty()) telemetry.insert(QStringLiteral("boot_id"), powerBootId_);
@@ -1094,6 +1131,14 @@ void CloudSyncService::pollOperation(quint64 token)
                        }
                        executeOperation(token, task);
                    });
+}
+
+void CloudSyncService::setScheduledProfiles(CloudScheduledProfiles* scheduled)
+{
+    scheduledProfiles_ = scheduled;
+    if (scheduledProfiles_) {
+        connect(scheduledProfiles_, &CloudScheduledProfiles::changed, this, &CloudSyncService::stateChanged);
+    }
 }
 
 void CloudSyncService::setUpdateService(UpdateService* updater, std::function<QString()> guard)
@@ -1304,7 +1349,8 @@ void CloudSyncService::executeOperation(quint64 token, const QJsonObject& task)
     const auto operation = task.value(QStringLiteral("operation")).toObject();
     const QString action = operation.value(QStringLiteral("action")).toString();
     if (action == QStringLiteral("run_rule")) {
-        if (!automation_ || !isCurrentCloudProfile() || ruleSession_.isEmpty() ||
+        if (!automation_ || !isCurrentCloudProfile() || ProfileManager::instance().isTemporaryActive() ||
+            ruleSession_.isEmpty() ||
             task.value(QStringLiteral("rule_session")).toString() != ruleSession_ ||
             task.value(QStringLiteral("profile_id")).toString() != CloudOperations::activeProfileId() ||
             QDateTime::currentMSecsSinceEpoch() - lastRulePoll_ > 30000)

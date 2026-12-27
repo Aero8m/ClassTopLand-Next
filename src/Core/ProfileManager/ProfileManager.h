@@ -2,7 +2,9 @@
 #define CLASSTOPLAND_NEXT_PROFILEMANAGER_H
 
 #include "../Model/Profile.h"
+#include <QDateTime>
 #include <QObject>
+#include <optional>
 
 class ProfileManager final : public QObject
 {
@@ -13,10 +15,35 @@ public:
     ProfileManager(const ProfileManager&) = delete;
     ProfileManager& operator=(const ProfileManager&) = delete;
 
-    Profile& profile() noexcept { return profile_; }
-    const Profile& profile() const noexcept { return profile_; }
+    Profile& profile() noexcept { return temporary_ ? temporary_->profile : profile_; }
+    const Profile& profile() const noexcept { return temporary_ ? temporary_->profile : profile_; }
+    const Profile& baselineProfile() const noexcept { return profile_; }
     const QString& filePath() const noexcept { return filePath_; }
     quint64 revision() const { return revision_; }
+    quint64 baselineRevision() const { return baselineRevision_; }
+
+    enum class TemporarySource {
+        Cloud,
+        Local
+    };
+    struct TemporaryProfile {
+        TemporarySource source = TemporarySource::Cloud;
+        QString id;
+        QString title;
+        QString rulesMode;
+        QString sha256;
+        QDateTime startsAtUtc;
+        QDateTime endsAtUtc;
+        Profile profile;
+    };
+    bool isTemporaryActive() const noexcept { return temporary_.has_value(); }
+    bool isCloudTemporaryActive() const noexcept
+    {
+        return temporary_.has_value() && temporary_->source == TemporarySource::Cloud;
+    }
+    std::optional<TemporaryProfile> temporaryProfile() const { return temporary_; }
+    void setTemporaryProfile(TemporaryProfile entry);
+    void clearTemporaryProfile();
 
     // A missing file means a new, empty profile. A malformed file is an error.
     // The supplied path is retained only when loading succeeds.
@@ -65,6 +92,7 @@ public:
 
 signals:
     void committed(quint64 revision);
+    void baselineCommitted(quint64 revision);
 private:
     ProfileManager() = default;
     bool writeProfile(const Profile& candidate, QString* error) const;
@@ -73,8 +101,10 @@ private:
     QString managedPath(const QString& id, QString* error) const;
 
     Profile profile_{};
+    std::optional<TemporaryProfile> temporary_;
     QString filePath_;
     quint64 revision_ = 0;
+    quint64 baselineRevision_ = 0;
 };
 
 #endif // CLASSTOPLAND_NEXT_PROFILEMANAGER_H

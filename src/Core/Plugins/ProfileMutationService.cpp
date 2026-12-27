@@ -52,7 +52,7 @@ ProfileMutationService::ProfileMutationService()
 QJsonObject ProfileMutationService::snapshot() const
 {
     auto &manager = ProfileManager::instance();
-    auto data = encoded(manager.profile());
+    auto data = encoded(manager.baselineProfile());
     // A profile reader should not receive command text or HTTP headers.
     QJsonArray reminders;
     for (const auto& value : data.value("reminderRules").toArray()) {
@@ -111,7 +111,7 @@ QJsonObject ProfileMutationService::apply(const QJsonObject &request, QJsonValue
         return Plugins::error(QStringLiteral("INVALID_ARGUMENT"),
                               QStringLiteral("operations 必须包含 1～64 个操作"));
     auto data = snapshot().value(QStringLiteral("profile")).toObject();
-    data.insert("reminderRules", Reminders::toJson(manager.profile().reminderRules));
+    data.insert("reminderRules", Reminders::toJson(manager.baselineProfile().reminderRules));
     QString message;
     auto invalid = [&]
     {

@@ -19,7 +19,10 @@
 #include "../ThemeManager/ThemeManager.h"
 #include "../Reminders/ReminderService.h"
 #include "../Automation/AutomationService.h"
+#include "../CloudSync/CloudScheduledProfiles.h"
 #include "../CloudSync/CloudSyncService.h"
+#include "../ScheduledProfiles/LocalScheduledProfiles.h"
+#include "../ScheduledProfiles/ScheduledProfileCoordinator.h"
 #include "../Update/UpdateService.h"
 #include "../WindowInterception/WindowInterceptionService.h"
 #include "../../Utils/UiAccess/UiAccess.h"
@@ -118,6 +121,23 @@ bool AppComposer::initInstances()
     if (createProfile && !ProfileManager::instance().save(&error)) {
         return showStartupError(QStringLiteral("默认档案保存失败：%1\n%2").arg(profilePath, error));
     }
+    // Load local and cached cloud scheduled profiles before CourseBar/reminders start
+    // so offline exam boots show the active schedule on frame 1 (Cloud > Local).
+    localScheduledProfiles_ = std::make_unique<LocalScheduledProfiles>(dataDirectory_);
+    QString localScheduleErr;
+    if (!localScheduledProfiles_->load(&localScheduleErr))
+        qCWarning(lcApp) << "Local scheduled profiles failed to load:" << localScheduleErr;
+    scheduledProfiles_ = std::make_unique<CloudScheduledProfiles>(dataDirectory_);
+    QString cloudScheduleErr;
+    if (!scheduledProfiles_->loadManifest(&cloudScheduleErr))
+        qCWarning(lcApp) << "Cloud scheduled profiles failed to load:" << cloudScheduleErr;
+    scheduledCoordinator_ = std::make_unique<ScheduledProfileCoordinator>(
+        localScheduledProfiles_.get(), scheduledProfiles_.get());
+    connect(scheduledProfiles_.get(), &CloudScheduledProfiles::changed,
+            scheduledCoordinator_.get(), [this] {
+                if (scheduledCoordinator_) scheduledCoordinator_->evaluate();
+            });
+    scheduledCoordinator_->evaluate();
     windowInterception_ = std::make_unique<WindowInterceptionService>();
     connect(windowInterception_.get(), &WindowInterceptionService::errorOccurred, this, [] {
         qCWarning(lcWindowInterception) << "Could not apply window interception";
@@ -167,16 +187,23 @@ bool AppComposer::initInstances()
             ConfigManager::instance().commit(candidate);
         }
     });
-    connect(&ProfileManager::instance(), &ProfileManager::committed, this, [this] {
-        // Refresh a clean editor synchronously, before another input event can create a stale draft.
+    connect(&ProfileManager::instance(), &ProfileManager::baselineCommitted, this, [this] {
+        // Refresh a clean editor synchronously against the baseline profile, never replacing drafts with a temporary exam overlay.
         if (profileEditorWindow_ && !profileEditorWindow_->session()->isDirty())
-            profileEditorWindow_->session()->reset(ProfileManager::instance().profile());
+            profileEditorWindow_->session()->reset(ProfileManager::instance().baselineProfile());
         else if (profileEditorWindow_)
-            profileEditorWindow_->session()->syncReminderRules(ProfileManager::instance().profile().reminderRules);
+            profileEditorWindow_->session()->syncReminderRules(ProfileManager::instance().baselineProfile().reminderRules);
         QTimer::singleShot(0, this, [this] {
             if (!initialized_) return;
-            if (profileEditorWindow_ && !profileEditorWindow_->session()->isDirty()) profileEditorWindow_->session()->reset(ProfileManager::instance().profile());
+            if (profileEditorWindow_ && !profileEditorWindow_->session()->isDirty())
+                profileEditorWindow_->session()->reset(ProfileManager::instance().baselineProfile());
             syncDateAdjustments(); if (settingsWindow_) settingsWindow_->refreshProfiles();
+        });
+    });
+    connect(&ProfileManager::instance(), &ProfileManager::committed, this, [this] {
+        QTimer::singleShot(0, this, [this] {
+            if (!initialized_) return;
+            syncDateAdjustments();
         });
     });
     connect(plugins_.get(), &PluginManager::profileWritten, this, [this](const QJsonArray& canceled) {
@@ -383,6 +410,17 @@ bool AppComposer::initInstances()
     }
     automation_->start(switched);
     cloud_->setAutomation(automation_.get());
+    cloud_->setScheduledProfiles(scheduledProfiles_.get());
+    connect(scheduledCoordinator_.get(), &ScheduledProfileCoordinator::transitionOccurred,
+            this, [this](ScheduledProfiles::Source source, const QString& message) {
+                const QString title = source == ScheduledProfiles::Source::Cloud
+                    ? tr("集控定时档案") : tr("本地定时档案");
+                if (trayIcon_) trayIcon_->showMessage(title, message, QSystemTrayIcon::Information);
+                if (settingsWindow_) settingsWindow_->refreshProfiles();
+            });
+    connect(scheduledCoordinator_.get(), &ScheduledProfileCoordinator::changed, this, [this] {
+        if (settingsWindow_) settingsWindow_->refreshProfiles();
+    });
     cloud_->start();
     cleanupDateOverrides();
     dateCleanupTimer_ = new QTimer(this);
@@ -425,6 +463,9 @@ void AppComposer::dropInstances()
     if (pluginUi_) pluginUi_->closeDialogs();
     if (plugins_) plugins_->stopAll();
     settingsWindow_.reset();
+    scheduledCoordinator_.reset();
+    scheduledProfiles_.reset();
+    localScheduledProfiles_.reset();
     update_.reset();
     agent_.reset();
     windowInterception_.reset();
@@ -798,7 +839,8 @@ void AppComposer::createSettingsWindow()
 {
     settingsWindow_ = std::make_unique<SettingsWindow>(
         windowInterception_.get(), componentRegistry_.get(), cloud_.get(),
-        [this] { return agentService(); }, update_.get(), automation_.get(), audio_.get());
+        [this] { return agentService(); }, update_.get(), automation_.get(), audio_.get(),
+        localScheduledProfiles_.get(), scheduledProfiles_.get(), scheduledCoordinator_.get());
     connect(settingsWindow_.get(), &SettingsWindow::profileEditorRequested, this, &AppComposer::showProfileEditorWindow);
     connect(settingsWindow_.get(), &SettingsWindow::onboardingRequested, this, &AppComposer::showOnboarding);
     connect(settingsWindow_.get(), &SettingsWindow::profileSwitchRequested, this, &AppComposer::switchProfile);
@@ -848,8 +890,8 @@ void AppComposer::showProfileEditorWindow()
         connect(profileEditorWindow_.get(), &ProfileEditWindow::profileSaved, this, [this] {
             courseBar->reloadProfile();
             refreshScheduleMenu();
-            if (swapWindow_) swapWindow_->refreshProfile(ProfileManager::instance().profile());
-            if (rescheduleWindow_) rescheduleWindow_->refreshProfile(ProfileManager::instance().profile());
+            if (swapWindow_) swapWindow_->refreshProfile(ProfileManager::instance().baselineProfile());
+            if (rescheduleWindow_) rescheduleWindow_->refreshProfile(ProfileManager::instance().baselineProfile());
             if (settingsWindow_) settingsWindow_->refreshProfiles();
         });
         connect(profileEditorWindow_.get(), &ProfileEditWindow::closed, this, [this] {
@@ -867,6 +909,7 @@ void AppComposer::refreshScheduleMenu()
 {
     if (!trayMenu_ || !courseBar) return;
     const auto& profile = std::as_const(ProfileManager::instance()).profile();
+    const auto temporary = ProfileManager::instance().temporaryProfile();
     QList<TaskbarTrayMenu::ScheduleChoice> choices;
     const int weekday = QDate::currentDate().dayOfWeek();
     for (const auto& week : profile.schedules) {
@@ -883,7 +926,15 @@ void AppComposer::refreshScheduleMenu()
         choices.append({week.id, week.name, detail});
     }
     trayMenu_->setScheduleChoices(choices, profile.activeWeekScheduleId);
-    trayMenu_->setScheduleStatus(courseBar->scheduleStatus(), courseBar->hasCourseViews());
+    QString status = courseBar->scheduleStatus();
+    if (temporary) {
+        const QString source = temporary->source == ProfileManager::TemporarySource::Local
+            ? tr("本地临时档案") : tr("集控临时档案");
+        const QString banner = tr("%1：%2（%3 自动恢复）")
+            .arg(source, temporary->title, temporary->endsAtUtc.toLocalTime().toString(QStringLiteral("MM-dd HH:mm")));
+        status = status.isEmpty() ? banner : banner + QStringLiteral(" · ") + status;
+    }
+    trayMenu_->setScheduleStatus(status, courseBar->hasCourseViews());
 }
 
 void AppComposer::showRescheduleWindow()
@@ -910,7 +961,7 @@ void AppComposer::showRescheduleWindow()
             syncDateAdjustments();
         });
     }
-    rescheduleWindow_->refreshProfile(ProfileManager::instance().profile());
+    rescheduleWindow_->refreshProfile(ProfileManager::instance().baselineProfile());
     if (!rescheduleWindowPositioned_) {
         auto* screen = trayMenu_ ? trayMenu_->screen() : QGuiApplication::primaryScreen();
         if (screen) {
@@ -956,7 +1007,7 @@ void AppComposer::showSwapWindow()
             syncDateAdjustments();
         });
     }
-    swapWindow_->refreshProfile(ProfileManager::instance().profile());
+    swapWindow_->refreshProfile(ProfileManager::instance().baselineProfile());
     if (!swapWindowPositioned_) {
         auto* screen = trayMenu_ ? trayMenu_->screen() : QGuiApplication::primaryScreen();
         if (screen) {
@@ -971,23 +1022,23 @@ void AppComposer::showSwapWindow()
 
 void AppComposer::syncDateAdjustments()
 {
-    const auto& profile = std::as_const(ProfileManager::instance()).profile();
-    if (profileEditorWindow_) profileEditorWindow_->session()->syncDateOverrides(profile.dateOverrides);
+    const auto& baseline = std::as_const(ProfileManager::instance()).baselineProfile();
+    if (profileEditorWindow_) profileEditorWindow_->session()->syncDateOverrides(baseline.dateOverrides);
     if (courseBar) courseBar->reloadProfile();
     refreshScheduleMenu();
-    if (swapWindow_) swapWindow_->refreshProfile(profile);
-    if (rescheduleWindow_) rescheduleWindow_->refreshProfile(profile);
+    if (swapWindow_) swapWindow_->refreshProfile(baseline);
+    if (rescheduleWindow_) rescheduleWindow_->refreshProfile(baseline);
 }
 
 void AppComposer::cleanupDateOverrides()
 {
     if (!initialized_ || shutdown_) return;
     auto& manager = ProfileManager::instance();
-    const auto previousCount = manager.profile().dateOverrides.size();
+    const auto previousCount = manager.baselineProfile().dateOverrides.size();
     const auto today = QDate::currentDate();
     QList<QDate> canceled;
     if (!manager.cleanPastDateOverrides(today, nullptr, &canceled)) return;
-    if (previousCount != manager.profile().dateOverrides.size() || lastCleanupDate_ != today) syncDateAdjustments();
+    if (previousCount != manager.baselineProfile().dateOverrides.size() || lastCleanupDate_ != today) syncDateAdjustments();
     lastCleanupDate_ = today;
     if (!canceled.isEmpty()) {
         QStringList dates;
@@ -1205,7 +1256,7 @@ void AppComposer::selectWeekSchedule(const QString& id)
 {
     if (!initialized_ || !trayMenu_ || !courseBar) return;
     auto& manager = ProfileManager::instance();
-    if (manager.profile().activeWeekScheduleId == id) return;
+    if (manager.baselineProfile().activeWeekScheduleId == id) return;
     QString error;
     if (!manager.selectWeekSchedule(id, &error)) {
         trayMenu_->showScheduleError(tr("切换失败：%1").arg(error));

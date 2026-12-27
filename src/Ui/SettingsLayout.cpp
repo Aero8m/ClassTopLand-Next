@@ -170,15 +170,35 @@ int SettingsRow::heightForWidth(int width) const
 void SettingsRow::arrange()
 {
     if (!editor_) return;
-    const bool narrow = width() < 160 + 20 + editorWidth_;
-    body_->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    // Before the first resize, width() is still Qt's default placeholder size;
+    // keep the normal horizontal layout until a real container width is known.
+    const bool narrow = laidOut_ && width() < 160 + 20 + editorWidth_;
+    const auto desired = narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
     // Stacking the labels above the editor lets narrow rows retain native minimum widths.
     const int minimum = narrow ? editorMinimumWidth_ : editorWidth_;
-    const int maximum = expanding_ ? editorMaximumWidth_ : qMax(minimum, qMin(editorWidth_, width()));
-    editor_->setMinimumWidth(minimum); editor_->setMaximumWidth(maximum);
-    editor_->setSizePolicy(expanding_ ? QSizePolicy::Expanding : QSizePolicy::Preferred, QSizePolicy::Fixed);
+    const int maximum = expanding_ ? editorMaximumWidth_
+        : laidOut_ ? qMax(minimum, qMin(editorWidth_, width())) : editorWidth_;
+    const QSizePolicy::Policy horizontal = expanding_ ? QSizePolicy::Expanding : QSizePolicy::Preferred;
+    const bool directionChanged = body_->direction() != desired;
+    const bool policyChanged = editor_->sizePolicy().horizontalPolicy() != horizontal
+        || editor_->sizePolicy().verticalPolicy() != QSizePolicy::Fixed;
+    const bool changed = directionChanged || editor_->minimumWidth() != minimum
+        || editor_->maximumWidth() != maximum || policyChanged;
+    if (!changed) return;
+    if (directionChanged) body_->setDirection(desired);
+    if (editor_->minimumWidth() != minimum) editor_->setMinimumWidth(minimum);
+    if (editor_->maximumWidth() != maximum) editor_->setMaximumWidth(maximum);
+    if (policyChanged) editor_->setSizePolicy(horizontal, QSizePolicy::Fixed);
+    body_->invalidate();
+    body_->activate();
+    if (directionChanged) updateGeometry();
 }
-void SettingsRow::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); arrange(); }
+void SettingsRow::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    laidOut_ = true;
+    arrange();
+}
 SettingsActions::SettingsActions(QWidget* parent) : QWidget(parent)
 {
     auto* body = new QVBoxLayout(this); body->setContentsMargins(0, 0, 0, 0); body->setSpacing(8);

@@ -458,7 +458,7 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
             const auto profileId = args.value(u"profile_id"_s).toString().trimmed();
             Profile candidate;
             if (profileId.isEmpty()) {
-                candidate = manager.profile();
+                candidate = manager.baselineProfile();
             } else if (!manager.readProfile(profileId, candidate, &error)) {
                 sendResult({}, error);
                 return;

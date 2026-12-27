@@ -18,6 +18,7 @@
 
 class QTimer;
 class CloudScreen;
+class CloudScheduledProfiles;
 class UpdateService;
 class CurlTransfer;
 class PluginManager;
@@ -46,6 +47,7 @@ public:
     void setPowerOperationGuard(std::function<QString()> guard) { powerOperationGuard_ = std::move(guard); }
     void setUpdateService(UpdateService* updater, std::function<QString()> guard);
     void setPluginManager(PluginManager* plugins);
+    void setScheduledProfiles(CloudScheduledProfiles* scheduled);
     bool setPluginInstallAllowed(bool allowed, QString* error = nullptr);
     bool recordUpdateHandoff(const QString& installerPath, QString* error);
     void reportRemoteReminderResult(const QString& deliveryId, const QString& status, const QString& reason = {});
@@ -139,6 +141,7 @@ private:
     CloudApi* api_;
     std::unique_ptr<CloudScreen> screen_;
     std::unique_ptr<CloudRemoteReminder> remoteReminder_;
+    QPointer<CloudScheduledProfiles> scheduledProfiles_;
     QTimer* timer_ = nullptr;
     Cloud::State state_;
     Cloud::Status status_ = Cloud::Status::Unbound;
@@ -168,6 +171,7 @@ private:
     bool qtUpdateEnabled_ = false;
     bool qtPluginInstallEnabled_ = false;
     bool qtRemoteRemindersEnabled_ = false;
+    bool qtScheduledProfilesEnabled_ = false;
     bool bootProbeStarted_ = false;
     QString powerBootId_;
     AutomationService* automation_ = nullptr;

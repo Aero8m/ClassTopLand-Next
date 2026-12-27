@@ -96,6 +96,12 @@ add_library(classtopland_core STATIC
         src/Core/ProfileManager/ProfileExchange.h
         src/Core/ProfileManager/ProfileManager.cpp
         src/Core/ProfileManager/ProfileManager.h
+        src/Core/ScheduledProfiles/ScheduledProfileTypes.cpp
+        src/Core/ScheduledProfiles/ScheduledProfileTypes.h
+        src/Core/ScheduledProfiles/LocalScheduledProfiles.cpp
+        src/Core/ScheduledProfiles/LocalScheduledProfiles.h
+        src/Core/ScheduledProfiles/ScheduledProfileCoordinator.cpp
+        src/Core/ScheduledProfiles/ScheduledProfileCoordinator.h
         src/ProfileEditWindow/ProfileEditSession.cpp
         src/ProfileEditWindow/ProfileEditSession.h)
 target_link_libraries(classtopland_core PUBLIC Qt6::Core PRIVATE yaml-cpp::yaml-cpp)
@@ -260,6 +266,8 @@ add_executable(ClassTopLand-Next
         src/Core/CloudSync/CloudPower.h
         src/Core/CloudSync/CloudRemoteReminder.cpp
         src/Core/CloudSync/CloudRemoteReminder.h
+        src/Core/CloudSync/CloudScheduledProfiles.cpp
+        src/Core/CloudSync/CloudScheduledProfiles.h
         src/Core/CloudSync/CloudScreen.cpp
         src/Core/CloudSync/CloudScreen.h
         src/Core/CloudSync/CloudStateStore.cpp
@@ -321,6 +329,8 @@ add_executable(ClassTopLand-Next
 
         src/SettingsWindow/SettingsWindow.cpp
         src/SettingsWindow/SettingsWindow.h
+        src/SettingsWindow/tabs/HomeSettingsTab.cpp
+        src/SettingsWindow/tabs/HomeSettingsTab.h
         src/SettingsWindow/tabs/AgentSettingsTab.cpp
         src/SettingsWindow/tabs/AgentSettingsTab.h
         src/Core/Update/CurlTransfer.cpp
@@ -339,6 +349,10 @@ add_executable(ClassTopLand-Next
         src/SettingsWindow/tabs/CourseBarSettingsTab.h
         src/SettingsWindow/tabs/ProfileSettingsTab.cpp
         src/SettingsWindow/tabs/ProfileSettingsTab.h
+        src/SettingsWindow/tabs/ScheduledProfileDialog.cpp
+        src/SettingsWindow/tabs/ScheduledProfileDialog.h
+        src/SettingsWindow/tabs/ScheduledProfilesSettingsTab.cpp
+        src/SettingsWindow/tabs/ScheduledProfilesSettingsTab.h
         src/SettingsWindow/tabs/WindowInterceptionSettingsTab.cpp
         src/SettingsWindow/tabs/WindowInterceptionSettingsTab.h
         src/SettingsWindow/tabs/PasswordProtectionSettingsTab.cpp
