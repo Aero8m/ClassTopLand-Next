@@ -1,6 +1,7 @@
 #ifndef CLASSTOPLAND_NEXT_CONFIG_H
 #define CLASSTOPLAND_NEXT_CONFIG_H
 #include<QString>
+#include<QStringList>
 #include"CourseBarConfig.h"
 #include "AppearanceConfig.h"
 #include "WindowInterceptionConfig.h"
@@ -29,6 +30,7 @@ struct Config
     TrayMenuConfig trayMenuConfig;
     PasswordProtectionConfig passwordProtectionConfig;
     bool automaticUpdates = false;
+    QStringList recentSettingsPages;
     QString switchedProfile;
 };
 #endif //CLASSTOPLAND_NEXT_CONFIG_H

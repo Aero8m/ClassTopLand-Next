@@ -1,8 +1,11 @@
 #include "SettingsWindow.h"
 #include "tabs/AgentSettingsTab.h"
+#include "../Core/ConfigManager/ConfigManager.h"
 #include "../Ui/UiWidgets.h"
 #include <QCloseEvent>
+#include <QDebug>
 #include <QDialog>
+#include <QTimer>
 #include "AboutDialog.h"
 #include "tabs/AppearanceSettingsTab.h"
 #include "tabs/CloudSettingsTab.h"
@@ -35,6 +38,11 @@ SettingsWindow::SettingsWindow(WindowInterceptionService* interception, CourseBa
       agent_(std::move(agent)), update_(update), interception_(interception)
 {
     AppUi::configureMainWindow(this, tr("设置"));
+    recentPages_ = ConfigManager::instance().config().recentSettingsPages;
+    recentPagesFlushTimer_ = new QTimer(this);
+    recentPagesFlushTimer_->setSingleShot(true);
+    recentPagesFlushTimer_->setInterval(2500);
+    connect(recentPagesFlushTimer_, &QTimer::timeout, this, &SettingsWindow::flushRecentPages);
     connect(this, &ElaWindow::closeButtonClicked, this, [this] { close(); });
     initUI(automation);
 }
@@ -52,8 +60,9 @@ void SettingsWindow::initUI(AutomationService* automation)
         deps.hasScheduledProfiles = localScheduled_ != nullptr;
         deps.hasAgent = static_cast<bool>(agent_);
         homeTab_ = new HomeSettingsTab(deps, host);
+        homeTab_->setRecentPages(recentPages_);
         connect(homeTab_, &HomeSettingsTab::navigateRequested, this, [this](const QString& pageId) {
-            pages_->showPage(pageId);
+            if (pages_->showPage(pageId)) recordPageVisit(pageId);
         });
         connect(homeTab_, &HomeSettingsTab::profileEditorRequested, this, &SettingsWindow::profileEditorRequested);
         connect(homeTab_, &HomeSettingsTab::onboardingRequested, this, &SettingsWindow::onboardingRequested);
@@ -68,8 +77,10 @@ void SettingsWindow::initUI(AutomationService* automation)
         connect(profileTab_, &ProfileSettingsTab::profileEditorRequested, this, &SettingsWindow::profileEditorRequested);
         connect(profileTab_, &ProfileSettingsTab::profileSwitchRequested, this, &SettingsWindow::profileSwitchRequested);
         connect(profileTab_, &ProfileSettingsTab::scheduleProfileRequested, this, [this](const QString& id) {
-            if (pages_->showPage(QStringLiteral("scheduledProfiles")) && scheduledProfilesTab_)
-                scheduledProfilesTab_->openCreateForProfile(id);
+            if (pages_->showPage(QStringLiteral("scheduledProfiles"))) {
+                recordPageVisit(QStringLiteral("scheduledProfiles"));
+                if (scheduledProfilesTab_) scheduledProfilesTab_->openCreateForProfile(id);
+            }
         });
         if (!pendingProfileError_.isEmpty())
             profileTab_->showError(std::exchange(pendingProfileError_, {}));
@@ -139,7 +150,10 @@ void SettingsWindow::initUI(AutomationService* automation)
     pages_->add(QStringLiteral("migration"), tr("数据迁移"), ElaIconType::ArrowRightArrowLeft, [this](QWidget* host) {
         migrationTab_ = new DataMigrationSettingsTab(host);
         connect(migrationTab_, &DataMigrationSettingsTab::profilesChanged, this, &SettingsWindow::refreshProfiles);
-        connect(migrationTab_, &DataMigrationSettingsTab::openProfiles, this, [this] { pages_->showPage(QStringLiteral("profiles")); });
+        connect(migrationTab_, &DataMigrationSettingsTab::openProfiles, this, [this] {
+            if (pages_->showPage(QStringLiteral("profiles")))
+                recordPageVisit(QStringLiteral("profiles"));
+        });
         connect(migrationTab_, &DataMigrationSettingsTab::profileSwitchRequested, this, &SettingsWindow::profileSwitchRequested);
         connect(migrationTab_, &DataMigrationSettingsTab::restoreRequested, this, &SettingsWindow::restoreRequested);
         return migrationTab_;
@@ -155,15 +169,56 @@ void SettingsWindow::initUI(AutomationService* automation)
     addFooterNode(tr("新手引导"), onboardingNodeKey_, 0, ElaIconType::Compass);
     addFooterNode(QStringLiteral("关于"), aboutNodeKey_, 0, ElaIconType::CircleInfo);
     connect(this, &ElaWindow::navigationNodeClicked, this,
-            [this](ElaNavigationType::NavigationNodeType, const QString& nodeKey) {
-        if (nodeKey == aboutNodeKey_) showAboutDialog();
-        if (nodeKey == onboardingNodeKey_) emit onboardingRequested();
+            [this](ElaNavigationType::NavigationNodeType nodeType, const QString& nodeKey) {
+        if (nodeKey == aboutNodeKey_) { showAboutDialog(); return; }
+        if (nodeKey == onboardingNodeKey_) { emit onboardingRequested(); return; }
+        if (nodeType != ElaNavigationType::PageNode) return;
+        // Wait for ElaWindow to finish switching the active page key before reading it.
+        QTimer::singleShot(0, this, [this] {
+            recordPageVisit(pages_->currentPage());
+        });
     });
+}
+
+void SettingsWindow::recordPageVisit(const QString& pageId)
+{
+    constexpr int maxRecentPages = 6;
+    const QString cleaned = pageId.trimmed();
+    if (cleaned.isEmpty() || cleaned == QStringLiteral("home")) return;
+    if (!recentPages_.isEmpty() && recentPages_.first() == cleaned) return;
+    recentPages_.removeAll(cleaned);
+    recentPages_.prepend(cleaned);
+    while (recentPages_.size() > maxRecentPages)
+        recentPages_.removeLast();
+    recentPagesDirty_ = true;
+    if (homeTab_) homeTab_->setRecentPages(recentPages_);
+    if (recentPagesFlushTimer_) recentPagesFlushTimer_->start();
+}
+
+void SettingsWindow::flushRecentPages()
+{
+    if (recentPagesFlushTimer_) recentPagesFlushTimer_->stop();
+    if (!recentPagesDirty_) return;
+    auto& manager = ConfigManager::instance();
+    if (manager.filePath().isEmpty()) return;
+    if (manager.config().recentSettingsPages == recentPages_) {
+        recentPagesDirty_ = false;
+        return;
+    }
+    Config candidate = manager.config();
+    candidate.recentSettingsPages = recentPages_;
+    QString error;
+    if (!manager.commit(candidate, &error)) {
+        qWarning() << "Failed to persist recent settings pages:" << error;
+        return;
+    }
+    recentPagesDirty_ = false;
 }
 
 void SettingsWindow::openAgentPage(const QString &draftSession)
 {
     if (!pages_->showPage(QStringLiteral("agent"))) return;
+    recordPageVisit(QStringLiteral("agent"));
     if (!draftSession.isEmpty()) agentTab_->openDraft(draftSession);
     else agentTab_->openProviders();
 }
@@ -270,7 +325,10 @@ bool SettingsWindow::hasPendingOperations() const
 void SettingsWindow::closeEvent(QCloseEvent* event)
 {
     ElaWindow::closeEvent(event);
-    if (event->isAccepted()) emit closed();
+    if (event->isAccepted()) {
+        flushRecentPages();
+        emit closed();
+    }
 }
 
 void SettingsWindow::showEvent(QShowEvent* event)

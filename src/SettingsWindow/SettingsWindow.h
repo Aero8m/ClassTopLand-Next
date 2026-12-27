@@ -1,6 +1,7 @@
 #ifndef CLASSTOPLAND_NEXT_SETTINGSWINDOW_H
 #define CLASSTOPLAND_NEXT_SETTINGSWINDOW_H
 #include"ElaWindow.h"
+#include <QStringList>
 #include <functional>
 #include <memory>
 
@@ -17,6 +18,7 @@ class AudioService;
 class AutomationService;
 namespace AppUi { class LazyPages; }
 class CourseBarComponentRegistry;
+class QTimer;
 class AboutDialog;
 class UpdateService;
 class CourseBarSettingsTab;
@@ -79,10 +81,15 @@ private:
     std::function<AgentService*()> agent_;
     UpdateService* update_ = nullptr;
     void initUI(AutomationService* automation);
+    void recordPageVisit(const QString& pageId);
+    void flushRecentPages();
     WindowInterceptionService* interception_ = nullptr;
     void showAboutDialog();
     QString aboutNodeKey_;
     QString onboardingNodeKey_;
+    QStringList recentPages_;
+    bool recentPagesDirty_ = false;
+    QTimer* recentPagesFlushTimer_ = nullptr;
     AboutDialog* aboutDialog_ = nullptr;
     QString pendingProfileError_;
     HomeSettingsTab* homeTab_ = nullptr;

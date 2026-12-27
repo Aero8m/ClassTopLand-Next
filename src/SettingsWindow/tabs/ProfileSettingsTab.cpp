@@ -4,7 +4,6 @@
 #include "../../Core/ProfileManager/ProfileExchange.h"
 
 #include <ElaComboBox.h>
-#include <ElaFlowLayout.h>
 #include <ElaLineEdit.h>
 #include <ElaMessageBar.h>
 #include <ElaPushButton.h>
@@ -19,8 +18,8 @@
 #include <QJsonParseError>
 #include <QTimer>
 #include <QDir>
-#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLayout>
 #include <QHash>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
@@ -180,6 +179,243 @@ bool confirmWithDetails(QWidget* parent, const QString& title, const QString& me
     dialog->widget(details);
     return AppUi::run(dialog);
 }
+
+class ProfileActionLayout final : public QLayout
+{
+public:
+    ProfileActionLayout(int spacing, int groupGap)
+        : spacing_(spacing), groupGap_(groupGap)
+    {
+        setContentsMargins(0, 0, 0, 0);
+    }
+
+    ~ProfileActionLayout() override
+    {
+        while (auto* item = ProfileActionLayout::takeAt(0))
+            delete item;
+    }
+
+    void addPrimaryWidget(QWidget* widget) { addGroupWidget(widget, primary_); }
+    void addSelectionWidget(QWidget* widget) { addGroupWidget(widget, selection_); }
+    void setDividerWidget(QWidget* widget)
+    {
+        if (!widget || dividerItem_) return;
+        addChildWidget(widget);
+        dividerItem_ = new QWidgetItem(widget);
+        items_.append(dividerItem_);
+    }
+
+    void addItem(QLayoutItem* item) override
+    {
+        items_.append(item);
+        primary_.append(item);
+    }
+
+    Qt::Orientations expandingDirections() const override { return {}; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return doLayout(QRect(0, 0, width, 0), true); }
+    int count() const override { return items_.size(); }
+    QLayoutItem* itemAt(int index) const override { return items_.value(index); }
+
+    QLayoutItem* takeAt(int index) override
+    {
+        if (index < 0 || index >= items_.size()) return nullptr;
+        QLayoutItem* item = items_.takeAt(index);
+        primary_.removeAll(item);
+        selection_.removeAll(item);
+        if (dividerItem_ == item) dividerItem_ = nullptr;
+        return item;
+    }
+
+    void setGeometry(const QRect& rect) override
+    {
+        QLayout::setGeometry(rect);
+        doLayout(rect, false);
+    }
+
+    QSize sizeHint() const override { return minimumSize(); }
+
+    QSize minimumSize() const override
+    {
+        QSize size;
+        for (const auto* group : {&primary_, &selection_}) {
+            for (const QLayoutItem* item : *group) {
+                if (!item->isEmpty())
+                    size = size.expandedTo(itemSize(item));
+            }
+        }
+        const QMargins margins = contentsMargins();
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+        return size;
+    }
+
+private:
+    static constexpr int kDividerWidth = 1;
+
+    static QSize itemSize(const QLayoutItem* item)
+    {
+        return item->sizeHint().expandedTo(item->minimumSize());
+    }
+
+    static void setItemGeometry(QLayoutItem* item, const QRect& target)
+    {
+        if (item->geometry() != target)
+            item->setGeometry(target);
+    }
+
+    static void hideDivider(QLayoutItem* dividerItem)
+    {
+        if (!dividerItem) return;
+        if (QWidget* widget = dividerItem->widget()) {
+            const QRect empty(0, 0, 0, 0);
+            if (widget->geometry() != empty)
+                widget->setGeometry(empty);
+        }
+    }
+
+    void addGroupWidget(QWidget* widget, QList<QLayoutItem*>& group)
+    {
+        addChildWidget(widget);
+        auto* item = new QWidgetItem(widget);
+        items_.append(item);
+        group.append(item);
+    }
+
+    int groupWidth(const QList<QLayoutItem*>& group) const
+    {
+        int width = 0;
+        int visible = 0;
+        for (const QLayoutItem* item : group) {
+            if (item->isEmpty()) continue;
+            if (visible > 0) width += spacing_;
+            width += itemSize(item).width();
+            ++visible;
+        }
+        return width;
+    }
+
+    int groupHeight(const QList<QLayoutItem*>& group) const
+    {
+        int height = 0;
+        for (const QLayoutItem* item : group) {
+            if (!item->isEmpty())
+                height = qMax(height, itemSize(item).height());
+        }
+        return height;
+    }
+
+    int layoutRow(const QList<QLayoutItem*>& group, int startX, int y, int rowHeight, bool testOnly,
+                  int extraWidth = 0) const
+    {
+        int visible = 0;
+        for (const QLayoutItem* item : group) {
+            if (!item->isEmpty()) ++visible;
+        }
+        const int bonusBase = visible > 0 ? extraWidth / visible : 0;
+        int bonusRem = visible > 0 ? extraWidth % visible : 0;
+        int x = startX;
+        for (QLayoutItem* item : group) {
+            if (item->isEmpty()) continue;
+            QSize size = itemSize(item);
+            if (extraWidth > 0) {
+                size.rwidth() += bonusBase + (bonusRem > 0 ? 1 : 0);
+                if (bonusRem > 0) --bonusRem;
+            }
+            if (!testOnly) {
+                const int offsetY = (rowHeight - size.height()) / 2;
+                setItemGeometry(item, QRect(QPoint(x, y + offsetY), size));
+            }
+            x += size.width() + spacing_;
+        }
+        return x;
+    }
+
+    int layoutFlowGroup(const QList<QLayoutItem*>& group, const QRect& area, int startY, bool testOnly) const
+    {
+        const int rightLimit = area.x() + area.width();
+        int y = startY;
+        QList<QLayoutItem*> line;
+        int x = area.x();
+        int lineHeight = 0;
+        bool hasItems = false;
+
+        auto flushLine = [&] {
+            if (line.isEmpty()) return;
+            layoutRow(line, area.x(), y, lineHeight, testOnly);
+            line.clear();
+        };
+
+        for (QLayoutItem* item : group) {
+            if (item->isEmpty()) continue;
+            hasItems = true;
+            const QSize size = itemSize(item);
+            if (!line.isEmpty() && x + size.width() > rightLimit) {
+                flushLine();
+                y += lineHeight + spacing_;
+                x = area.x();
+                lineHeight = 0;
+            }
+            line.append(item);
+            x += size.width() + spacing_;
+            lineHeight = qMax(lineHeight, size.height());
+        }
+        flushLine();
+        return hasItems ? y + lineHeight : startY;
+    }
+
+    int doLayout(const QRect& rect, bool testOnly) const
+    {
+        int left = 0, top = 0, right = 0, bottom = 0;
+        getContentsMargins(&left, &top, &right, &bottom);
+        const QRect area = rect.adjusted(left, top, -right, -bottom);
+        const int primaryW = groupWidth(primary_);
+        const int selectionW = groupWidth(selection_);
+        const bool hasBoth = primaryW > 0 && selectionW > 0;
+        const int gap = hasBoth ? (dividerItem_ ? groupGap_ : spacing_ * 2) : 0;
+
+        if (primaryW + gap + selectionW <= area.width()) {
+            const int rowHeight = qMax(groupHeight(primary_), groupHeight(selection_));
+            layoutRow(primary_, area.x(), area.y(), rowHeight, testOnly);
+            if (hasBoth && dividerItem_) {
+                if (!testOnly) {
+                    const int inset = qMin(6, qMax(0, (rowHeight - 16) / 2));
+                    const int dividerX = area.x() + primaryW + (groupGap_ - kDividerWidth) / 2;
+                    setItemGeometry(dividerItem_, QRect(dividerX, area.y() + inset,
+                                                        kDividerWidth, qMax(1, rowHeight - inset * 2)));
+                }
+            } else if (!testOnly) {
+                hideDivider(dividerItem_);
+            }
+            const int selectionX = area.x() + (primaryW > 0 ? primaryW + gap : 0);
+            layoutRow(selection_, selectionX, area.y(), rowHeight, testOnly);
+            return area.y() + rowHeight + bottom - rect.y();
+        }
+
+        if (!testOnly) hideDivider(dividerItem_);
+        const int alignExtra = (hasBoth && primaryW <= area.width() && selectionW <= area.width() &&
+                                selectionW > primaryW)
+            ? (selectionW - primaryW)
+            : 0;
+        int y = area.y();
+        if (alignExtra > 0) {
+            const int rowHeight = groupHeight(primary_);
+            layoutRow(primary_, area.x(), y, rowHeight, testOnly, alignExtra);
+            y += rowHeight;
+        } else {
+            y = layoutFlowGroup(primary_, area, y, testOnly);
+        }
+        if (hasBoth) y += spacing_;
+        y = layoutFlowGroup(selection_, area, y, testOnly);
+        return y + bottom - rect.y();
+    }
+
+    QList<QLayoutItem*> items_;
+    QList<QLayoutItem*> primary_;
+    QList<QLayoutItem*> selection_;
+    QLayoutItem* dividerItem_ = nullptr;
+    int spacing_;
+    int groupGap_;
+};
 }
 
 ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
@@ -187,34 +423,34 @@ ProfileSettingsTab::ProfileSettingsTab(QWidget* parent) : ElaScrollPage(parent)
     using namespace AppUi;
     auto* layout = page(this, tr("档案管理"));
     auto* controls = section(layout, tr("档案操作"));
-    auto* actions = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
-    actions->setIsAnimation(false);
-    add_ = button(tr("添加档案"), this, true);
-    edit_ = button(tr("编辑当前档案"), this);
+    auto* actionHost = controls->parentWidget();
+    auto* actions = new ProfileActionLayout(Metrics::ActionSpacing, Metrics::ActionSpacing * 2 + 9);
+    add_ = button(tr("添加档案"), actionHost, true);
+    import_ = button(tr("导入档案"), actionHost);
+    export_ = button(tr("导出档案"), actionHost);
+    edit_ = compactButton(tr("编辑当前档案"), actionHost);
+    switch_ = compactButton(tr("切换并重启"), actionHost);
+    schedule_ = compactButton(tr("设为定时档案…"), actionHost);
+    delete_ = compactButton(tr("删除"), actionHost);
+    import_->setToolTip(tr("支持 ClassTopLand Next、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES；导入为新档案"));
+    export_->setToolTip(tr("导出选中档案已保存的内容，支持 ClassTopLand Next、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES"));
     edit_->setToolTip(tr("其他档案需先切换后编辑"));
-    switch_ = button(tr("切换并重启"), this);
-    schedule_ = button(tr("设为定时档案…"), this);
     schedule_->setToolTip(tr("为选中档案预设自动生效时段（不依赖集控）"));
-    delete_ = button(tr("删除"), this);
     add_->setObjectName(QStringLiteral("addProfile"));
+    import_->setObjectName(QStringLiteral("importProfile"));
+    export_->setObjectName(QStringLiteral("exportProfile"));
     edit_->setObjectName(QStringLiteral("editCurrentProfile"));
     switch_->setObjectName(QStringLiteral("switchProfile"));
     schedule_->setObjectName(QStringLiteral("scheduleProfile"));
     delete_->setObjectName(QStringLiteral("deleteProfile"));
-    for (auto* action : {add_, edit_, switch_, schedule_, delete_}) actions->addWidget(action);
+    for (auto* action : {add_, import_, export_}) actions->addPrimaryWidget(action);
+    auto* actionDivider = divider(Qt::Vertical, actionHost);
+    actionDivider->setMinimumSize(0, 0);
+    actionDivider->setMaximumSize(1, QWIDGETSIZE_MAX);
+    actionDivider->setGeometry(0, 0, 0, 0);
+    actions->setDividerWidget(actionDivider);
+    for (auto* action : {edit_, switch_, schedule_, delete_}) actions->addSelectionWidget(action);
     controls->addLayout(actions);
-    auto* exchangeActions = new QHBoxLayout;
-    exchangeActions->setSpacing(Metrics::ActionSpacing);
-    import_ = button(tr("导入档案"), this);
-    export_ = button(tr("导出档案"), this);
-    import_->setToolTip(tr("支持 ClassTopLand Next、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES；导入为新档案"));
-    export_->setToolTip(tr("导出选中档案已保存的内容，支持 ClassTopLand Next、旧版课表、ClassIsland、Class Widgets 1/2 和 CSES"));
-    import_->setObjectName(QStringLiteral("importProfile"));
-    export_->setObjectName(QStringLiteral("exportProfile"));
-    exchangeActions->addWidget(import_);
-    exchangeActions->addWidget(export_);
-    exchangeActions->addStretch();
-    controls->addLayout(exchangeActions);
     auto* listSection = section(layout, tr("档案列表"));
     table_ = table(listSection, {tr("档案名称"), tr("文件名"), tr("状态")}, model_);
     table_->setObjectName(QStringLiteral("profileList"));

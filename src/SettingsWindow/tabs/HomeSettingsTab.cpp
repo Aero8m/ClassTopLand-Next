@@ -43,12 +43,11 @@
 #include <utility>
 
 namespace {
-constexpr int GridSpacing = 12;
-constexpr int ThreeColumnThreshold = 860;
-constexpr int CardIconBoxSize = 36;
-constexpr int CardIconGlyphSize = 18;
-constexpr int StepIconBoxSize = 32;
-constexpr int StepIconGlyphSize = 16;
+constexpr int MaxRecommendedCount = 4;
+constexpr int CardGridSpacing = 16;
+constexpr int TwoColumnThreshold = 820;
+constexpr int RowIconBoxSize = 34;
+constexpr int RowIconGlyphSize = 17;
 
 QString themeModeLabel(AppearanceThemeMode mode)
 {
@@ -104,6 +103,13 @@ bool hasAnyScheduledClass(const Profile& profile, int& weekCount, int& classCoun
             classCount += static_cast<int>(day.classes.size());
     }
     return weekCount > 0 && classCount > 0;
+}
+
+void setTranslucentLabelColor(ElaText* label, const QColor& color)
+{
+    if (!label) return;
+    label->setStyleSheet(QStringLiteral("QLabel { background-color: transparent; color: %1; }")
+                             .arg(color.name(QColor::HexArgb)));
 }
 } // namespace
 
@@ -189,25 +195,29 @@ private:
     int glyphSize_;
 };
 
-class QuickEntryCard final : public ElaScrollPageArea
+class HomeListRow final : public ElaScrollPageArea
 {
     Q_OBJECT
 public:
-    QuickEntryCard(ElaIconType::IconName icon, const QString& title, QWidget* parent = nullptr)
-        : ElaScrollPageArea(parent)
+    explicit HomeListRow(ElaIconType::IconName icon, const QString& title, bool interactive, QWidget* parent = nullptr)
+        : ElaScrollPageArea(parent), interactive_(interactive)
     {
-        AppUi::configureCard(this);
+        setBorderRadius(AppUi::Metrics::ControlRadius);
+        setMinimumHeight(56);
+        setMaximumHeight(QWIDGETSIZE_MAX);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::StrongFocus);
+        if (interactive_) {
+            setCursor(Qt::PointingHandCursor);
+            setFocusPolicy(Qt::StrongFocus);
+        }
         setAccessibleName(title);
 
         auto* row = new QHBoxLayout(this);
-        row->setContentsMargins(14, 12, 14, 12);
+        row->setContentsMargins(10, 9, 10, 9);
         row->setSpacing(12);
 
-        auto* badge = new IconBadge(icon, CardIconBoxSize, CardIconGlyphSize, this);
-        row->addWidget(badge, 0, Qt::AlignVCenter);
+        badge_ = new IconBadge(icon, RowIconBoxSize, RowIconGlyphSize, this);
+        row->addWidget(badge_, 0, Qt::AlignVCenter);
 
         auto* labels = new QVBoxLayout;
         labels->setContentsMargins(0, 0, 0, 0);
@@ -219,20 +229,28 @@ public:
         title_->setFont(font);
         title_->setAttribute(Qt::WA_TransparentForMouseEvents);
         subtitle_ = AppUi::caption({}, this);
+        subtitle_->setWordWrap(true);
         subtitle_->setAttribute(Qt::WA_TransparentForMouseEvents);
         labels->addWidget(title_);
         labels->addWidget(subtitle_);
         row->addLayout(labels, 1);
 
-        chevron_ = new ElaText(this);
-        chevron_->setElaIcon(ElaIconType::ChevronRight);
-        chevron_->setTextPixelSize(12);
-        chevron_->setFixedSize(16, 16);
-        chevron_->setAlignment(Qt::AlignCenter);
-        chevron_->setAttribute(Qt::WA_TransparentForMouseEvents);
-        row->addWidget(chevron_, 0, Qt::AlignVCenter);
+        if (interactive_) {
+            chevron_ = new ElaText(this);
+            chevron_->setElaIcon(ElaIconType::ChevronRight);
+            chevron_->setTextPixelSize(12);
+            chevron_->setFixedSize(16, 16);
+            chevron_->setAlignment(Qt::AlignCenter);
+            chevron_->setAttribute(Qt::WA_TransparentForMouseEvents);
+            row->addWidget(chevron_, 0, Qt::AlignVCenter);
+            applyChevronColor();
+        } else {
+            trailingLayout_ = new QHBoxLayout;
+            trailingLayout_->setContentsMargins(0, 0, 0, 0);
+            trailingLayout_->setSpacing(AppUi::Metrics::ActionSpacing);
+            row->addLayout(trailingLayout_, 0);
+        }
 
-        applyChevronColor();
         connect(eTheme, &ElaTheme::themeModeChanged, this, [this] {
             applyChevronColor();
             update();
@@ -242,12 +260,42 @@ public:
         });
     }
 
-    void setSubtitle(const QString& value)
+    void setTrailingWidget(QWidget* widget)
     {
-        if (subtitle_->text() == value) return;
-        subtitle_->setText(value);
-        setToolTip(value.isEmpty() ? title_->text() : QStringLiteral("%1\n%2").arg(title_->text(), value));
+        if (!trailingLayout_ || !widget) return;
+        trailingLayout_->addWidget(widget, 0, Qt::AlignVCenter);
+    }
+
+    void setEntry(ElaIconType::IconName icon, const QString& title, const QString& subtitle,
+                  IconBadge::Tone tone = IconBadge::Tone::Accent)
+    {
+        badge_->setIcon(icon);
+        badge_->setTone(tone);
+        if (title_->text() != title) {
+            title_->setText(title);
+            setAccessibleName(title);
+        }
+        if (subtitle_->text() != subtitle) {
+            subtitle_->setText(subtitle);
+            subtitle_->setVisible(!subtitle.isEmpty());
+        }
+        setToolTip(subtitle.isEmpty() ? title : QStringLiteral("%1\n%2").arg(title, subtitle));
         updateGeometry();
+    }
+
+    void setSubtitle(const QString& subtitle)
+    {
+        if (subtitle_->text() == subtitle) return;
+        subtitle_->setText(subtitle);
+        subtitle_->setVisible(!subtitle.isEmpty());
+        setToolTip(subtitle.isEmpty() ? title_->text() : QStringLiteral("%1\n%2").arg(title_->text(), subtitle));
+        updateGeometry();
+    }
+
+    void setStatusVisual(ElaIconType::IconName icon, IconBadge::Tone tone)
+    {
+        badge_->setIcon(icon);
+        badge_->setTone(tone);
     }
 
 signals:
@@ -256,22 +304,26 @@ signals:
 protected:
     void enterEvent(QEnterEvent* event) override
     {
-        hovered_ = true;
-        update();
+        if (interactive_) {
+            hovered_ = true;
+            update();
+        }
         ElaScrollPageArea::enterEvent(event);
     }
 
     void leaveEvent(QEvent* event) override
     {
-        hovered_ = false;
-        pressed_ = false;
-        update();
+        if (interactive_) {
+            hovered_ = false;
+            pressed_ = false;
+            update();
+        }
         ElaScrollPageArea::leaveEvent(event);
     }
 
     void mousePressEvent(QMouseEvent* event) override
     {
-        if (event->button() == Qt::LeftButton) {
+        if (interactive_ && event->button() == Qt::LeftButton) {
             pressed_ = true;
             update();
             event->accept();
@@ -282,7 +334,7 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
-        if (event->button() == Qt::LeftButton && pressed_) {
+        if (interactive_ && event->button() == Qt::LeftButton && pressed_) {
             pressed_ = false;
             update();
             if (rect().contains(event->position().toPoint()) && isEnabled())
@@ -295,7 +347,8 @@ protected:
 
     void keyPressEvent(QKeyEvent* event) override
     {
-        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) &&
+        if (interactive_ &&
+            (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) &&
             isEnabled()) {
             emit clicked();
             event->accept();
@@ -306,26 +359,28 @@ protected:
 
     void focusInEvent(QFocusEvent* event) override
     {
-        update();
+        if (interactive_) update();
         ElaScrollPageArea::focusInEvent(event);
     }
 
     void focusOutEvent(QFocusEvent* event) override
     {
-        update();
+        if (interactive_) update();
         ElaScrollPageArea::focusOutEvent(event);
     }
 
-    void paintEvent(QPaintEvent* event) override
+    void paintEvent(QPaintEvent*) override
     {
-        ElaScrollPageArea::paintEvent(event);
+        if (!interactive_ || (!hovered_ && !pressed_ && !hasFocus()))
+            return;
         const auto mode = eTheme->getThemeMode();
-        const QRectF surface = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        const QRectF surface = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        if (pressed_ || hovered_) {
+        if (hovered_ || pressed_) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(pressed_ ? ElaThemeColor(mode, BasicPressAlpha) : ElaThemeColor(mode, BasicHoverAlpha));
+            painter.setBrush(pressed_ ? ElaThemeColor(mode, BasicPressAlpha)
+                                      : ElaThemeColor(mode, BasicHoverAlpha));
             painter.drawRoundedRect(surface, getBorderRadius(), getBorderRadius());
         }
         if (hasFocus()) {
@@ -340,91 +395,168 @@ protected:
 private:
     void applyChevronColor()
     {
+        if (!chevron_) return;
         const QColor color = eTheme->getThemeColor(eTheme->getThemeMode(), ElaThemeType::BasicDetailsText);
-        chevron_->setStyleSheet(QStringLiteral("QLabel { background-color: transparent; color: %1; }")
-                                    .arg(color.name(QColor::HexArgb)));
+        setTranslucentLabelColor(chevron_, color);
     }
 
+    bool interactive_ = true;
+    IconBadge* badge_ = nullptr;
     ElaText* title_ = nullptr;
     ElaText* subtitle_ = nullptr;
     ElaText* chevron_ = nullptr;
+    QHBoxLayout* trailingLayout_ = nullptr;
     bool hovered_ = false;
     bool pressed_ = false;
 };
-
-class ResponsiveActionRow final : public QWidget
-{
-public:
-    ResponsiveActionRow(QWidget* leading, QWidget* content, QWidget* actions, int stackThreshold, QWidget* parent = nullptr)
-        : QWidget(parent), leading_(leading), content_(content), actions_(actions), stackThreshold_(stackThreshold)
-    {
-        outer_ = new QHBoxLayout(this);
-        outer_->setContentsMargins(0, 4, 0, 4);
-        outer_->setSpacing(12);
-        if (leading_) outer_->addWidget(leading_, 0, Qt::AlignVCenter);
-
-        body_ = new QBoxLayout(QBoxLayout::LeftToRight);
-        body_->setContentsMargins(0, 0, 0, 0);
-        body_->setSpacing(12);
-        body_->addWidget(content_, 1, Qt::AlignVCenter);
-        if (actions_) {
-            actions_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-            body_->addWidget(actions_, 0, Qt::AlignVCenter | Qt::AlignRight);
-        }
-        outer_->addLayout(body_, 1);
-    }
-
-protected:
-    void resizeEvent(QResizeEvent* event) override
-    {
-        QWidget::resizeEvent(event);
-        updateDirection(event->size().width());
-    }
-
-private:
-    void updateDirection(int currentWidth)
-    {
-        if (!actions_) return;
-        const bool narrow = currentWidth > 0 && currentWidth < stackThreshold_;
-        const auto desired = narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
-        if (body_->direction() == desired) return;
-        body_->setDirection(desired);
-        body_->setAlignment(actions_, narrow ? Qt::AlignLeft | Qt::AlignVCenter
-                                             : Qt::AlignRight | Qt::AlignVCenter);
-        if (leading_) outer_->setAlignment(leading_, narrow ? Qt::AlignTop : Qt::AlignVCenter);
-        body_->invalidate();
-        body_->activate();
-        updateGeometry();
-    }
-
-    QWidget* leading_ = nullptr;
-    QWidget* content_ = nullptr;
-    QWidget* actions_ = nullptr;
-    QHBoxLayout* outer_ = nullptr;
-    QBoxLayout* body_ = nullptr;
-    int stackThreshold_ = 620;
-};
 } // namespace HomeSettingsDetail
 
+using HomeSettingsDetail::HomeListRow;
 using HomeSettingsDetail::IconBadge;
-using HomeSettingsDetail::QuickEntryCard;
-using HomeSettingsDetail::ResponsiveActionRow;
 
 HomeSettingsTab::HomeSettingsTab(const Dependencies& deps, QWidget* parent)
     : ElaScrollPage(parent), deps_(deps)
 {
     setObjectName(QStringLiteral("homeSettingsTab"));
-    pageLayout_ = AppUi::page(this, {});
-    pageLayout_->setSpacing(AppUi::Metrics::PageSpacing);
+    auto* body = AppUi::page(this, {});
+    body->setSpacing(AppUi::Metrics::PageSpacing);
 
-    buildOverview(pageLayout_);
-    guideTopIndex_ = pageLayout_->count();
-    buildGuide(pageLayout_);
-    buildEntries(pageLayout_);
-    pageLayout_->addStretch();
+    buildCatalog();
+    buildOverview(body);
+
+    cardsGrid_ = new QGridLayout;
+    cardsGrid_->setContentsMargins(0, 0, 0, 0);
+    cardsGrid_->setHorizontalSpacing(CardGridSpacing);
+    cardsGrid_->setVerticalSpacing(CardGridSpacing);
+    buildRecommendedCard();
+    buildStartCard();
+    body->addLayout(cardsGrid_);
+    body->addStretch(1);
 
     bindSignals();
     refresh();
+}
+
+void HomeSettingsTab::buildCatalog()
+{
+    catalog_.clear();
+    catalog_.append({QStringLiteral("courseBar"), tr("课程条"), ElaIconType::List,
+                     {tr("显示与隐藏"), tr("高度与间距"), tr("组件与布局"), tr("增强置顶"), tr("外观预设"), tr("通知外观")},
+                     [] {
+        const auto& bar = ConfigManager::instance().config().courseBarConfig;
+        if (!bar.enable) return HomeSettingsTab::tr("已关闭");
+        QString summary = HomeSettingsTab::tr("已开启 · 高度 %1px").arg(bar.height);
+        if (bar.uiAccessEnabled) summary += HomeSettingsTab::tr(" · 增强置顶");
+        return summary;
+    }});
+    catalog_.append({QStringLiteral("reminders"), tr("提醒"), ElaIconType::Bell,
+                     {tr("上课 / 下课提醒"), tr("课前提醒"), tr("提示音"), tr("语音朗读"), tr("语音缓存")},
+                     [] {
+        const auto& r = ConfigManager::instance().config().reminderConfig;
+        if (!r.enable) return HomeSettingsTab::tr("已关闭");
+        return HomeSettingsTab::tr("已开启 · 课前 %1 分钟").arg(r.advanceMinutes);
+    }});
+    catalog_.append({QStringLiteral("profiles"), tr("档案管理"), ElaIconType::FileLines,
+                     {tr("新建与切换档案"), tr("导入课表"), tr("导出课表")},
+                     [] {
+        const QString name = ProfileManager::instance().profile().name.trimmed();
+        return HomeSettingsTab::tr("当前：%1").arg(name.isEmpty() ? HomeSettingsTab::tr("未命名档案") : name);
+    }});
+    catalog_.append({QStringLiteral("appearance"), tr("外观"), ElaIconType::Palette,
+                     {tr("主题色"), tr("深浅模式"), tr("浅色 / 深色"), tr("窗口效果")},
+                     [] {
+        const auto& theme = ThemeManager::instance();
+        return QStringLiteral("%1 · %2").arg(themeModeLabel(theme.themeMode()),
+                                             windowEffectLabel(theme.windowEffect()));
+    }});
+    if (deps_.hasScheduledProfiles) {
+        catalog_.append({QStringLiteral("scheduledProfiles"), tr("定时档案"), ElaIconType::CalendarClock,
+                         {tr("临时课表切换")},
+                         [this] {
+            if (deps_.scheduledCoordinator) {
+                if (const auto info = deps_.scheduledCoordinator->activeInfo()) {
+                    const QString src = info->source == ScheduledProfiles::Source::Cloud
+                        ? HomeSettingsTab::tr("云端")
+                        : HomeSettingsTab::tr("本地");
+                    return HomeSettingsTab::tr("生效中（%1）：%2").arg(src, info->title);
+                }
+            }
+            return HomeSettingsTab::tr("暂无生效中的临时档案");
+        }});
+    }
+    catalog_.append({QStringLiteral("countdown"), tr("桌面倒计时"), ElaIconType::Clock,
+                     {tr("考试目标日期"), tr("位置与缩放"), tr("显示屏")},
+                     [] {
+        const auto& c = ConfigManager::instance().config().desktopCountdownConfig;
+        if (!c.enable) return HomeSettingsTab::tr("已关闭");
+        const QString tag = c.labelTag.trimmed();
+        return tag.isEmpty() ? HomeSettingsTab::tr("已开启")
+                             : HomeSettingsTab::tr("已开启（%1）").arg(tag);
+    }});
+    catalog_.append({QStringLiteral("automation"), tr("自动化"), ElaIconType::Bolt,
+                     {tr("自动化规则"), tr("条件与动作")},
+                     [] {
+        const auto& rules = ProfileManager::instance().profile().reminderRules;
+        if (rules.isEmpty()) return HomeSettingsTab::tr("暂无规则");
+        const auto enabled = std::count_if(rules.cbegin(), rules.cend(),
+                                           [](const ReminderRule& rule) { return rule.enabled; });
+        return HomeSettingsTab::tr("%1 条规则（%2 条启用）").arg(rules.size()).arg(enabled);
+    }});
+    if (deps_.interception) {
+        catalog_.append({QStringLiteral("interception"), tr("窗口拦截"), ElaIconType::Shield,
+                         {tr("自动隐藏规则")},
+                         [this] {
+            const auto& rules = deps_.interception->rules();
+            if (rules.isEmpty()) return HomeSettingsTab::tr("暂无规则");
+            const auto enabled = std::count_if(rules.cbegin(), rules.cend(),
+                                               [](const WindowInterceptionRule& rule) { return rule.enabled; });
+            return HomeSettingsTab::tr("%1 条规则（%2 条启用）").arg(rules.size()).arg(enabled);
+        }});
+    }
+    catalog_.append({QStringLiteral("passwordProtection"), tr("密码保护"), ElaIconType::Lock,
+                     {tr("锁定与解锁")},
+                     [] {
+        return ConfigManager::instance().config().passwordProtectionConfig.enabled
+            ? HomeSettingsTab::tr("已开启")
+            : HomeSettingsTab::tr("未开启");
+    }});
+    if (deps_.cloud) {
+        catalog_.append({QStringLiteral("cloud"), tr("集控"), ElaIconType::Cloud,
+                         {tr("配对码"), tr("服务器与同步"), tr("静默安装插件")},
+                         [this] {
+            return cloudStatusLabel(deps_.cloud->snapshot().status);
+        }});
+    }
+    if (deps_.hasAgent) {
+        catalog_.append({QStringLiteral("agent"), tr("AI Agent"), ElaIconType::Robot,
+                         {tr("模型供应商"), tr("API Key")},
+                         [] {
+            return HomeSettingsTab::tr("管理模型供应商与工具权限");
+        }});
+    }
+    catalog_.append({QStringLiteral("migration"), tr("数据迁移"), ElaIconType::ArrowRightArrowLeft,
+                     {tr("导出加密备份"), tr("恢复备份")},
+                     [] {
+        return HomeSettingsTab::tr("导出加密备份或恢复全部数据");
+    }});
+    if (deps_.update) {
+        catalog_.append({QStringLiteral("update"), tr("更新"), ElaIconType::ArrowRotateRight,
+                         {tr("检查更新"), tr("自动更新")},
+                         [this] {
+            using State = UpdateService::State;
+            switch (deps_.update->state()) {
+            case State::Checking: return HomeSettingsTab::tr("正在检查更新…");
+            case State::Available: return HomeSettingsTab::tr("发现新版本 #%1").arg(deps_.update->availableBuild());
+            case State::Downloading: return HomeSettingsTab::tr("正在下载 %1%").arg(deps_.update->percent());
+            case State::Ready: return HomeSettingsTab::tr("新版本已就绪，待安装");
+            case State::Preparing: return HomeSettingsTab::tr("正在准备安装…");
+            case State::Current: return HomeSettingsTab::tr("已是最新版本");
+            case State::Failed: return HomeSettingsTab::tr("检查或下载失败");
+            case State::Idle: break;
+            }
+            return versionLabel();
+        }});
+    }
 }
 
 void HomeSettingsTab::buildOverview(QVBoxLayout* layout)
@@ -448,7 +580,7 @@ void HomeSettingsTab::buildOverview(QVBoxLayout* layout)
     auto* textCol = new QVBoxLayout;
     textCol->setContentsMargins(0, 0, 0, 0);
     textCol->setSpacing(4);
-    auto* heading = AppUi::text(tr("设置主页"), area, 22);
+    auto* heading = AppUi::text(tr("主页"), area, 22);
     auto headingFont = heading->font();
     headingFont.setWeight(QFont::Medium);
     heading->setFont(headingFont);
@@ -471,6 +603,17 @@ void HomeSettingsTab::buildOverview(QVBoxLayout* layout)
     searchBox_->setMinimumWidth(220);
     searchBox_->setMaximumWidth(QWIDGETSIZE_MAX);
     searchBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+    for (const auto& entry : catalog_) {
+        searchBox_->addSuggestion(entry.icon, entry.title, {{QStringLiteral("pageId"), entry.pageId}});
+        for (const QString& item : entry.searchItems) {
+            const QString display = item.contains(entry.title, Qt::CaseInsensitive)
+                ? item
+                : tr("%1（%2）").arg(item, entry.title);
+            searchBox_->addSuggestion(entry.icon, display, {{QStringLiteral("pageId"), entry.pageId}});
+        }
+    }
+
     connect(searchBox_, &ElaSuggestBox::suggestionClicked, this, [this](const ElaSuggestBox::SuggestData& data) {
         const QString pageId = data.getSuggestData().value(QStringLiteral("pageId")).toString();
         if (!pageId.isEmpty())
@@ -487,360 +630,127 @@ void HomeSettingsTab::buildOverview(QVBoxLayout* layout)
     layout->addWidget(area);
 }
 
-void HomeSettingsTab::buildGuide(QVBoxLayout* layout)
+void HomeSettingsTab::buildRecommendedCard()
 {
-    guideCard_ = new ElaScrollPageArea(this);
-    guideCard_->setObjectName(QStringLiteral("homeGuideCard"));
-    AppUi::configureCard(static_cast<ElaScrollPageArea*>(guideCard_));
-    auto* outer = new QVBoxLayout(guideCard_);
-    AppUi::configureCardLayout(outer);
+    auto* area = new ElaScrollPageArea(this);
+    area->setObjectName(QStringLiteral("homeRecommendedCard"));
+    AppUi::configureCard(area);
+    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    // Compact banner shown when core schedule setup is done (or manually collapsed).
-    guideCompactBody_ = new QWidget(guideCard_);
-    auto* compactRow = new QHBoxLayout(guideCompactBody_);
-    compactRow->setContentsMargins(0, 0, 0, 0);
-    compactRow->setSpacing(12);
-    compactRow->addWidget(new IconBadge(ElaIconType::CircleCheck, StepIconBoxSize, StepIconGlyphSize, guideCompactBody_),
-                          0, Qt::AlignVCenter);
-    static_cast<IconBadge*>(compactRow->itemAt(0)->widget())->setTone(IconBadge::Tone::Success);
+    auto* layout = new QVBoxLayout(area);
+    layout->setContentsMargins(AppUi::Metrics::CardHorizontalPadding, AppUi::Metrics::CardVerticalPadding,
+                               AppUi::Metrics::CardHorizontalPadding, 10);
+    layout->setSpacing(6);
 
-    guideCompactSummary_ = AppUi::text({}, guideCompactBody_, AppUi::Metrics::BodyTextSize);
-    guideCompactSummary_->setObjectName(QStringLiteral("homeGuideCompactSummary"));
-    compactRow->addWidget(guideCompactSummary_, 1, Qt::AlignVCenter);
-
-    auto* compactActions = new QHBoxLayout;
-    compactActions->setSpacing(AppUi::Metrics::ActionSpacing);
-    auto* expandBtn = AppUi::compactButton(tr("展开指南"), guideCompactBody_);
-    expandBtn->setObjectName(QStringLiteral("homeGuideExpand"));
-    connect(expandBtn, &ElaPushButton::clicked, this, [this] {
-        manualGuideExpanded_ = true;
-        refreshGuide();
-    });
-    compactActions->addWidget(expandBtn);
-    compactRow->addLayout(compactActions);
-    outer->addWidget(guideCompactBody_);
-
-    // Expanded checklist for new users (or when manually expanded).
-    guideExpandedBody_ = new QWidget(guideCard_);
-    auto* body = new QVBoxLayout(guideExpandedBody_);
-    body->setContentsMargins(0, 0, 0, 0);
-    body->setSpacing(AppUi::Metrics::CardSpacing);
-
-    auto* headerRow = new QHBoxLayout;
-    headerRow->setSpacing(12);
-    auto* title = AppUi::text(tr("快速上手"), guideExpandedBody_, AppUi::Metrics::SectionTitleSize);
-    title->setWordWrap(false);
-    title->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    auto* header = new QVBoxLayout;
+    header->setContentsMargins(4, 0, 4, 6);
+    header->setSpacing(3);
+    auto* title = AppUi::text(tr("推荐设置"), area, AppUi::Metrics::SectionTitleSize);
     auto titleFont = title->font();
     titleFont.setWeight(QFont::Medium);
     title->setFont(titleFont);
-    headerRow->addWidget(title, 0, Qt::AlignVCenter);
+    header->addWidget(title);
+    header->addWidget(AppUi::caption(tr("最近使用和常用设置"), area));
+    layout->addLayout(header);
 
-    guideProgressLabel_ = AppUi::caption({}, guideExpandedBody_);
-    guideProgressLabel_->setObjectName(QStringLiteral("homeGuideProgressLabel"));
-    guideProgressLabel_->setWordWrap(false);
-    guideProgressLabel_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    headerRow->addWidget(guideProgressLabel_, 0, Qt::AlignVCenter);
+    recommendedSlots_.clear();
+    for (int i = 0; i < MaxRecommendedCount; ++i) {
+        layout->addWidget(AppUi::divider(Qt::Horizontal, area));
+        auto* row = new HomeListRow(ElaIconType::List, {}, true, area);
+        row->setObjectName(QStringLiteral("homeRecommendedRow_%1").arg(i));
+        connect(row, &HomeListRow::clicked, this, [this, i] {
+            if (i < 0 || i >= recommendedSlots_.size()) return;
+            const QString pageId = recommendedSlots_.at(i).pageId;
+            if (!pageId.isEmpty())
+                emit navigateRequested(pageId);
+        });
+        layout->addWidget(row);
+        recommendedSlots_.append(RecommendedSlot{{}, row});
+    }
+    layout->addStretch(1);
+    recommendedCard_ = area;
+}
 
-    // ElaProgressBarStyle paints the track across the middle 25% of the widget height,
-    // so give it a compact width and native height (22px -> ~6px rounded bar) in the header.
-    guideProgressBar_ = new ElaProgressBar(guideExpandedBody_);
-    guideProgressBar_->setObjectName(QStringLiteral("homeGuideProgress"));
-    guideProgressBar_->setMinimum(0);
-    guideProgressBar_->setMaximum(2);
-    guideProgressBar_->setTextVisible(false);
-    guideProgressBar_->setFixedSize(120, 22);
-    headerRow->addWidget(guideProgressBar_, 0, Qt::AlignVCenter);
-    headerRow->addStretch();
+void HomeSettingsTab::buildStartCard()
+{
+    auto* area = new ElaScrollPageArea(this);
+    area->setObjectName(QStringLiteral("homeStartCard"));
+    AppUi::configureCard(area);
+    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    auto* collapseBtn = AppUi::compactButton(tr("收起"), guideExpandedBody_);
-    collapseBtn->setObjectName(QStringLiteral("homeGuideCollapse"));
-    connect(collapseBtn, &ElaPushButton::clicked, this, [this] {
-        manualGuideExpanded_ = false;
-        refreshGuide();
-    });
-    headerRow->addWidget(collapseBtn, 0, Qt::AlignVCenter);
-    body->addLayout(headerRow);
-    body->addWidget(AppUi::divider(Qt::Horizontal, guideExpandedBody_));
+    auto* layout = new QVBoxLayout(area);
+    layout->setContentsMargins(AppUi::Metrics::CardHorizontalPadding, AppUi::Metrics::CardVerticalPadding,
+                               AppUi::Metrics::CardHorizontalPadding, 10);
+    layout->setSpacing(6);
 
-    auto addStep = [this, body](StepWidgets& target, ElaIconType::IconName icon, const QString& stepTitle,
-                                bool required, const QList<ElaPushButton*>& actions) {
-        target.defaultIcon = icon;
-        target.badge = new IconBadge(icon, StepIconBoxSize, StepIconGlyphSize, guideExpandedBody_);
-        target.badge->setTone(required ? IconBadge::Tone::Accent : IconBadge::Tone::Neutral);
+    auto* header = new QVBoxLayout;
+    header->setContentsMargins(4, 0, 4, 6);
+    header->setSpacing(3);
 
-        auto* contentWidget = new QWidget(guideExpandedBody_);
-        auto* contentCol = new QVBoxLayout(contentWidget);
-        contentCol->setContentsMargins(0, 0, 0, 0);
-        contentCol->setSpacing(4);
+    auto* titleRow = new QHBoxLayout;
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->setSpacing(10);
+    auto* title = AppUi::text(tr("开始使用"), area, AppUi::Metrics::SectionTitleSize);
+    title->setWordWrap(false);
+    auto titleFont = title->font();
+    titleFont.setWeight(QFont::Medium);
+    title->setFont(titleFont);
+    titleRow->addWidget(title, 0, Qt::AlignVCenter);
+    titleRow->addStretch(1);
 
-        auto* titleLine = new QHBoxLayout;
-        titleLine->setContentsMargins(0, 0, 0, 0);
-        titleLine->setSpacing(8);
-        auto* stepTitleLabel = AppUi::text(stepTitle, contentWidget, AppUi::Metrics::BodyTextSize);
-        stepTitleLabel->setWordWrap(false);
-        stepTitleLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        auto stepFont = stepTitleLabel->font();
-        stepFont.setWeight(QFont::Medium);
-        stepTitleLabel->setFont(stepFont);
-        titleLine->addWidget(stepTitleLabel, 0, Qt::AlignVCenter);
+    startProgress_ = new ElaProgressBar(area);
+    startProgress_->setObjectName(QStringLiteral("homeStartProgress"));
+    startProgress_->setMinimum(0);
+    startProgress_->setMaximum(2);
+    startProgress_->setTextVisible(false);
+    startProgress_->setFixedSize(96, 22);
+    titleRow->addWidget(startProgress_, 0, Qt::AlignVCenter);
+    header->addLayout(titleRow);
 
-        auto* tag = AppUi::caption(required ? tr("必做") : tr("推荐"), contentWidget);
-        tag->setWordWrap(false);
-        tag->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        titleLine->addWidget(tag, 0, Qt::AlignVCenter);
-        titleLine->addStretch();
-        contentCol->addLayout(titleLine);
+    startSubtitle_ = AppUi::caption({}, area);
+    startSubtitle_->setObjectName(QStringLiteral("homeStartSubtitle"));
+    header->addWidget(startSubtitle_);
+    layout->addLayout(header);
 
-        target.status = AppUi::caption({}, contentWidget);
-        contentCol->addWidget(target.status);
+    // Row 1: open profile editor
+    layout->addWidget(AppUi::divider(Qt::Horizontal, area));
+    editProfileRow_ = new HomeListRow(ElaIconType::CalendarDays, tr("打开档案编辑器"), false, area);
+    editProfileRow_->setObjectName(QStringLiteral("homeStartEditProfile"));
+    editProfileButton_ = AppUi::compactButton(tr("打开编辑器"), editProfileRow_, false);
+    editProfileButton_->setObjectName(QStringLiteral("homeStartEditProfileButton"));
+    connect(editProfileButton_, &ElaPushButton::clicked, this, &HomeSettingsTab::profileEditorRequested);
+    editProfileRow_->setTrailingWidget(editProfileButton_);
+    layout->addWidget(editProfileRow_);
 
-        QWidget* actionsWidget = nullptr;
-        if (!actions.isEmpty()) {
-            actionsWidget = new QWidget(guideExpandedBody_);
-            auto* actionsLayout = new QHBoxLayout(actionsWidget);
-            actionsLayout->setContentsMargins(0, 0, 0, 0);
-            actionsLayout->setSpacing(AppUi::Metrics::ActionSpacing);
-            for (auto* action : actions)
-                actionsLayout->addWidget(action, 0, Qt::AlignVCenter);
-        }
-
-        body->addWidget(new ResponsiveActionRow(target.badge, contentWidget, actionsWidget, 480, guideExpandedBody_));
-    };
-
-    auto* editSubjects = AppUi::compactButton(tr("编辑当前档案"), guideExpandedBody_, true);
-    connect(editSubjects, &ElaPushButton::clicked, this, &HomeSettingsTab::profileEditorRequested);
-    importScheduleButton_ = AppUi::compactButton(tr("导入课表"), guideExpandedBody_);
-    connect(importScheduleButton_, &ElaPushButton::clicked, this, [this] {
+    // Row 2: import schedule
+    layout->addWidget(AppUi::divider(Qt::Horizontal, area));
+    importScheduleRow_ = new HomeListRow(ElaIconType::FileImport, tr("导入已有课表"), true, area);
+    importScheduleRow_->setObjectName(QStringLiteral("homeStartImport"));
+    connect(importScheduleRow_, &HomeListRow::clicked, this, [this] {
         emit navigateRequested(QStringLiteral("profiles"));
     });
-    subjectStep_.primaryAction = editSubjects;
-    addStep(subjectStep_, ElaIconType::BookOpen, tr("1. 添加科目或导入课表"), true,
-            {editSubjects, importScheduleButton_});
+    layout->addWidget(importScheduleRow_);
 
-    body->addWidget(AppUi::divider(Qt::Horizontal, guideExpandedBody_));
-
-    auto* editSchedules = AppUi::compactButton(tr("编辑当前档案"), guideExpandedBody_);
-    connect(editSchedules, &ElaPushButton::clicked, this, &HomeSettingsTab::profileEditorRequested);
-    scheduleStep_.primaryAction = editSchedules;
-    addStep(scheduleStep_, ElaIconType::CalendarDays, tr("2. 创建并排好周课表"), true, {editSchedules});
-
-    body->addWidget(AppUi::divider(Qt::Horizontal, guideExpandedBody_));
-
-    auto* goBar = AppUi::compactButton(tr("课程条"), guideExpandedBody_);
-    connect(goBar, &ElaPushButton::clicked, this, [this] { emit navigateRequested(QStringLiteral("courseBar")); });
-    auto* goAppearance = AppUi::compactButton(tr("外观"), guideExpandedBody_);
-    connect(goAppearance, &ElaPushButton::clicked, this, [this] { emit navigateRequested(QStringLiteral("appearance")); });
-    addStep(displayStep_, ElaIconType::Desktop, tr("3. 检查课程条与外观"), false, {goBar, goAppearance});
-
-    body->addWidget(AppUi::divider(Qt::Horizontal, guideExpandedBody_));
-
-    auto* goReminders = AppUi::compactButton(tr("提醒"), guideExpandedBody_);
-    connect(goReminders, &ElaPushButton::clicked, this, [this] { emit navigateRequested(QStringLiteral("reminders")); });
-    addStep(reminderStep_, ElaIconType::Bell, tr("4. 按需配置提醒与声音"), false, {goReminders});
-
-    body->addWidget(AppUi::divider(Qt::Horizontal, guideExpandedBody_));
-
-    auto* bulb = new ElaText(guideExpandedBody_);
-    bulb->setElaIcon(ElaIconType::Lightbulb);
-    bulb->setTextPixelSize(15);
-    bulb->setFixedSize(StepIconBoxSize, StepIconBoxSize);
-    bulb->setAlignment(Qt::AlignCenter);
-    const QColor tipColor = eTheme->getThemeColor(eTheme->getThemeMode(), ElaThemeType::PrimaryNormal);
-    bulb->setStyleSheet(QStringLiteral("QLabel { background-color: transparent; color: %1; }")
-                            .arg(tipColor.name(QColor::HexArgb)));
-    connect(eTheme, &ElaTheme::themeModeChanged, bulb, [bulb] {
-        const QColor c = eTheme->getThemeColor(eTheme->getThemeMode(), ElaThemeType::PrimaryNormal);
-        bulb->setStyleSheet(QStringLiteral("QLabel { background-color: transparent; color: %1; }")
-                                .arg(c.name(QColor::HexArgb)));
+    // Row 3: configure reminders
+    layout->addWidget(AppUi::divider(Qt::Horizontal, area));
+    reminderRow_ = new HomeListRow(ElaIconType::Bell, tr("配置提醒与声音"), true, area);
+    reminderRow_->setObjectName(QStringLiteral("homeStartReminders"));
+    connect(reminderRow_, &HomeListRow::clicked, this, [this] {
+        emit navigateRequested(QStringLiteral("reminders"));
     });
-    connect(&ThemeManager::instance(), &ThemeManager::themeColorChanged, bulb, [bulb] {
-        const QColor c = eTheme->getThemeColor(eTheme->getThemeMode(), ElaThemeType::PrimaryNormal);
-        bulb->setStyleSheet(QStringLiteral("QLabel { background-color: transparent; color: %1; }")
-                                .arg(c.name(QColor::HexArgb)));
-    });
+    layout->addWidget(reminderRow_);
 
-    QString tipText = tr("关闭设置窗口后程序仍在系统托盘常驻。想跟着界面一步步熟悉功能，可随时重播交互式引导。");
-    if (deps_.cloud)
-        tipText += tr("\n学校统一管理用户可直接前往「集控」输入配对码，接收下发的课表与展示配置。");
-    auto* tipLabel = AppUi::caption(tipText, guideExpandedBody_);
+    // Row 4: interactive onboarding
+    layout->addWidget(AppUi::divider(Qt::Horizontal, area));
+    onboardingRow_ = new HomeListRow(ElaIconType::Compass, tr("体验新手引导"), true, area);
+    onboardingRow_->setObjectName(QStringLiteral("homeStartOnboarding"));
+    onboardingRow_->setSubtitle(tr("跟着界面逐步熟悉核心功能"));
+    onboardingRow_->setStatusVisual(ElaIconType::Compass, IconBadge::Tone::Neutral);
+    connect(onboardingRow_, &HomeListRow::clicked, this, &HomeSettingsTab::onboardingRequested);
+    layout->addWidget(onboardingRow_);
 
-    auto* tipActionsWidget = new QWidget(guideExpandedBody_);
-    auto* tipActions = new QHBoxLayout(tipActionsWidget);
-    tipActions->setContentsMargins(0, 0, 0, 0);
-    tipActions->setSpacing(AppUi::Metrics::ActionSpacing);
-    auto* replayGuide = AppUi::compactButton(tr("开始新手引导"), tipActionsWidget);
-    connect(replayGuide, &ElaPushButton::clicked, this, &HomeSettingsTab::onboardingRequested);
-    tipActions->addWidget(replayGuide, 0, Qt::AlignVCenter);
-    if (deps_.cloud) {
-        auto* goCloud = AppUi::compactButton(tr("前往集控"), tipActionsWidget);
-        connect(goCloud, &ElaPushButton::clicked, this, [this] { emit navigateRequested(QStringLiteral("cloud")); });
-        tipActions->addWidget(goCloud, 0, Qt::AlignVCenter);
-    }
-    body->addWidget(new ResponsiveActionRow(bulb, tipLabel, tipActionsWidget, 520, guideExpandedBody_));
-
-    outer->addWidget(guideExpandedBody_);
-    layout->addWidget(guideCard_);
-}
-
-void HomeSettingsTab::buildEntries(QVBoxLayout* layout)
-{
-    auto createGroup = [this, layout](const QString& title) -> EntryGroup& {
-        EntryGroup group;
-        group.container = new QWidget(this);
-        auto* outer = new QVBoxLayout(group.container);
-        outer->setContentsMargins(0, 0, 0, 0);
-        outer->setSpacing(8);
-        auto* heading = AppUi::text(title, group.container, AppUi::Metrics::SectionTitleSize);
-        auto font = heading->font();
-        font.setWeight(QFont::Medium);
-        heading->setFont(font);
-        outer->addWidget(heading);
-
-        group.grid = new QGridLayout;
-        group.grid->setContentsMargins(0, 0, 0, 0);
-        group.grid->setHorizontalSpacing(GridSpacing);
-        group.grid->setVerticalSpacing(GridSpacing);
-        outer->addLayout(group.grid);
-        layout->addWidget(group.container);
-        groups_.append(group);
-        return groups_.last();
-    };
-
-    auto& common = createGroup(tr("常用设置"));
-    addEntry(common, QStringLiteral("profiles"), tr("档案管理"), ElaIconType::FileLines,
-             {tr("新建与切换档案"), tr("导入课表"), tr("导出课表")}, [] {
-        const QString name = ProfileManager::instance().profile().name.trimmed();
-        return HomeSettingsTab::tr("当前：%1").arg(name.isEmpty() ? HomeSettingsTab::tr("未命名档案") : name);
-    });
-    if (deps_.hasScheduledProfiles) {
-        addEntry(common, QStringLiteral("scheduledProfiles"), tr("定时档案"), ElaIconType::CalendarClock,
-                 {tr("临时课表切换")}, [this] {
-            if (deps_.scheduledCoordinator) {
-                if (const auto info = deps_.scheduledCoordinator->activeInfo()) {
-                    const QString src = info->source == ScheduledProfiles::Source::Cloud
-                        ? HomeSettingsTab::tr("云端")
-                        : HomeSettingsTab::tr("本地");
-                    return HomeSettingsTab::tr("生效中（%1）：%2").arg(src, info->title);
-                }
-            }
-            return HomeSettingsTab::tr("暂无生效中的临时档案");
-        });
-    }
-    addEntry(common, QStringLiteral("courseBar"), tr("课程条"), ElaIconType::List,
-             {tr("显示与隐藏"), tr("高度与间距"), tr("组件与布局"), tr("增强置顶"), tr("外观预设"), tr("通知外观")}, [] {
-        const auto& bar = ConfigManager::instance().config().courseBarConfig;
-        if (!bar.enable) return HomeSettingsTab::tr("已关闭");
-        QString summary = HomeSettingsTab::tr("已开启 · 高度 %1px").arg(bar.height);
-        if (bar.uiAccessEnabled) summary += HomeSettingsTab::tr(" · 增强置顶");
-        return summary;
-    });
-    addEntry(common, QStringLiteral("appearance"), tr("外观"), ElaIconType::Palette,
-             {tr("主题色"), tr("深浅模式"), tr("浅色 / 深色"), tr("窗口效果")}, [] {
-        const auto& theme = ThemeManager::instance();
-        return QStringLiteral("%1 · %2").arg(themeModeLabel(theme.themeMode()),
-                                             windowEffectLabel(theme.windowEffect()));
-    });
-    addEntry(common, QStringLiteral("reminders"), tr("提醒"), ElaIconType::Bell,
-             {tr("上课 / 下课提醒"), tr("课前提醒"), tr("提示音"), tr("语音朗读"), tr("语音缓存")}, [] {
-        const auto& r = ConfigManager::instance().config().reminderConfig;
-        if (!r.enable) return HomeSettingsTab::tr("已关闭");
-        return HomeSettingsTab::tr("已开启 · 课前 %1 分钟").arg(r.advanceMinutes);
-    });
-    addEntry(common, QStringLiteral("countdown"), tr("桌面倒计时"), ElaIconType::Clock,
-             {tr("考试目标日期"), tr("位置与缩放"), tr("显示屏")}, [] {
-        const auto& c = ConfigManager::instance().config().desktopCountdownConfig;
-        if (!c.enable) return HomeSettingsTab::tr("已关闭");
-        const QString tag = c.labelTag.trimmed();
-        return tag.isEmpty() ? HomeSettingsTab::tr("已开启")
-                             : HomeSettingsTab::tr("已开启（%1）").arg(tag);
-    });
-
-    auto& more = createGroup(tr("更多功能与系统"));
-    addEntry(more, QStringLiteral("automation"), tr("自动化"), ElaIconType::Bolt,
-             {tr("自动化规则"), tr("条件与动作")}, [] {
-        const auto& rules = ProfileManager::instance().profile().reminderRules;
-        if (rules.isEmpty()) return HomeSettingsTab::tr("暂无规则");
-        const auto enabled = std::count_if(rules.cbegin(), rules.cend(),
-                                           [](const ReminderRule& rule) { return rule.enabled; });
-        return HomeSettingsTab::tr("%1 条规则（%2 条启用）").arg(rules.size()).arg(enabled);
-    });
-    if (deps_.interception) {
-        addEntry(more, QStringLiteral("interception"), tr("窗口拦截"), ElaIconType::Shield,
-                 {tr("自动隐藏规则")}, [this] {
-            const auto& rules = deps_.interception->rules();
-            if (rules.isEmpty()) return HomeSettingsTab::tr("暂无规则");
-            const auto enabled = std::count_if(rules.cbegin(), rules.cend(),
-                                               [](const WindowInterceptionRule& rule) { return rule.enabled; });
-            return HomeSettingsTab::tr("%1 条规则（%2 条启用）").arg(rules.size()).arg(enabled);
-        });
-    }
-    addEntry(more, QStringLiteral("passwordProtection"), tr("密码保护"), ElaIconType::Lock,
-             {tr("锁定与解锁")}, [] {
-        return ConfigManager::instance().config().passwordProtectionConfig.enabled
-            ? HomeSettingsTab::tr("已开启")
-            : HomeSettingsTab::tr("未开启");
-    });
-    if (deps_.cloud) {
-        addEntry(more, QStringLiteral("cloud"), tr("集控"), ElaIconType::Cloud,
-                 {tr("配对码"), tr("服务器与同步"), tr("静默安装插件")}, [this] {
-            return cloudStatusLabel(deps_.cloud->snapshot().status);
-        });
-    }
-    if (deps_.hasAgent) {
-        addEntry(more, QStringLiteral("agent"), tr("AI Agent"), ElaIconType::Robot,
-                 {tr("模型供应商"), tr("API Key")}, [] {
-            return HomeSettingsTab::tr("管理模型供应商与工具权限");
-        });
-    }
-    addEntry(more, QStringLiteral("migration"), tr("数据迁移"), ElaIconType::ArrowRightArrowLeft,
-             {tr("导出加密备份"), tr("恢复备份")}, [] {
-        return HomeSettingsTab::tr("导出加密备份或恢复全部数据");
-    });
-    if (deps_.update) {
-        addEntry(more, QStringLiteral("update"), tr("更新"), ElaIconType::ArrowRotateRight,
-                 {tr("检查更新"), tr("自动更新")}, [this] {
-            using State = UpdateService::State;
-            switch (deps_.update->state()) {
-            case State::Checking: return HomeSettingsTab::tr("正在检查更新…");
-            case State::Available: return HomeSettingsTab::tr("发现新版本 #%1").arg(deps_.update->availableBuild());
-            case State::Downloading: return HomeSettingsTab::tr("正在下载 %1%").arg(deps_.update->percent());
-            case State::Ready: return HomeSettingsTab::tr("新版本已就绪，待安装");
-            case State::Preparing: return HomeSettingsTab::tr("正在准备安装…");
-            case State::Current: return HomeSettingsTab::tr("已是最新版本");
-            case State::Failed: return HomeSettingsTab::tr("检查或下载失败");
-            case State::Idle: break;
-            }
-            return versionLabel();
-        });
-    }
-}
-
-void HomeSettingsTab::addEntry(EntryGroup& group, const QString& pageId, const QString& title,
-                               ElaIconType::IconName icon, const QStringList& searchItems,
-                               std::function<QString()> statusText)
-{
-    auto* card = new QuickEntryCard(icon, title, group.container);
-    card->setObjectName(QStringLiteral("homeEntry_") + pageId);
-    connectCardNavigation(card, pageId);
-    group.items.append({pageId, card, std::move(statusText)});
-
-    if (searchBox_) {
-        searchBox_->addSuggestion(icon, title, {{QStringLiteral("pageId"), pageId}});
-        for (const QString& item : searchItems) {
-            const QString display = item.contains(title, Qt::CaseInsensitive)
-                ? item
-                : tr("%1（%2）").arg(item, title);
-            searchBox_->addSuggestion(icon, display, {{QStringLiteral("pageId"), pageId}});
-        }
-    }
-}
-
-void HomeSettingsTab::connectCardNavigation(QuickEntryCard* card, const QString& pageId)
-{
-    connect(card, &QuickEntryCard::clicked, this, [this, pageId] {
-        emit navigateRequested(pageId);
-    });
+    layout->addStretch(1);
+    startCard_ = area;
 }
 
 void HomeSettingsTab::bindSignals()
@@ -861,12 +771,64 @@ void HomeSettingsTab::bindSignals()
         connect(deps_.scheduledCoordinator, &ScheduledProfileCoordinator::changed, this, [this] { refresh(); });
 }
 
+void HomeSettingsTab::setRecentPages(const QStringList& pageIds)
+{
+    QStringList cleaned;
+    for (const QString& raw : pageIds) {
+        const QString id = raw.trimmed();
+        if (id.isEmpty() || id == QStringLiteral("home") || cleaned.contains(id) || !findEntry(id))
+            continue;
+        cleaned.append(id);
+    }
+    if (recentPages_ == cleaned) return;
+    recentPages_ = std::move(cleaned);
+    refreshRecommended();
+}
+
+const HomeSettingsTab::PageCatalogEntry* HomeSettingsTab::findEntry(const QString& pageId) const
+{
+    for (const auto& entry : catalog_) {
+        if (entry.pageId == pageId)
+            return &entry;
+    }
+    return nullptr;
+}
+
+QStringList HomeSettingsTab::resolveRecommendedPageIds() const
+{
+    static const QStringList defaults = {
+        QStringLiteral("courseBar"),
+        QStringLiteral("reminders"),
+        QStringLiteral("profiles"),
+        QStringLiteral("appearance"),
+        QStringLiteral("countdown"),
+        QStringLiteral("automation")
+    };
+    QStringList result;
+    for (const QString& id : recentPages_) {
+        if (findEntry(id) && !result.contains(id))
+            result.append(id);
+        if (result.size() >= MaxRecommendedCount) return result;
+    }
+    for (const QString& id : defaults) {
+        if (findEntry(id) && !result.contains(id))
+            result.append(id);
+        if (result.size() >= MaxRecommendedCount) return result;
+    }
+    for (const auto& entry : catalog_) {
+        if (!result.contains(entry.pageId))
+            result.append(entry.pageId);
+        if (result.size() >= MaxRecommendedCount) break;
+    }
+    return result;
+}
+
 void HomeSettingsTab::refresh()
 {
     refreshOverview();
-    refreshGuide();
-    refreshEntries();
-    relayoutGrids(width() - 2 * AppUi::Metrics::PageHorizontalMargin);
+    refreshRecommended();
+    refreshStartCard();
+    relayoutCards(width() - 2 * AppUi::Metrics::PageHorizontalMargin);
 }
 
 void HomeSettingsTab::refreshOverview()
@@ -884,9 +846,33 @@ void HomeSettingsTab::refreshOverview()
     overviewSummary_->setText(parts.join(QStringLiteral(" · ")));
 }
 
-void HomeSettingsTab::refreshGuide()
+void HomeSettingsTab::refreshRecommended()
 {
-    if (!guideCard_) return;
+    const QStringList ids = resolveRecommendedPageIds();
+    for (int i = 0; i < recommendedSlots_.size(); ++i) {
+        auto& slot = recommendedSlots_[i];
+        if (!slot.row) continue;
+        if (i >= ids.size()) {
+            slot.pageId.clear();
+            slot.row->hide();
+            continue;
+        }
+        const PageCatalogEntry* entry = findEntry(ids.at(i));
+        if (!entry) {
+            slot.pageId.clear();
+            slot.row->hide();
+            continue;
+        }
+        slot.pageId = entry->pageId;
+        const QString status = entry->statusText ? entry->statusText() : QString();
+        slot.row->setEntry(entry->icon, entry->title, status, IconBadge::Tone::Accent);
+        slot.row->show();
+    }
+}
+
+void HomeSettingsTab::refreshStartCard()
+{
+    if (!startCard_) return;
     const Profile& baseline = ProfileManager::instance().baselineProfile();
     const Config& config = ConfigManager::instance().config();
 
@@ -898,58 +884,36 @@ void HomeSettingsTab::refreshGuide()
     const bool scheduleReady = hasSubjects && hasClasses;
     const int completedRequired = (hasSubjects ? 1 : 0) + (hasClasses ? 1 : 0);
 
-    const bool expanded = manualGuideExpanded_.value_or(!scheduleReady);
-    updateGuidePlacement(scheduleReady, expanded);
-
-    guideCompactSummary_->setText(scheduleReady
+    startProgress_->setValue(completedRequired);
+    startProgress_->setVisible(!scheduleReady);
+    startSubtitle_->setText(scheduleReady
         ? tr("基础课表已就绪：%1 个科目 · %2 张周课表（%3 节排课）").arg(subjectCount).arg(weekCount).arg(classCount)
-        : tr("课表尚未完成准备（%1 / 2），点击展开上手指南").arg(completedRequired));
-    guideProgressLabel_->setText(tr("课表准备 %1 / 2").arg(completedRequired));
-    guideProgressBar_->setValue(completedRequired);
+        : tr("完成以下步骤，开始使用（课表准备 %1 / 2）").arg(completedRequired));
 
-    const auto setStepPrimary = [](ElaPushButton* btn, bool isPrimary) {
-        if (!btn || btn->property("appUiPrimary").toBool() == isPrimary) return;
-        AppUi::configureActionButton(btn, isPrimary);
-        AppUi::sizeCompactButton(btn);
-    };
-
-    // Step 1: subjects
-    subjectStep_.badge->setIcon(hasSubjects ? ElaIconType::CircleCheck : subjectStep_.defaultIcon);
-    subjectStep_.badge->setTone(hasSubjects ? IconBadge::Tone::Success : IconBadge::Tone::Accent);
-    subjectStep_.status->setText(hasSubjects
-        ? tr("已添加 %1 个科目。").arg(subjectCount)
-        : tr("尚未添加科目。可在档案编辑中新增，或从旧版 ClassTopLand、ClassIsland、Class Widgets、CSES YAML 导入。"));
-    setStepPrimary(subjectStep_.primaryAction, !hasSubjects);
-    if (importScheduleButton_) importScheduleButton_->setVisible(!hasSubjects);
-
-    // Step 2: weekly schedules and classes
-    scheduleStep_.badge->setIcon(hasClasses ? ElaIconType::CircleCheck : scheduleStep_.defaultIcon);
-    scheduleStep_.badge->setTone(hasClasses ? IconBadge::Tone::Success : IconBadge::Tone::Accent);
-    if (hasClasses) {
-        QString text = tr("已配置 %1 张周课表，共 %2 节课程。").arg(weekCount).arg(classCount);
-        if (!baseline.semesterStartDate.isValid())
-            text += tr("如需单双周课表，可在「档案编辑 → 基本信息 → 学期设置」填写学期第一天。");
-        scheduleStep_.status->setText(text);
-    } else if (weekCount == 0) {
-        scheduleStep_.status->setText(
-            tr("尚未新建周课表。请在「档案编辑 → 课表管理」新建周课表并填入课程；单双周课表需先填写学期第一天。"));
-    } else {
-        scheduleStep_.status->setText(
-            tr("已有 %1 张周课表，但尚未填入任何课程。请在「档案编辑 → 课表管理」补充每日课程。").arg(weekCount));
+    if (editProfileButton_ && editProfileButton_->property("appUiPrimary").toBool() != !scheduleReady) {
+        AppUi::configureActionButton(editProfileButton_, !scheduleReady);
+        AppUi::sizeCompactButton(editProfileButton_);
     }
-    setStepPrimary(scheduleStep_.primaryAction, hasSubjects && !hasClasses);
 
-    // Step 3: course bar and appearance
-    const auto& bar = config.courseBarConfig;
-    const QString barState = bar.enable
-        ? tr("课程条已开启（高度 %1px）").arg(bar.height)
-        : tr("课程条已关闭（文字提醒也会暂停显示）");
-    displayStep_.status->setText(
-        tr("%1 · 当前外观：%2 · %3。需要时可在「课程条」调整布局或开启增强置顶。")
-            .arg(barState, themeModeLabel(ThemeManager::instance().themeMode()),
-                 windowEffectLabel(ThemeManager::instance().windowEffect())));
+    editProfileRow_->setStatusVisual(hasClasses ? ElaIconType::CircleCheck : ElaIconType::CalendarDays,
+                                     hasClasses ? IconBadge::Tone::Success : IconBadge::Tone::Accent);
+    if (hasClasses) {
+        QString desc = tr("已配置 %1 张周课表，共 %2 节课程").arg(weekCount).arg(classCount);
+        if (!baseline.semesterStartDate.isValid())
+            desc += tr(" · 单双周需填写学期第一天");
+        editProfileRow_->setSubtitle(desc);
+    } else if (weekCount == 0) {
+        editProfileRow_->setSubtitle(tr("尚未新建周课表，添加科目后排好每日课程"));
+    } else {
+        editProfileRow_->setSubtitle(tr("已有 %1 张周课表，请补充每日课程").arg(weekCount));
+    }
 
-    // Step 4: reminders and audio
+    importScheduleRow_->setStatusVisual(hasSubjects ? ElaIconType::CircleCheck : ElaIconType::FileImport,
+                                        hasSubjects ? IconBadge::Tone::Success : IconBadge::Tone::Accent);
+    importScheduleRow_->setSubtitle(hasSubjects
+        ? tr("已添加 %1 个科目，也可继续导入其他课表").arg(subjectCount)
+        : tr("支持旧版 ClassTopLand、ClassIsland、Class Widgets 与 CSES"));
+
     const auto& reminders = config.reminderConfig;
     bool anySound = false;
     bool anyTts = false;
@@ -958,59 +922,48 @@ void HomeSettingsTab::refreshGuide()
         anyTts = anyTts || entry.ttsEnabled;
     }
     if (!reminders.enable) {
-        reminderStep_.status->setText(tr("提醒总开关已关闭。如需上课、下课或课前提示，可前往开启。"));
+        reminderRow_->setSubtitle(tr("提醒已关闭，可前往开启上课、下课或课前提示"));
     } else {
         const QString audioNote = (anySound || anyTts)
             ? tr("已启用%1%2%3")
                   .arg(anySound ? tr("提示音") : QString(),
                        (anySound && anyTts) ? tr("与") : QString(),
                        anyTts ? tr("语音朗读") : QString())
-            : tr("提示音与语音朗读默认关闭，可按需开启");
-        reminderStep_.status->setText(tr("已开启 · 课前提前 %1 分钟 · %2。").arg(reminders.advanceMinutes).arg(audioNote));
+            : tr("提示音与语音朗读未开启");
+        reminderRow_->setSubtitle(tr("课前 %1 分钟 · %2").arg(reminders.advanceMinutes).arg(audioNote));
+    }
+    reminderRow_->setStatusVisual(ElaIconType::Bell,
+                                  reminders.enable ? IconBadge::Tone::Accent : IconBadge::Tone::Neutral);
+
+    if (startFirst_ != !scheduleReady) {
+        startFirst_ = !scheduleReady;
+        relayoutCards(width() - 2 * AppUi::Metrics::PageHorizontalMargin, true);
     }
 }
 
-void HomeSettingsTab::updateGuidePlacement(bool scheduleReady, bool expanded)
+void HomeSettingsTab::relayoutCards(int availableWidth, bool force)
 {
-    guideExpandedBody_->setVisible(expanded);
-    guideCompactBody_->setVisible(!expanded);
+    if (!cardsGrid_ || !recommendedCard_ || !startCard_) return;
+    const bool twoCol = availableWidth >= TwoColumnThreshold;
+    if (layoutInitialized_ && !force && twoColumn_ == twoCol) return;
+    layoutInitialized_ = true;
+    twoColumn_ = twoCol;
 
-    const bool wantTop = !scheduleReady;
-    if (guideAtTop_ == wantTop) return;
-    guideAtTop_ = wantTop;
-    pageLayout_->removeWidget(guideCard_);
-    if (wantTop) {
-        pageLayout_->insertWidget(guideTopIndex_, guideCard_);
+    while (QLayoutItem* item = cardsGrid_->takeAt(0))
+        delete item;
+
+    QWidget* first = startFirst_ ? startCard_ : recommendedCard_;
+    QWidget* second = startFirst_ ? recommendedCard_ : startCard_;
+    if (twoCol) {
+        cardsGrid_->setColumnStretch(0, 1);
+        cardsGrid_->setColumnStretch(1, 1);
+        cardsGrid_->addWidget(first, 0, 0);
+        cardsGrid_->addWidget(second, 0, 1);
     } else {
-        // Place just before the trailing stretch item.
-        pageLayout_->insertWidget(qMax(0, pageLayout_->count() - 1), guideCard_);
-    }
-}
-
-void HomeSettingsTab::refreshEntries()
-{
-    for (auto& group : groups_) {
-        for (auto& item : group.items) {
-            if (item.card && item.statusText)
-                item.card->setSubtitle(item.statusText());
-        }
-    }
-}
-
-void HomeSettingsTab::relayoutGrids(int availableWidth)
-{
-    const int columns = availableWidth >= ThreeColumnThreshold ? 3 : 2;
-    if (currentColumns_ == columns) return;
-    currentColumns_ = columns;
-
-    for (auto& group : groups_) {
-        if (!group.grid) continue;
-        while (QLayoutItem* item = group.grid->takeAt(0))
-            delete item;
-        for (int col = 0; col < 3; ++col)
-            group.grid->setColumnStretch(col, col < columns ? 1 : 0);
-        for (int i = 0; i < group.items.size(); ++i)
-            group.grid->addWidget(group.items[i].card, i / columns, i % columns);
+        cardsGrid_->setColumnStretch(0, 1);
+        cardsGrid_->setColumnStretch(1, 0);
+        cardsGrid_->addWidget(first, 0, 0);
+        cardsGrid_->addWidget(second, 1, 0);
     }
 }
 
@@ -1023,7 +976,7 @@ void HomeSettingsTab::showEvent(QShowEvent* event)
 void HomeSettingsTab::resizeEvent(QResizeEvent* event)
 {
     ElaScrollPage::resizeEvent(event);
-    relayoutGrids(event->size().width() - 2 * AppUi::Metrics::PageHorizontalMargin);
+    relayoutCards(event->size().width() - 2 * AppUi::Metrics::PageHorizontalMargin);
 }
 
 #include "HomeSettingsTab.moc"

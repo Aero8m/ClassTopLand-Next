@@ -5,8 +5,8 @@
 #include <ElaWidgetToolsDef.h>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <functional>
-#include <optional>
 
 class CloudSyncService;
 class ElaProgressBar;
@@ -22,8 +22,7 @@ class QVBoxLayout;
 class WindowInterceptionService;
 
 namespace HomeSettingsDetail {
-class IconBadge;
-class QuickEntryCard;
+class HomeListRow;
 }
 
 class HomeSettingsTab final : public ElaScrollPage
@@ -40,6 +39,7 @@ public:
     };
 
     explicit HomeSettingsTab(const Dependencies& deps, QWidget* parent = nullptr);
+    void setRecentPages(const QStringList& pageIds);
     void refresh();
 
 signals:
@@ -52,61 +52,54 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
-    struct EntryItem {
+    struct PageCatalogEntry {
         QString pageId;
-        HomeSettingsDetail::QuickEntryCard* card = nullptr;
+        QString title;
+        ElaIconType::IconName icon = ElaIconType::House;
+        QStringList searchItems;
         std::function<QString()> statusText;
     };
 
-    struct EntryGroup {
-        QWidget* container = nullptr;
-        QGridLayout* grid = nullptr;
-        QList<EntryItem> items;
+    struct RecommendedSlot {
+        QString pageId;
+        HomeSettingsDetail::HomeListRow* row = nullptr;
     };
 
-    struct StepWidgets {
-        HomeSettingsDetail::IconBadge* badge = nullptr;
-        ElaText* status = nullptr;
-        ElaPushButton* primaryAction = nullptr;
-        ElaIconType::IconName defaultIcon = ElaIconType::Circle;
-    };
-
+    void buildCatalog();
     void buildOverview(QVBoxLayout* layout);
-    void buildGuide(QVBoxLayout* layout);
-    void buildEntries(QVBoxLayout* layout);
-    void addEntry(EntryGroup& group, const QString& pageId, const QString& title,
-                  ElaIconType::IconName icon, const QStringList& searchItems,
-                  std::function<QString()> statusText);
+    void buildRecommendedCard();
+    void buildStartCard();
     void bindSignals();
     void refreshOverview();
-    void refreshGuide();
-    void refreshEntries();
-    void updateGuidePlacement(bool scheduleReady, bool expanded);
-    void relayoutGrids(int availableWidth);
-    void connectCardNavigation(HomeSettingsDetail::QuickEntryCard* card, const QString& pageId);
+    void refreshRecommended();
+    void refreshStartCard();
+    void relayoutCards(int availableWidth, bool force = false);
+    const PageCatalogEntry* findEntry(const QString& pageId) const;
+    QStringList resolveRecommendedPageIds() const;
 
     Dependencies deps_;
-    QVBoxLayout* pageLayout_ = nullptr;
+    QStringList recentPages_;
+    QList<PageCatalogEntry> catalog_;
+
     ElaText* overviewSummary_ = nullptr;
     ElaSuggestBox* searchBox_ = nullptr;
+    QGridLayout* cardsGrid_ = nullptr;
+    QWidget* recommendedCard_ = nullptr;
+    QWidget* startCard_ = nullptr;
 
-    QWidget* guideCard_ = nullptr;
-    QWidget* guideExpandedBody_ = nullptr;
-    QWidget* guideCompactBody_ = nullptr;
-    ElaText* guideProgressLabel_ = nullptr;
-    ElaProgressBar* guideProgressBar_ = nullptr;
-    ElaText* guideCompactSummary_ = nullptr;
-    StepWidgets subjectStep_;
-    StepWidgets scheduleStep_;
-    StepWidgets displayStep_;
-    StepWidgets reminderStep_;
-    ElaPushButton* importScheduleButton_ = nullptr;
+    QList<RecommendedSlot> recommendedSlots_;
 
-    QList<EntryGroup> groups_;
-    int currentColumns_ = 0;
-    std::optional<bool> manualGuideExpanded_;
-    bool guideAtTop_ = true;
-    int guideTopIndex_ = 1;
+    ElaText* startSubtitle_ = nullptr;
+    ElaProgressBar* startProgress_ = nullptr;
+    HomeSettingsDetail::HomeListRow* editProfileRow_ = nullptr;
+    ElaPushButton* editProfileButton_ = nullptr;
+    HomeSettingsDetail::HomeListRow* importScheduleRow_ = nullptr;
+    HomeSettingsDetail::HomeListRow* reminderRow_ = nullptr;
+    HomeSettingsDetail::HomeListRow* onboardingRow_ = nullptr;
+
+    bool twoColumn_ = false;
+    bool startFirst_ = false;
+    bool layoutInitialized_ = false;
 };
 
 #endif // CLASSTOPLAND_NEXT_HOMESETTINGSTAB_H

@@ -25,6 +25,7 @@ void reportFailure(ConfigManager::LoadDiagnostics diagnostics, const char* opera
 }
 
 constexpr int kFormatVersion = 2;
+constexpr int kMaxRecentSettingsPages = 6;
 
 bool fail(QString* error, const QString& message)
 {
@@ -180,6 +181,18 @@ bool validate(const Config& config, QString* error)
         !validateTrayEntries(trayMenu.pluginButtons, {}, true,
                              QStringLiteral("config.trayMenuConfig.pluginButtons"), error))
         return false;
+    if (config.recentSettingsPages.size() > kMaxRecentSettingsPages)
+        return fail(error, QStringLiteral("config.recentSettingsPages must contain at most %1 entries")
+            .arg(kMaxRecentSettingsPages));
+    QSet<QString> seenRecentPages;
+    for (qsizetype i = 0; i < config.recentSettingsPages.size(); ++i) {
+        const QString& pageId = config.recentSettingsPages.at(i);
+        if (pageId.trimmed().isEmpty() || pageId == QStringLiteral("home"))
+            return fail(error, QStringLiteral("config.recentSettingsPages[%1] is invalid").arg(i));
+        if (seenRecentPages.contains(pageId))
+            return fail(error, QStringLiteral("config.recentSettingsPages[%1] is duplicated: %2").arg(i).arg(pageId));
+        seenRecentPages.insert(pageId);
+    }
     if (!config.courseBarConfig.validateAppearance(error)) return false;
     if (config.courseBarConfig.height <= 0)
         return fail(error, QStringLiteral("config.courseBarConfig.height must be a positive integer"));
@@ -279,6 +292,7 @@ QJsonObject toJson(const Config& config)
                                                    {QStringLiteral("switchedProfile"), config.switchedProfile},
                                                    {QStringLiteral("reminderConfig"), Reminders::toJson(config.reminderConfig)},
                                                    {QStringLiteral("automaticUpdates"), config.automaticUpdates},
+                                                   {QStringLiteral("recentSettingsPages"), QJsonArray::fromStringList(config.recentSettingsPages)},
                                                    {QStringLiteral("agentConfig"), config.agentConfig},
                                                    {QStringLiteral("pluginConfig"), QJsonObject{{QStringLiteral("plugins"), plugins}, {QStringLiteral("recoveryNextStart"), config.pluginConfig.recoveryNextStart}}},
                                                    {QStringLiteral("desktopCountdownConfig"), desktopCountdown},
@@ -302,6 +316,25 @@ bool fromJson(const QJsonObject& root, Config& config, QString* error)
     if (!automaticUpdates.isUndefined() && !automaticUpdates.isBool())
         return fail(error, QStringLiteral("config.automaticUpdates must be a boolean"));
     config.automaticUpdates = automaticUpdates.toBool();
+    const auto recentPagesValue = data.value(QStringLiteral("recentSettingsPages"));
+    if (!recentPagesValue.isUndefined()) {
+        if (!recentPagesValue.isArray())
+            return fail(error, QStringLiteral("config.recentSettingsPages must be an array"));
+        const QJsonArray recentArray = recentPagesValue.toArray();
+        QSet<QString> seenRecent;
+        config.recentSettingsPages.clear();
+        for (qsizetype i = 0; i < recentArray.size(); ++i) {
+            if (!recentArray.at(i).isString())
+                return fail(error, QStringLiteral("config.recentSettingsPages[%1] must be a string").arg(i));
+            const QString pageId = recentArray.at(i).toString().trimmed();
+            if (pageId.isEmpty() || pageId == QStringLiteral("home") || seenRecent.contains(pageId))
+                continue;
+            seenRecent.insert(pageId);
+            config.recentSettingsPages.append(pageId);
+            if (config.recentSettingsPages.size() >= kMaxRecentSettingsPages)
+                break;
+        }
+    }
     if (!Reminders::fromJson(data.value(QStringLiteral("reminderConfig")), config.reminderConfig, error)) return false;
     const QJsonValue profileName = data.value(QStringLiteral("profileName"));
     if (!profileName.isString()) return fail(error, QStringLiteral("config.profileName must be a string"));
