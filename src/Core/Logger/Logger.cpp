@@ -74,11 +74,18 @@ QString oneLine(const QString& message)
     return line;
 }
 
-QByteArray formatMessage(Logger::Level level, const QString& category, const QString& message)
+QString formatLine(const QDateTime& timestampUtc, Logger::Level level,
+                   const QString& cleanCategory, const QString& cleanMessage)
 {
-    return QStringLiteral("[%1] [%2] [%3] %4\n")
-        .arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs),
-             QString::fromLatin1(levelName(level)), oneLine(category), oneLine(message)).toUtf8();
+    return QStringLiteral("[%1] [%2] [%3] %4")
+        .arg(timestampUtc.toString(Qt::ISODateWithMs),
+             QString::fromLatin1(levelName(level)), cleanCategory, cleanMessage);
+}
+
+std::size_t entryByteEstimate(const Logger::Entry& entry)
+{
+    return static_cast<std::size_t>(entry.formattedLine.size() + entry.category.size() + entry.message.size()) *
+           sizeof(char16_t);
 }
 
 #ifdef _WIN32
@@ -140,13 +147,22 @@ Logger& Logger::instance()
     return logger;
 }
 
+const char* Logger::levelToString(Level level)
+{
+    return levelName(level);
+}
+
 void Logger::handleQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& message)
 {
     const auto level = qtLevel(type);
     const auto category = QString::fromUtf8(context.category ? context.category : "qt");
-    if (instance().logRecord(level, category, message)) return;
+    QString formattedLine;
+    if (instance().logRecord(level, category, message, &formattedLine)) return;
 
-    const auto record = formatMessage(level, category, message);
+    if (formattedLine.isEmpty())
+        formattedLine = formatLine(QDateTime::currentDateTimeUtc(), level, oneLine(category), oneLine(message));
+    QByteArray record = formattedLine.toUtf8();
+    record += '\n';
 #ifdef _WIN32
     if (!writeWindowsOutput(STD_ERROR_HANDLE, std::string_view(record.constData(), record.size()))) {
         const auto wide = QString::fromUtf8(record).toStdWString();
@@ -213,18 +229,99 @@ bool Logger::log(Level level, std::string_view message)
     return log(level, QString::fromUtf8(message.data(), static_cast<qsizetype>(message.size())));
 }
 
-bool Logger::logRecord(Level level, const QString& category, const QString& message)
+void Logger::appendEntryLocked(const QDateTime& timestampUtc, Level level, const QString& category,
+                               const QString& message, const QString& formattedLine)
+{
+    Entry entry;
+    entry.sequence = nextSequence_++;
+    entry.timestampUtc = timestampUtc;
+    entry.level = level;
+    entry.category = category;
+    entry.message = message;
+    entry.formattedLine = formattedLine;
+    bufferedBytes_ += entryByteEstimate(entry);
+    entries_.push_back(std::move(entry));
+
+    while (entries_.size() > DefaultMaxBufferedEntries ||
+           (entries_.size() > 1 && bufferedBytes_ > DefaultMaxBufferedBytes)) {
+        const std::size_t removedBytes = entryByteEstimate(entries_.front());
+        bufferedBytes_ = bufferedBytes_ > removedBytes ? bufferedBytes_ - removedBytes : 0;
+        entries_.pop_front();
+        ++droppedCount_;
+    }
+}
+
+bool Logger::logRecord(Level level, const QString& category, const QString& message,
+                       QString* formattedLineOut)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (level < minimumLevel_) return true;
+
+    const QDateTime timestampUtc = QDateTime::currentDateTimeUtc();
+    const QString cleanCategory = oneLine(category);
+    const QString cleanMessage = oneLine(message);
+    const QString line = formatLine(timestampUtc, level, cleanCategory, cleanMessage);
+    appendEntryLocked(timestampUtc, level, cleanCategory, cleanMessage, line);
+    if (formattedLineOut) *formattedLineOut = line;
+
     if (outputs_.empty()) return false;
 
-    const QByteArray plain = formatMessage(level, category, message);
+    const QByteArray lineUtf8 = line.toUtf8();
+    QByteArray plain = lineUtf8;
+    plain += '\n';
     QByteArray colored(levelColor(level));
-    colored += QByteArrayView(plain).chopped(1);
+    colored += lineUtf8;
     colored += "\x1b[0m\n";
     return writeToOutputs(std::string_view(plain.constData(), plain.size()),
                           std::string_view(colored.constData(), colored.size()), true);
+}
+
+Logger::Snapshot Logger::entriesSince(quint64 afterSequence, quint64 expectedGeneration) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    Snapshot snapshot;
+    snapshot.generation = generation_;
+    snapshot.totalCount = entries_.size();
+    snapshot.droppedCount = droppedCount_;
+    snapshot.lastSequence = entries_.empty() ? (nextSequence_ - 1) : entries_.back().sequence;
+
+    const bool generationChanged = expectedGeneration != generation_;
+    const bool missedEntries = !generationChanged && afterSequence > 0 && !entries_.empty() &&
+                               entries_.front().sequence > afterSequence + 1;
+    if (afterSequence == 0 || generationChanged || missedEntries) {
+        snapshot.truncated = (expectedGeneration != 0 && generationChanged) || missedEntries;
+        snapshot.entries.assign(entries_.cbegin(), entries_.cend());
+        return snapshot;
+    }
+
+    if (entries_.empty() || afterSequence >= entries_.back().sequence)
+        return snapshot;
+
+    const auto start = std::upper_bound(entries_.cbegin(), entries_.cend(), afterSequence,
+                                        [](quint64 seq, const Entry& entry) { return seq < entry.sequence; });
+    snapshot.entries.assign(start, entries_.cend());
+    return snapshot;
+}
+
+void Logger::clearEntries()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    entries_.clear();
+    bufferedBytes_ = 0;
+    droppedCount_ = 0;
+    ++generation_;
+}
+
+void Logger::setStartupBanner(const QString& banner)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    startupBanner_ = banner;
+}
+
+QString Logger::startupBanner() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return startupBanner_;
 }
 
 bool Logger::writeToOutputs(std::string_view plain, std::string_view colored, bool flush)

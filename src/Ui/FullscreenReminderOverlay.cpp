@@ -7,6 +7,7 @@
 #include <ElaScrollArea.h>
 #include <ElaText.h>
 #include <ElaTheme.h>
+#include <QCloseEvent>
 #include <QEasingCurve>
 #include <QFontMetrics>
 #include <QGuiApplication>
@@ -44,8 +45,9 @@ QPixmap tintedBell(int logicalSize, qreal dpr, const QColor& color)
 class ScrimWindow final : public QWidget
 {
 public:
-    explicit ScrimWindow(QWidget* parent = nullptr)
-        : QWidget(parent, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool)
+    explicit ScrimWindow(std::function<void()> onCloseRequested, QWidget* parent = nullptr)
+        : QWidget(parent, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool),
+          onCloseRequested_(std::move(onCloseRequested))
     {
         setAttribute(Qt::WA_DeleteOnClose, false);
         setAttribute(Qt::WA_TranslucentBackground, true);
@@ -54,12 +56,21 @@ public:
     }
 
 protected:
+    void closeEvent(QCloseEvent* event) override
+    {
+        event->ignore();
+        if (onCloseRequested_) onCloseRequested_();
+    }
+
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
         const bool dark = eTheme->getThemeMode() == ElaThemeType::Dark;
         p.fillRect(rect(), QColor(0, 0, 0, dark ? 150 : 108));
     }
+
+private:
+    std::function<void()> onCloseRequested_;
 };
 
 // Flat Fluent dialog card mirroring ElaContentDialog: PopupBase body,
@@ -323,7 +334,7 @@ void FullscreenReminderOverlay::showNext()
         const double scale = qBound(0.82, geom.height() / 1080.0, 1.45);
         const qreal dpr = qMax<qreal>(1.0, screen->devicePixelRatio());
 
-        auto* window = new ScrimWindow;
+        auto* window = new ScrimWindow([this] { closeCurrent(true); });
         LinuxWindowHelper::prepareWindow(window, LinuxWindowHelper::Role::FullscreenOverlay, screen);
         ScreenRefs refs;
         refs.window = window;

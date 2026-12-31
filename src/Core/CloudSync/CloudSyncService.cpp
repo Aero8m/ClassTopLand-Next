@@ -198,6 +198,7 @@ void CloudSyncService::stop()
     screen_->stop();
     if (remoteReminder_) remoteReminder_->stop();
     if (timer_) timer_->stop();
+    if (scheduledProfiles_) scheduledProfiles_->cancelSync();
     if (api_) api_->abortAll();
     ++cycleToken_;
     inFlight_ = false;
@@ -534,6 +535,7 @@ void CloudSyncService::handleUnauthorized()
     if (updater_) updater_->finishManaged();
     screen_->stop();
     if (remoteReminder_) remoteReminder_->stop(true);
+    if (scheduledProfiles_) scheduledProfiles_->cancelSync();
     if (api_) api_->abortAll();
     ++cycleToken_;
     inFlight_ = false;
@@ -586,6 +588,7 @@ void CloudSyncService::pair(const QString& code, PairCompletion completion)
         return;
     }
     if (timer_) timer_->stop();
+    if (scheduledProfiles_) scheduledProfiles_->cancelSync();
     if (api_) api_->abortAll();
     ++cycleToken_;
     const bool wasRevoked = status_ == Cloud::Status::Revoked;
@@ -836,6 +839,7 @@ bool CloudSyncService::resetState(QString* error)
     blockSignature_.clear();
     store_.removePending(Cloud::profileKey());
     store_.removePending(Cloud::displayKey());
+    if (scheduledProfiles_) scheduledProfiles_->clearAll();
     started_ = false;
     QString startError;
     const bool started = start(&startError);

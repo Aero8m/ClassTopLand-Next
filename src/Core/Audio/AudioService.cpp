@@ -205,16 +205,20 @@ void AudioService::playRemoteNotice(const QString& key, const RemoteNoticeAudio&
             } else {
                 // Start sound immediately while Edge TTS synthesizes in parallel.
                 pump();
-                cache_->fetch(owner, request, [batch, speechClip, enqueueSpeech](
+                cache_->fetch(owner, request, [batch, speechClip, enqueueSpeech, settle](
                         const QByteArray& data, const QString& err, bool canceled) mutable {
                     if (batch->canceled) return;
-                    if (!canceled && !data.isEmpty()) {
+                    if (canceled) {
+                        batch->canceled = true;
+                        settle(true);
+                        return;
+                    }
+                    if (!data.isEmpty()) {
                         speechClip.data = data;
                         speechClip.text.clear();
                     } else {
                         batch->fallbackNote = QStringLiteral("tts_fallback: ") +
-                            (canceled ? QStringLiteral("在线语音合成已取消")
-                                      : (err.isEmpty() ? QStringLiteral("在线语音合成失败") : err));
+                            (err.isEmpty() ? QStringLiteral("在线语音合成失败") : err);
                     }
                     enqueueSpeech(speechClip);
                 }, 6000, true);
@@ -279,11 +283,19 @@ QString AudioService::state(const QString& owner) const
 
 void AudioService::cancel(const std::function<bool(const Job&)>& matches)
 {
+    bool cancelActive = false;
+    QList<Completion> callbacks;
     for (int i = int(queue_.size()) - 1; i >= 0; --i) {
         if (!matches(queue_[i])) continue;
-        if (i == 0 && active_) finish({}, true);
-        else if (auto done = queue_.takeAt(i).done) done({}, true);
+        if (i == 0 && active_) {
+            cancelActive = true;
+        } else {
+            auto done = queue_.takeAt(i).done;
+            if (done) callbacks.append(std::move(done));
+        }
     }
+    if (cancelActive) finish({}, true);
+    for (auto& done : callbacks) done({}, true);
 }
 
 void AudioService::stopPlugin(const QString& owner)

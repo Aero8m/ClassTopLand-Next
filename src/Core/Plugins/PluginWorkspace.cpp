@@ -611,7 +611,24 @@ bool PluginWorkspace::restore(const QString &plugin, const QString &snapshot, QS
     }
     return true;
 }
-bool PluginWorkspace::rollback(const QString &plugin, const QString &version, PluginManager::PublishCompletion completion, QString *error, bool fromAgent)
+bool PluginWorkspace::readSnapshotManifest(const QString &plugin, const QString &version,
+                                           Plugins::Manifest &out, QString *error) const
+{
+    const auto root = versionDirectory(plugin, version);
+    if (root.isEmpty()) return fail(error, QStringLiteral("版本不存在"));
+    const auto record = readJson(QDir(root).filePath(QStringLiteral("record.json")), error);
+    const auto target = QDir(root).filePath(QStringLiteral("package"));
+    const auto expected = record.value(QStringLiteral("fingerprint")).toString().toLatin1();
+    if (expected.isEmpty() || fingerprint(target, error) != expected)
+        return fail(error, QStringLiteral("备份包校验失败，未修改源文件"));
+    const auto candidate = Plugins::Manifest::read(target);
+    if (!candidate.valid() || candidate.id != plugin)
+        return fail(error, QStringLiteral("回滚预检失败，未修改源文件：") +
+                    (candidate.valid() ? QStringLiteral("插件 ID 不匹配") : candidate.failure));
+    out = candidate;
+    return true;
+}
+bool PluginWorkspace::rollback(const QString &plugin, const QString &version, PluginManager::PublishCompletion completion, QString *error, bool fromAgent, const QJsonObject *expectedPermissions)
 {
     if (restoring_ || manager_->publishing() || !manager_->canPublish() || (agentBusy_ && !fromAgent)) return fail(error, QStringLiteral("当前无法回滚，请等待插件操作完成或停止 Agent"));
     const auto root = versionDirectory(plugin, version);
@@ -626,6 +643,8 @@ bool PluginWorkspace::rollback(const QString &plugin, const QString &version, Pl
     if (!candidate.valid() || candidate.id != plugin)
         return fail(error, QStringLiteral("回滚预检失败，未修改源文件：") +
                     (candidate.valid() ? QStringLiteral("插件 ID 不匹配") : candidate.failure));
+    if (expectedPermissions && candidate.permissions != *expectedPermissions)
+        return fail(error, QStringLiteral("CONFLICT：目标快照权限已变化，请重新审阅"));
     const auto backup = checkpoint(plugin, {}, QStringLiteral("回滚前备份"), error);
     if (backup.isEmpty()) return false;
     const auto saved = QDir(versionDirectory(plugin, backup)).filePath(QStringLiteral("package"));

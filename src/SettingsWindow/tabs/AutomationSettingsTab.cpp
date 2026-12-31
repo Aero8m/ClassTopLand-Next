@@ -509,11 +509,15 @@ bool AutomationSettingsTab::leaveEditor()
     QString localError;
     const ReminderRule value = editor_->readRule(&localError);
     if (!localError.isEmpty()) {
+        detailVisible_ = true;
+        updateResponsive();
         editor_->showError(localError);
         return false;
     }
     const QString saveError = saveCurrent(value);
     if (!saveError.isEmpty()) {
+        detailVisible_ = true;
+        updateResponsive();
         editor_->showError(saveError);
         return false;
     }
@@ -550,7 +554,9 @@ void AutomationSettingsTab::openRule(QString id)
 
 void AutomationSettingsTab::addRule()
 {
-    if (!leaveEditor()) return;
+    QPointer<AutomationSettingsTab> guard(this);
+    const auto profile = ProfileManager::instance().filePath();
+    if (!leaveEditor() || !guard || profile != ProfileManager::instance().filePath()) return;
     ReminderRule rule;
     rule.name = tr("新自动化");
     rule.enabled = true;
@@ -647,13 +653,23 @@ void AutomationSettingsTab::deleteCurrent()
     if (!rule) return;
     QString message = tr("确定删除“%1”？").arg(rule->name);
     if (editor_ && editor_->isDirty()) message += tr("\n这条规则未保存的修改也会一并删除。");
-    if (!AppUi::confirm(this, tr("删除自动化规则"), message)) return;
-    auto candidate = ProfileManager::instance().baselineProfile();
+    const QString profilePath = editingProfilePath_;
     const QString id = selectedId_;
+    if (!AppUi::confirm(this, tr("删除自动化规则"), message)) return;
+    if (ProfileManager::instance().filePath() != profilePath) {
+        showError(tr("当前档案已切换，请重新选择要删除的规则"));
+        return;
+    }
+    auto candidate = ProfileManager::instance().baselineProfile();
+    const auto beforeSize = candidate.reminderRules.size();
     candidate.reminderRules.erase(
         std::remove_if(candidate.reminderRules.begin(), candidate.reminderRules.end(),
                        [&](const auto& item) { return item.id == id; }),
         candidate.reminderRules.end());
+    if (candidate.reminderRules.size() == beforeSize) {
+        showError(tr("该规则已被外部移除，请刷新列表"));
+        return;
+    }
     QString error;
     if (!ProfileManager::instance().commit(candidate, &error)) {
         showError(tr("删除失败：%1").arg(error));

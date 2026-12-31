@@ -32,8 +32,10 @@ public:
     bool exportArchive(const QString &plugin, const QString &target, bool replace, QString *version,
                        QString *error);
     bool apply(const QString &plugin, PluginManager::PublishCompletion completion, QString *error);
+    bool readSnapshotManifest(const QString &plugin, const QString &version, Plugins::Manifest &out,
+                              QString *error) const;
     bool rollback(const QString &plugin, const QString &version, PluginManager::PublishCompletion completion,
-                  QString *error, bool fromAgent = false);
+                  QString *error, bool fromAgent = false, const QJsonObject *expectedPermissions = nullptr);
     bool recover(QString *error);
     void setAgentBusy(bool value) { agentBusy_ = value; }
     bool agentBusy() const { return agentBusy_; }

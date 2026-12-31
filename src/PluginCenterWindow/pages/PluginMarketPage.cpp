@@ -649,10 +649,13 @@ void PluginMarketPage::download()
     const auto path = catalogPath + QLatin1Char('/') + pluginId_
         + (releaseDownload ? QStringLiteral("/releases/") + releaseId : QStringLiteral("/versions/") + version)
         + QStringLiteral("/download");
+    QUrl downloadUrl;
     if (version.isEmpty() || packageVersion.size() > 128 || !validVersion.match(packageVersion).hasMatch() ||
+        (!releaseDownload && !validVersion.match(version).hasMatch()) ||
         (releaseDownload && !validReleaseId.match(releaseId).hasMatch()) || !validHash.match(sha).hasMatch() ||
-        size <= 0 || size > Plugins::maxMarketPackage || asset.value(QStringLiteral("download_path")).toString() !=
-            QStringLiteral("/api/v1") + path)
+        size <= 0 || size > Plugins::maxMarketPackage ||
+        asset.value(QStringLiteral("download_path")).toString() != QStringLiteral("/api/v1") + path ||
+        !Cloud::resolveApiPath(origin_, QStringLiteral("/api/v1") + path, downloadUrl))
     {
         setTransferStatus(QStringLiteral("服务器返回的下载信息无效"));
         return;

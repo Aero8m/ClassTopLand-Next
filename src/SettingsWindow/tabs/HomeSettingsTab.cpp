@@ -557,6 +557,11 @@ void HomeSettingsTab::buildCatalog()
             return versionLabel();
         }});
     }
+    catalog_.append({QStringLiteral("debug"), tr("调试"), ElaIconType::Bug,
+                     {tr("运行日志"), tr("查看日志"), tr("导出日志"), tr("排查问题")},
+                     [] {
+        return HomeSettingsTab::tr("查看并导出本次运行日志");
+    }});
 }
 
 void HomeSettingsTab::buildOverview(QVBoxLayout* layout)

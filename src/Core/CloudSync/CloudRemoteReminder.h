@@ -50,6 +50,7 @@ signals:
 private:
     struct ReceiptItem
     {
+        quint64 seq = 0;
         QString deliveryId;
         QString status;
         QString reason;
@@ -73,4 +74,5 @@ private:
     QList<QString> seenOrder_;
     QSet<QString> seenIds_;
     QList<ReceiptItem> pendingReceipts_;
+    quint64 nextReceiptSeq_ = 1;
 };

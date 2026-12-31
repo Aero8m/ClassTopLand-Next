@@ -448,8 +448,8 @@ bool LocalScheduledProfiles::updateEntry(
                                                     newBytes, newSha, newFormat, error)) {
             return false;
         }
-        if (QFileInfo::exists(snapPath))
-            readFileBytes(snapPath, oldSnapshot, nullptr);
+        if (QFileInfo::exists(snapPath) && !readFileBytes(snapPath, oldSnapshot, error))
+            return false;
         if (!ScheduledProfiles::atomicWriteFile(snapPath, newBytes, error))
             return false;
         replacedSnapshot = true;
@@ -503,8 +503,8 @@ bool LocalScheduledProfiles::refreshSnapshot(const QString& id, const Profile& s
     }
     const QString snapPath = snapshotPath(id);
     QByteArray oldSnapshot;
-    if (QFileInfo::exists(snapPath))
-        readFileBytes(snapPath, oldSnapshot, nullptr);
+    if (QFileInfo::exists(snapPath) && !readFileBytes(snapPath, oldSnapshot, error))
+        return false;
     if (!ScheduledProfiles::atomicWriteFile(snapPath, newBytes, error))
         return false;
 
@@ -574,7 +574,12 @@ bool LocalScheduledProfiles::endNow(const QString& id, QString* error, const QDa
         != ScheduledProfiles::Phase::Active) {
         return fail(error, QStringLiteral("仅生效中的定时档案支持立即结束"));
     }
-    updated.endsAtUtc = now;
+    if (ScheduledProfiles::formatUtc(now) <= ScheduledProfiles::formatUtc(updated.startsAtUtc)) {
+        updated.status = ScheduledProfiles::EntryStatus::Canceled;
+        updated.canceledAtUtc = now;
+    } else {
+        updated.endsAtUtc = now;
+    }
     updated.revertedAtUtc = now;
     updated.updatedAtUtc = now;
     updated.reason = QStringLiteral("已提前手动结束");
@@ -661,13 +666,16 @@ void LocalScheduledProfiles::markActivated(const QString& id, const QDateTime& n
     if (corruptManifest_) return;
     const int idx = indexOf(id);
     if (idx < 0) return;
-    Entry& entry = entries_[idx];
-    if (entry.activatedAtUtc.isValid()) return;
-    entry.activatedAtUtc = nowUtc.toUTC();
-    entry.updatedAtUtc = nowUtc.toUTC();
+    if (entries_.at(idx).activatedAtUtc.isValid()) return;
+    QList<Entry> next = entries_;
+    next[idx].activatedAtUtc = nowUtc.toUTC();
+    next[idx].updatedAtUtc = nowUtc.toUTC();
     QString err;
-    if (!saveManifest(entries_, &err))
+    if (!saveManifest(next, &err)) {
         qCWarning(lcLocalScheduled) << "Could not persist local schedule activation:" << err;
+        return;
+    }
+    entries_ = std::move(next);
     emit changed();
 }
 
@@ -676,13 +684,16 @@ void LocalScheduledProfiles::markReverted(const QString& id, const QDateTime& no
     if (corruptManifest_) return;
     const int idx = indexOf(id);
     if (idx < 0) return;
-    Entry& entry = entries_[idx];
-    if (entry.revertedAtUtc.isValid()) return;
-    entry.revertedAtUtc = nowUtc.toUTC();
-    entry.updatedAtUtc = nowUtc.toUTC();
+    if (entries_.at(idx).revertedAtUtc.isValid()) return;
+    QList<Entry> next = entries_;
+    next[idx].revertedAtUtc = nowUtc.toUTC();
+    next[idx].updatedAtUtc = nowUtc.toUTC();
     QString err;
-    if (!saveManifest(entries_, &err))
+    if (!saveManifest(next, &err)) {
         qCWarning(lcLocalScheduled) << "Could not persist local schedule revert:" << err;
+        return;
+    }
+    entries_ = std::move(next);
     emit changed();
 }
 
@@ -691,20 +702,24 @@ void LocalScheduledProfiles::markFailed(const QString& id, const QString& reason
     if (corruptManifest_) return;
     const int idx = indexOf(id);
     if (idx < 0) return;
-    Entry& entry = entries_[idx];
-    entry.status = ScheduledProfiles::EntryStatus::Failed;
-    entry.reason = reason.left(1000);
-    entry.updatedAtUtc = nowUtc.toUTC();
-    entry.snapshotAvailable = false;
+    QList<Entry> next = entries_;
+    next[idx].status = ScheduledProfiles::EntryStatus::Failed;
+    next[idx].reason = reason.left(1000);
+    next[idx].updatedAtUtc = nowUtc.toUTC();
+    next[idx].snapshotAvailable = false;
+    QString err;
+    if (!saveManifest(next, &err)) {
+        qCWarning(lcLocalScheduled) << "Could not persist local schedule failure:" << err;
+        return;
+    }
     const QString snap = snapshotPath(id);
     if (!snap.isEmpty()) QFile::remove(snap);
-    QString err;
-    if (!saveManifest(entries_, &err))
-        qCWarning(lcLocalScheduled) << "Could not persist local schedule failure:" << err;
+    entries_ = std::move(next);
     emit changed();
 }
 
-void LocalScheduledProfiles::pruneHistory(QList<Entry>& entries, const QDateTime& nowUtc) const
+void LocalScheduledProfiles::pruneHistory(QList<Entry>& entries, const QDateTime& nowUtc,
+                                          QStringList* removedSnapshots) const
 {
     QList<int> historyIndices;
     for (int i = 0; i < entries.size(); ++i) {
@@ -728,7 +743,10 @@ void LocalScheduledProfiles::pruneHistory(QList<Entry>& entries, const QDateTime
     for (int i = 0; i < entries.size(); ++i) {
         if (toRemove.contains(i)) {
             const QString snap = snapshotPath(entries.at(i).id);
-            if (!snap.isEmpty()) QFile::remove(snap);
+            if (!snap.isEmpty()) {
+                if (removedSnapshots) removedSnapshots->append(snap);
+                else QFile::remove(snap);
+            }
         } else {
             kept.append(entries.at(i));
         }
@@ -741,9 +759,10 @@ void LocalScheduledProfiles::markMissedAndPruneSnapshots(
 {
     if (corruptManifest_) return;
     const QDateTime now = nowUtc.isValid() ? nowUtc.toUTC() : QDateTime::currentDateTimeUtc();
+    QList<Entry> next = entries_;
     bool dirty = false;
     QStringList snapshotsToRemove;
-    for (auto& entry : entries_) {
+    for (auto& entry : next) {
         if (entry.status == ScheduledProfiles::EntryStatus::Active && entry.endsAtUtc <= now) {
             if (!entry.activatedAtUtc.isValid()) {
                 entry.status = ScheduledProfiles::EntryStatus::Missed;
@@ -767,16 +786,19 @@ void LocalScheduledProfiles::markMissedAndPruneSnapshots(
             dirty = true;
         }
     }
-    const qsizetype beforeCount = entries_.size();
-    pruneHistory(entries_, now);
-    if (entries_.size() != beforeCount) dirty = true;
+    const qsizetype beforeCount = next.size();
+    pruneHistory(next, now, &snapshotsToRemove);
+    if (next.size() != beforeCount) dirty = true;
     if (dirty) {
         QString err;
-        if (!saveManifest(entries_, &err))
+        if (!saveManifest(next, &err)) {
             qCWarning(lcLocalScheduled) << "Could not persist pruned local scheduled profiles:" << err;
+            return;
+        }
         for (const auto& path : snapshotsToRemove) {
             if (!path.isEmpty()) QFile::remove(path);
         }
+        entries_ = std::move(next);
         emit changed();
     }
 }

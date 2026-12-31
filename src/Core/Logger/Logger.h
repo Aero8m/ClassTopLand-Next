@@ -1,9 +1,12 @@
 #ifndef CLASSTOPLAND_NEXT_LOGGER_H
 #define CLASSTOPLAND_NEXT_LOGGER_H
 
+#include <QDateTime>
 #include <QString>
 #include <QtLogging>
 
+#include <cstddef>
+#include <deque>
 #include <mutex>
 #include <ostream>
 #include <string_view>
@@ -16,8 +19,30 @@ public:
         Debug, Info, Warning, Error, Fatal
     };
 
+    struct Entry {
+        quint64 sequence = 0;
+        QDateTime timestampUtc;
+        Level level = Level::Info;
+        QString category;
+        QString message;
+        QString formattedLine;
+    };
+
+    struct Snapshot {
+        std::vector<Entry> entries;
+        quint64 lastSequence = 0;
+        quint64 generation = 0;
+        std::size_t totalCount = 0;
+        std::size_t droppedCount = 0;
+        bool truncated = false;
+    };
+
+    static constexpr std::size_t DefaultMaxBufferedEntries = 5000;
+    static constexpr std::size_t DefaultMaxBufferedBytes = 4 * 1024 * 1024;
+
     static Logger& instance();
     static void handleQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& message);
+    static const char* levelToString(Level level);
 
     Logger(const Logger&) = delete;
     Logger& operator=(const Logger&) = delete;
@@ -49,6 +74,13 @@ public:
     bool print(Level level, const char* message);
     bool flush();
 
+    // Thread-safe snapshot of the bounded in-memory log buffer.
+    Snapshot entriesSince(quint64 afterSequence = 0, quint64 expectedGeneration = 0) const;
+    // Clears only the in-memory buffer; output streams and startup banner are unaffected.
+    void clearEntries();
+    void setStartupBanner(const QString& banner);
+    QString startupBanner() const;
+
 private:
     struct Output {
         std::ostream* stream;
@@ -59,12 +91,21 @@ private:
     ~Logger() = default;
 
     // Caller must hold mutex_.
-    bool logRecord(Level level, const QString& category, const QString& message);
+    void appendEntryLocked(const QDateTime& timestampUtc, Level level, const QString& category,
+                           const QString& message, const QString& formattedLine);
+    bool logRecord(Level level, const QString& category, const QString& message,
+                   QString* formattedLineOut = nullptr);
     bool writeToOutputs(std::string_view plain, std::string_view colored, bool flush);
 
     std::vector<Output> outputs_;
+    std::deque<Entry> entries_;
+    QString startupBanner_;
+    std::size_t bufferedBytes_ = 0;
+    std::size_t droppedCount_ = 0;
+    quint64 nextSequence_ = 1;
+    quint64 generation_ = 1;
     Level minimumLevel_ = Level::Debug;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 };
 
 #endif // CLASSTOPLAND_NEXT_LOGGER_H

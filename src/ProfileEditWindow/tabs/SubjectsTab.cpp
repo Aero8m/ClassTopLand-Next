@@ -48,12 +48,15 @@ void SubjectsTab::editSubject(int index)
 {
     using namespace AppUi;
     if (index < -1 || index >= session_->draft().subjects.size()) return;
+    const quint64 revision = session_->resetRevision();
     const Subject value = index >= 0 ? session_->draft().subjects[index] : Subject({});
     auto* dialog = new FormDialog(this, index < 0 ? tr("新增科目") : tr("编辑科目"));
     auto* name = dialog->line(tr("科目名称"), value.name);
     auto* shortName = dialog->line(tr("简称"), value.simplifiedName);
     auto* teacher = dialog->line(tr("教师"), value.teacher);
-    dialog->submit = [this, index, name, shortName, teacher] {
+    dialog->submit = [this, revision, index, name, shortName, teacher] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
         QString error;
         session_->updateSubject(index, Subject(name->text(), shortName->text(), teacher->text()), &error);
         return error;
@@ -64,8 +67,13 @@ void SubjectsTab::removeSubject()
 {
     using namespace AppUi;
     const int index = selected(table_);
-    if (index < 0) return;
+    if (index < 0 || index >= session_->draft().subjects.size()) return;
+    const quint64 revision = session_->resetRevision();
     if (!confirm(this, tr("删除科目"), tr("确定删除“%1”？").arg(session_->draft().subjects[index].name))) return;
+    if (session_->resetRevision() != revision || index < 0 || index >= session_->draft().subjects.size()) {
+        error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
     QString failure;
     if (!session_->removeSubject(index, &failure)) error(this, failure);
 }

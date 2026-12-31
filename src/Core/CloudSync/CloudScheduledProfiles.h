@@ -4,10 +4,12 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPair>
 #include <QSet>
 #include <QString>
 
@@ -46,7 +48,8 @@ public:
 
     void sync(CloudApi* api, const QString& origin, const QByteArray& bearer,
               const QString& serverManifestVersion, const QDateTime& serverTimeUtc,
-              std::function<void()> onUnauthorized);
+              std::function<void()> onUnauthorized, bool allowFollowUp = true);
+    void cancelSync();
     void clearAll();
 
     bool hasPendingEvents() const { return !pendingEvents_.isEmpty(); }
@@ -75,7 +78,7 @@ private:
     QString cachePath(const QString& scheduleId) const;
     void queueEvent(const QString& scheduleId, const QString& status, const QString& reason = {});
     void downloadNext(CloudApi* api, const QString& origin, const QByteArray& bearer,
-                      int index, QList<Entry> pendingDownloads,
+                      int index, QList<Entry> pendingDownloads, int newlyCached, bool allowFollowUp,
                       std::function<void()> onUnauthorized);
     void flushEventsIfNeeded(CloudApi* api, const QString& origin, const QByteArray& bearer,
                              std::function<void()> onUnauthorized);
@@ -87,6 +90,8 @@ private:
     QSet<QString> reportedActivated_;
     QSet<QString> reportedReverted_;
     QSet<QString> failedActivation_;
+    QHash<QString, QPair<QString, QDateTime>> failedDownloads_;
+    QHash<QString, int> downloadFailures_;
     std::optional<int> clockSkewSeconds_;
     bool syncInFlight_ = false;
     quint64 syncEpoch_ = 0;

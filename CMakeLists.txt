@@ -125,6 +125,8 @@ add_executable(ClassTopLand-Next
         src/Core/DataMigration/DataMigrationService.h
         src/SettingsWindow/tabs/DataMigrationSettingsTab.cpp
         src/SettingsWindow/tabs/DataMigrationSettingsTab.h
+        src/SettingsWindow/tabs/DebugSettingsTab.cpp
+        src/SettingsWindow/tabs/DebugSettingsTab.h
         src/AgentWindow/AgentWindow.cpp
         src/AgentWindow/AgentWindow.h
         src/Core/Agent/AgentModel.cpp

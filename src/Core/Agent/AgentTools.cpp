@@ -194,18 +194,23 @@ void AgentService::authorizeFileAccess(const QStringList &paths, bool write, con
             denied.append(roots.isEmpty() ? paths : roots);
             action(false); return;
         }
-        for (const auto &root : roots) if (!covered(readRoots_, root)) readRoots_.append(root);
         if (write) {
-            authorizeFilePlugins(plugins, detail, [this, paths, action](bool approved) {
+            authorizeFilePlugins(plugins, detail, [this, roots, paths, action](bool approved) {
                 if (approved) {
+                    for (const auto &root : roots) if (!covered(readRoots_, root)) readRoots_.append(root);
                     for (const auto &path : paths) {
                         const auto parent = QFileInfo(path).absolutePath();
                         if (!covered(writeRoots_, parent)) writeRoots_.append(parent);
                     }
+                } else {
+                    deniedWriteRoots_.append(roots.isEmpty() ? paths : roots);
                 }
                 action(approved);
             });
-        } else action(true);
+        } else {
+            for (const auto &root : roots) if (!covered(readRoots_, root)) readRoots_.append(root);
+            action(true);
+        }
     };
     if (permission_ == Permission::Yolo || (roots.isEmpty() && !ordinaryWrite)) { finish(true); return; }
     const auto description = (write ? u"访问类型：读写；本轮任务有效。具体修改仍按审批模式确认。"_s
@@ -861,10 +866,25 @@ void AgentService::runTool(const QString &name, const QJsonObject &args)
             }); return;
     }
     if (name == u"open_application"_s) {
-        ask(u"打开应用"_s, path, [this, path](bool allow) {
+        QString error;
+        const auto target = AgentPlatform::normalizePath(directoryForTurn_, path, &error);
+        if (target.isEmpty() || !target.endsWith(u".exe"_s, Qt::CaseInsensitive)) {
+            sendResult({}, error.isEmpty() ? u"[INVALID_PATH] 需要有效的本地 .exe 路径"_s : error);
+            return;
+        }
+        if (covered(deniedReadRoots_, target)) {
+            sendResult({}, u"[DENIED] 本轮已拒绝该目录访问；不得改用其他工具绕过"_s);
+            return;
+        }
+        ask(u"打开应用"_s, target, [this, target](bool allow) {
             if (!allow) { sendResult({}, u"用户拒绝"_s); return; }
             QString error;
-            const bool opened = AgentPlatform::openApplication(path, &error);
+            const auto checked = AgentPlatform::resolvePath({}, target, false, &error);
+            if (checked != target || !checked.endsWith(u".exe"_s, Qt::CaseInsensitive)) {
+                sendResult({}, error.isEmpty() ? u"[INVALID_PATH] 路径校验失败"_s : error);
+                return;
+            }
+            const bool opened = AgentPlatform::openApplication(checked, &error);
             sendResult(opened ? u"应用已启动"_s : QString(), error);
         }); return;
     }

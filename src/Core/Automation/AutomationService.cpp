@@ -241,9 +241,13 @@ void AutomationService::tick()
         const auto t = f.value("event").toString();
         const auto arg = f.value("a").toString();
         if (t == "interval") {
-            if (!continuous || !next_.contains(r.id)) next_[r.id] = ms + arg.toInt() * 1000LL;
+            bool ok = false;
+            const int seconds = arg.toInt(&ok);
+            if (!ok || seconds <= 0 || seconds > 86400 * 365) continue;
+            const qint64 stepMs = seconds * 1000LL;
+            if (!continuous || !next_.contains(r.id)) next_[r.id] = ms + stepMs;
             if (ms >= next_[r.id]) {
-                next_[r.id] = ms + arg.toInt() * 1000LL;
+                next_[r.id] = ms + stepMs;
                 launch(r);
             }
             continue;

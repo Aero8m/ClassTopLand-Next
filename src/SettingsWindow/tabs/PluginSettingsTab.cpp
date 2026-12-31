@@ -402,10 +402,10 @@ void PluginSettingsTab::showDetails(const QString &id)
     settings->setEnabled(record->state == QStringLiteral("运行中") && hasSettings(record));
     actionFlow->addWidget(settings);
     connect(settings, &ElaPushButton::clicked, this, [this, id] { ui_->openSettings(id, window()); });
-    auto *history = AppUi::button(QStringLiteral("版本历史与回滚"), actionsBody->parentWidget());
-    actionFlow->addWidget(history);
-    connect(history, &ElaPushButton::clicked, this, [this, id] { AppUi::showPluginHistory(manager_->workspace(), id, window()); });
     if (!record->source.isEmpty() && record->key == record->manifest.id) {
+        auto *history = AppUi::button(QStringLiteral("版本历史与回滚"), actionsBody->parentWidget());
+        actionFlow->addWidget(history);
+        connect(history, &ElaPushButton::clicked, this, [this, id] { AppUi::showPluginHistory(manager_->workspace(), id, window()); });
         auto *exportButton = AppUi::button(QStringLiteral("打包插件"), actionsBody->parentWidget());
         actionFlow->addWidget(exportButton);
         connect(exportButton, &ElaPushButton::clicked, this, [this, id] { exportPackage(id); });

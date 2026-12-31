@@ -270,6 +270,8 @@ bool PluginManager::setEnabled(const QString &id, bool enabled, QString *error, 
         return fail(QStringLiteral("应用正在退出"));
     if (enabled && record->updatePending)
         return fail(QStringLiteral("插件文件已更新，请先审阅并热重载"));
+    if (enabled && record->state == QStringLiteral("停止中"))
+        return fail(QStringLiteral("插件正在停止，请稍后再试"));
     if (enabled && record->runtime)
         return true;
     if (enabled && runningPluginCount() >= Plugins::MaxPlugins)
@@ -696,10 +698,14 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
             record->runtime->deliver(id, error, result, acknowledge);
         }
     };
-    const auto permissions = publication_ && publication_->candidate == record ? record->manifest.permissions
-        : ConfigManager::instance().config().pluginConfig.plugins.value(record->manifest.id).grantedPermissions;
+    const bool stagedCandidate = publication_ && publication_->candidate == record;
+    const auto approvedPermissions =
+        ConfigManager::instance().config().pluginConfig.plugins.value(record->manifest.id).grantedPermissions;
+    const auto permissions = stagedCandidate ? record->manifest.permissions : approvedPermissions;
     auto denied = [&]
     { reply(Plugins::error(QStringLiteral("PERMISSION_DENIED"), QStringLiteral("未授予此能力"))); };
+    auto unapprovedRead = [&]
+    { reply(Plugins::error(QStringLiteral("PERMISSION_DENIED"), QStringLiteral("候选插件尚未完成授权提交，暂不可读取业务数据"))); };
     const bool starting = record->state == QStringLiteral("启动中");
     if (stopped_ || record->state == QStringLiteral("停止中"))
     {
@@ -764,7 +770,8 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
         }
         record->subscriptions.insert(name);
         reply();
-        if (name.startsWith(QStringLiteral("courses.")))
+        if (name.startsWith(QStringLiteral("courses.")) &&
+            (!stagedCandidate || approvedPermissions.value(QStringLiteral("courses")).toString() == QStringLiteral("read")))
             record->runtime->event(name, courseSnapshot());
         return;
     }
@@ -775,6 +782,11 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
             denied();
             return;
         }
+        if (stagedCandidate && approvedPermissions.value(QStringLiteral("courses")).toString() != QStringLiteral("read"))
+        {
+            unapprovedRead();
+            return;
+        }
         reply({}, courseSnapshot());
         return;
     }
@@ -783,6 +795,11 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
         if (!permissions.contains(QStringLiteral("profiles")))
         {
             denied();
+            return;
+        }
+        if (stagedCandidate && !approvedPermissions.contains(QStringLiteral("profiles")))
+        {
+            unapprovedRead();
             return;
         }
         reply({}, mutations_.snapshot());
@@ -820,6 +837,11 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
         if (!permissions.contains(QStringLiteral("settings")))
         {
             denied();
+            return;
+        }
+        if (stagedCandidate && !approvedPermissions.contains(QStringLiteral("settings")))
+        {
+            unapprovedRead();
             return;
         }
         const auto &config = ConfigManager::instance().config();
@@ -903,10 +925,13 @@ void PluginManager::request(const std::shared_ptr<Record> &record, const QString
     if (method == QStringLiteral("settings.getConfig") || newSettingsWrite)
     {
         auto settingsPermissions = permissions;
-        if (publication_ && publication_->candidate == record &&
-            settingsPermissions.value(QStringLiteral("restrictedSettings")) != ConfigManager::instance().config()
-                .pluginConfig.plugins.value(record->manifest.id).grantedPermissions.value(QStringLiteral("restrictedSettings")))
-            settingsPermissions.remove(QStringLiteral("restrictedSettings"));
+        if (stagedCandidate) {
+            if (!approvedPermissions.contains(QStringLiteral("settings")))
+                settingsPermissions.remove(QStringLiteral("settings"));
+            if (settingsPermissions.value(QStringLiteral("restrictedSettings")) !=
+                approvedPermissions.value(QStringLiteral("restrictedSettings")))
+                settingsPermissions.remove(QStringLiteral("restrictedSettings"));
+        }
         requestSettings(record->manifest.id, settingsPermissions, method, args, reply);
         return;
     }

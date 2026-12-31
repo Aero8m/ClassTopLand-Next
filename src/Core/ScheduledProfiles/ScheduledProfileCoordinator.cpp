@@ -87,6 +87,7 @@ void ScheduledProfileCoordinator::evaluate(const QDateTime& nowUtc)
     std::optional<ScheduledProfiles::ActiveCandidate> chosen;
     Profile loadedProfile;
     bool loadedOk = false;
+    bool prevFailed = false;
 
     auto tryLoad = [&](const ScheduledProfiles::ActiveCandidate& candidate) -> bool {
         Profile decoded;
@@ -99,6 +100,8 @@ void ScheduledProfileCoordinator::evaluate(const QDateTime& nowUtc)
                 << "Failed to activate scheduled profile"
                 << (candidate.source == ScheduledProfiles::Source::Cloud ? "cloud" : "local")
                 << candidate.id << err;
+            if (hasActive_ && candidate.source == activeSource_ && candidate.id == activeId_)
+                prevFailed = true;
             if (candidate.source == ScheduledProfiles::Source::Cloud && cloud_)
                 cloud_->markFailed(candidate.id, err, now);
             else if (candidate.source == ScheduledProfiles::Source::Local && local_)
@@ -150,10 +153,11 @@ void ScheduledProfileCoordinator::evaluate(const QDateTime& nowUtc)
     const bool switchingOut = hadActive &&
         (!chosen || chosen->source != prevSource || chosen->id != prevId);
     if (switchingOut) {
-        const bool preemptedLocalByCloud =
-            (prevSource == ScheduledProfiles::Source::Local &&
-             chosen && chosen->source == ScheduledProfiles::Source::Cloud);
-        if (!preemptedLocalByCloud) {
+        const bool preempted = chosen &&
+            ((prevSource == ScheduledProfiles::Source::Local &&
+              chosen->source == ScheduledProfiles::Source::Cloud) ||
+             (prevSource == chosen->source && activeEndsAtUtc_.isValid() && activeEndsAtUtc_ > now));
+        if (!preempted && !prevFailed) {
             if (prevSource == ScheduledProfiles::Source::Cloud && cloud_)
                 cloud_->markReverted(prevId, now);
             else if (prevSource == ScheduledProfiles::Source::Local && local_)
@@ -212,6 +216,7 @@ void ScheduledProfileCoordinator::evaluate(const QDateTime& nowUtc)
         activeId_ = chosen->id;
         activeTitle_ = chosen->title;
         activeSha256_ = chosen->sha256;
+        activeEndsAtUtc_ = chosen->endsAtUtc;
         activeRulesMode_ = chosen->rulesMode;
         activeOverriddenLocalId_ = overriddenLocalId;
         activeOverriddenLocalTitle_ = overriddenLocalTitle;
@@ -229,6 +234,7 @@ void ScheduledProfileCoordinator::evaluate(const QDateTime& nowUtc)
         activeId_.clear();
         activeTitle_.clear();
         activeSha256_.clear();
+        activeEndsAtUtc_ = {};
         activeBaselineRulesSig_.clear();
         activeOverriddenLocalId_.clear();
         activeOverriddenLocalTitle_.clear();

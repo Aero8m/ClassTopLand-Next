@@ -29,7 +29,7 @@ protected:
 
 private:
     void watchScreen(QScreen* screen);
-    void updateGeometryAndFonts();
+    void updateGeometryAndFonts(bool stabilizeNumberWidth);
     QScreen* targetScreen() const;
     DesktopCountdownConfig config_;
     Clock clock_;

@@ -191,9 +191,17 @@ void TimeLinesTab::editLine(bool create)
 void TimeLinesTab::removeLine()
 {
     using namespace AppUi;
-    if (currentLine_ < 0 || !confirm(this, tr("删除时间线"), tr("确定删除“%1”及其全部时段？").arg(lines_->currentText()))) return;
+    const int line = currentLine_;
+    if (line < 0 || line >= session_->draft().timeLines.size()) return;
+    const quint64 revision = session_->resetRevision();
+    if (!confirm(this, tr("删除时间线"), tr("确定删除“%1”及其全部时段？").arg(lines_->currentText()))) return;
+    if (session_->resetRevision() != revision || currentLine_ != line ||
+        line < 0 || line >= session_->draft().timeLines.size()) {
+        error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
     undo_->clear(); canvas_->cancelDrag();
-    session_->edit().timeLines.removeAt(currentLine_); currentLine_ = -1; session_->notifyChanged();
+    session_->edit().timeLines.removeAt(line); currentLine_ = -1; session_->notifyChanged();
 }
 bool TimeLinesTab::pushChange(const QList<TimeLinePoint>& points, int selection, const QString& title, QString* error)
 {
@@ -220,6 +228,7 @@ void TimeLinesTab::addPoint(QTime requested)
     using namespace AppUi;
     if (currentLine_ < 0) return;
     const int line = currentLine_;
+    const quint64 revision = session_->resetRevision();
     if (!requested.isValid()) {
         const int selected = canvas_->selectedIndex();
         requested = selected >= 0 ? displayed_[selected].endTime : QTime(8, 0);
@@ -233,7 +242,9 @@ void TimeLinesTab::addPoint(QTime requested)
     auto* from = new TimePicker(QTime(0, 0).addSecs(second));
     auto* to = new TimePicker(QTime(0, 0).addSecs(qMin(second + 45 * 60, 86399)));
     dialog->field(tr("开始时间"), from); dialog->field(tr("结束时间"), to);
-    dialog->submit = [this, line, from, to] {
+    dialog->submit = [this, revision, line, from, to] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
         if (currentLine_ != line) return tr("时间线已切换");
         auto points = displayed_; points.append(TimeLinePoint(from->time(), to->time()));
         QString message; pushChange(points, points.size() - 1, tr("新增时段"), &message); return message;
@@ -242,8 +253,16 @@ void TimeLinesTab::addPoint(QTime requested)
 }
 void TimeLinesTab::removePoint()
 {
+    const int line = currentLine_;
     const int index = canvas_->selectedIndex();
-    if (index < 0 || !AppUi::confirm(this, tr("删除时段"), tr("确定删除所选时段？"))) return;
+    if (line < 0 || index < 0 || index >= displayed_.size()) return;
+    const quint64 revision = session_->resetRevision();
+    if (!AppUi::confirm(this, tr("删除时段"), tr("确定删除所选时段？"))) return;
+    if (session_->resetRevision() != revision || currentLine_ != line ||
+        index < 0 || index >= displayed_.size()) {
+        AppUi::error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
     auto points = displayed_; points.removeAt(index);
     QString message;
     if (!pushChange(points, points.isEmpty() ? -1 : qMin(index, int(points.size()) - 1), tr("删除时段"), &message)) AppUi::error(this, message);

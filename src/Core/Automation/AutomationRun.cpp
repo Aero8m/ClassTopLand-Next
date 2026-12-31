@@ -78,27 +78,130 @@ void substitutePowerShellVars(const QString& raw, const QHash<QString, QString>&
 {
     static const QRegularExpression token(QStringLiteral(R"(\{([^{}\r\n]+)\})"));
     QHash<QString, QString> assigned;
-    enum class Quote { None, Single, Double };
+    enum class Quote { None, Single, Double, HereSingle, HereDouble, LineComment, BlockComment };
     Quote quote = Quote::None;
     QChar activeQuote;
+    bool atLineStart = true;
     out.clear();
+    auto isNewline = [](QChar c) { return c == QLatin1Char('\n') || c == QLatin1Char('\r'); };
+    auto isHereHeaderEnd = [&](qsizetype start, qsizetype& endPos) -> bool {
+        qsizetype p = start;
+        while (p < raw.size() && (raw.at(p) == QLatin1Char(' ') || raw.at(p) == QLatin1Char('\t'))) ++p;
+        if (p >= raw.size() || !isNewline(raw.at(p))) return false;
+        if (raw.at(p) == QLatin1Char('\r') && p + 1 < raw.size() && raw.at(p + 1) == QLatin1Char('\n')) ++p;
+        endPos = p + 1;
+        return true;
+    };
+    auto isCommentBoundary = [&](qsizetype idx) -> bool {
+        if (idx == 0) return true;
+        const QChar prev = raw.at(idx - 1);
+        return prev.isSpace() || QStringLiteral(";({|&=,").contains(prev);
+    };
     for (qsizetype i = 0; i < raw.size();) {
         const QChar ch = raw.at(i);
+        if (quote == Quote::LineComment) {
+            out += ch;
+            ++i;
+            if (isNewline(ch)) { quote = Quote::None; atLineStart = true; }
+            continue;
+        }
+        if (quote == Quote::BlockComment) {
+            if (ch == QLatin1Char('#') && i + 1 < raw.size() && raw.at(i + 1) == QLatin1Char('>')) {
+                out += raw.mid(i, 2);
+                i += 2;
+                quote = Quote::None;
+                atLineStart = false;
+                continue;
+            }
+            out += ch;
+            atLineStart = isNewline(ch);
+            ++i;
+            continue;
+        }
+        if (quote == Quote::HereSingle) {
+            if (atLineStart && isPsSingleQuote(ch) && i + 1 < raw.size() && raw.at(i + 1) == QLatin1Char('@')) {
+                out += raw.mid(i, 2);
+                i += 2;
+                quote = Quote::None;
+                atLineStart = false;
+                continue;
+            }
+            out += ch;
+            atLineStart = isNewline(ch);
+            ++i;
+            continue;
+        }
         if (quote == Quote::None) {
-            if (isPsSingleQuote(ch)) { quote = Quote::Single; activeQuote = ch; out += ch; ++i; continue; }
-            if (isPsDoubleQuote(ch)) { quote = Quote::Double; activeQuote = ch; out += ch; ++i; continue; }
-            if (ch == QLatin1Char('`') && i + 1 < raw.size()) { out += raw.mid(i, 2); i += 2; continue; }
+            if (ch == QLatin1Char('<') && i + 1 < raw.size() && raw.at(i + 1) == QLatin1Char('#')) {
+                quote = Quote::BlockComment;
+                out += raw.mid(i, 2);
+                i += 2;
+                atLineStart = false;
+                continue;
+            }
+            if (ch == QLatin1Char('#') && isCommentBoundary(i)) {
+                quote = Quote::LineComment;
+                out += ch;
+                ++i;
+                atLineStart = false;
+                continue;
+            }
+            if (ch == QLatin1Char('@') && i + 1 < raw.size()) {
+                qsizetype headerEnd = 0;
+                if (isPsSingleQuote(raw.at(i + 1)) && isHereHeaderEnd(i + 2, headerEnd)) {
+                    quote = Quote::HereSingle;
+                    out += raw.mid(i, headerEnd - i);
+                    i = headerEnd;
+                    atLineStart = true;
+                    continue;
+                }
+                if (isPsDoubleQuote(raw.at(i + 1)) && isHereHeaderEnd(i + 2, headerEnd)) {
+                    quote = Quote::HereDouble;
+                    out += raw.mid(i, headerEnd - i);
+                    i = headerEnd;
+                    atLineStart = true;
+                    continue;
+                }
+            }
+            if (isPsSingleQuote(ch)) { quote = Quote::Single; activeQuote = ch; out += ch; ++i; atLineStart = false; continue; }
+            if (isPsDoubleQuote(ch)) { quote = Quote::Double; activeQuote = ch; out += ch; ++i; atLineStart = false; continue; }
+            if (ch == QLatin1Char('`') && i + 1 < raw.size()) {
+                out += raw.mid(i, 2);
+                atLineStart = isNewline(raw.at(i + 1));
+                i += 2;
+                continue;
+            }
         } else if (quote == Quote::Single) {
             if (isPsSingleQuote(ch)) {
-                if (i + 1 < raw.size() && isPsSingleQuote(raw.at(i + 1))) { out += raw.mid(i, 2); i += 2; continue; }
+                if (i + 1 < raw.size() && isPsSingleQuote(raw.at(i + 1))) { out += raw.mid(i, 2); i += 2; atLineStart = false; continue; }
                 quote = Quote::None;
                 out += ch;
                 ++i;
+                atLineStart = false;
+                continue;
+            }
+        } else if (quote == Quote::HereDouble) {
+            if (atLineStart && isPsDoubleQuote(ch) && i + 1 < raw.size() && raw.at(i + 1) == QLatin1Char('@')) {
+                out += raw.mid(i, 2);
+                i += 2;
+                quote = Quote::None;
+                atLineStart = false;
+                continue;
+            }
+            if (ch == QLatin1Char('`') && i + 1 < raw.size()) {
+                out += raw.mid(i, 2);
+                atLineStart = isNewline(raw.at(i + 1));
+                i += 2;
                 continue;
             }
         } else {
-            if (ch == QLatin1Char('`') && i + 1 < raw.size()) { out += raw.mid(i, 2); i += 2; continue; }
-            if (isPsDoubleQuote(ch)) { quote = Quote::None; out += ch; ++i; continue; }
+            if (ch == QLatin1Char('`') && i + 1 < raw.size()) {
+                out += raw.mid(i, 2);
+                atLineStart = isNewline(raw.at(i + 1));
+                i += 2;
+                continue;
+            }
+            if (isPsDoubleQuote(ch)) { quote = Quote::None; out += ch; ++i; atLineStart = false; continue; }
         }
         if (ch == QLatin1Char('{')) {
             const auto m = token.match(raw, i, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
@@ -120,15 +223,17 @@ void substitutePowerShellVars(const QString& raw, const QHash<QString, QString>&
                         assigned.insert(key, envName);
                         envVars.append({envName, sanitizeEnvValue(vars.value(key), false)});
                     }
-                    out += quote == Quote::Double
+                    out += (quote == Quote::Double || quote == Quote::HereDouble)
                                ? QStringLiteral("$($env:%1)").arg(envName)
                                : QStringLiteral("$env:%1").arg(envName);
                 }
                 i = m.capturedEnd();
+                atLineStart = false;
                 continue;
             }
         }
         out += ch;
+        atLineStart = isNewline(ch);
         ++i;
     }
 }
@@ -144,18 +249,61 @@ bool safeOpenTarget(const QString& raw, const QString& expanded, const QHash<QSt
     const QFileInfo info(expanded);
     if (info.isAbsolute()) {
         if (usedVar) {
-            const QString normalized = QDir::fromNativeSeparators(expanded);
-            if (normalized.startsWith(QLatin1String("//")) ||
-                normalized.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+            if (expanded.contains(QChar::Null) || expanded.contains(QLatin1Char('\r')) ||
+                expanded.contains(QLatin1Char('\n')))
                 return false;
+            const QString normalized = QDir::fromNativeSeparators(expanded);
+            if (normalized.startsWith(QLatin1String("//")))
+                return false;
+#ifdef Q_OS_WIN
+            // Reject NTFS alternate data streams (colon allowed only after drive letter).
+            if (normalized.indexOf(QLatin1Char(':'), 2) >= 0)
+                return false;
+#endif
+            const QStringList segments = normalized.split(QLatin1Char('/'));
+            if (segments.contains(QStringLiteral("..")))
+                return false;
+            for (const QString& seg : segments) {
+                if (seg.endsWith(QLatin1Char('.')) || seg.endsWith(QLatin1Char(' ')) ||
+                    seg.endsWith(QLatin1Char('\t')))
+                    return false;
+            }
+            if (info.isSymLink() || info.isJunction())
+                return false;
+            QFileInfo ancestor(info.absolutePath());
+            for (int depth = 0; depth < 64; ++depth) {
+                if (ancestor.isSymLink() || ancestor.isJunction())
+                    return false;
+                const QString parentPath = ancestor.absolutePath();
+                if (parentPath == ancestor.absoluteFilePath() || parentPath.isEmpty())
+                    break;
+                ancestor = QFileInfo(parentPath);
+            }
             static const QStringList blockedSuffixes = {
                 QStringLiteral("exe"), QStringLiteral("bat"), QStringLiteral("cmd"), QStringLiteral("ps1"),
-                QStringLiteral("vbs"), QStringLiteral("vbe"), QStringLiteral("js"), QStringLiteral("jse"),
-                QStringLiteral("wsf"), QStringLiteral("wsh"), QStringLiteral("hta"), QStringLiteral("msi"),
-                QStringLiteral("msp"), QStringLiteral("scr"), QStringLiteral("com"), QStringLiteral("pif"),
-                QStringLiteral("lnk"), QStringLiteral("reg")
+                QStringLiteral("psm1"), QStringLiteral("psd1"), QStringLiteral("ps1xml"),
+                QStringLiteral("vbs"), QStringLiteral("vbe"), QStringLiteral("vb"),
+                QStringLiteral("js"), QStringLiteral("jse"), QStringLiteral("ws"), QStringLiteral("wsc"),
+                QStringLiteral("wsf"), QStringLiteral("wsh"), QStringLiteral("hta"),
+                QStringLiteral("msi"), QStringLiteral("msp"), QStringLiteral("mst"),
+                QStringLiteral("msix"), QStringLiteral("appx"), QStringLiteral("msixbundle"),
+                QStringLiteral("appxbundle"), QStringLiteral("scr"), QStringLiteral("com"),
+                QStringLiteral("pif"), QStringLiteral("lnk"), QStringLiteral("url"), QStringLiteral("scf"),
+                QStringLiteral("reg"), QStringLiteral("cpl"), QStringLiteral("chm"), QStringLiteral("msc"),
+                QStringLiteral("jar"), QStringLiteral("py"), QStringLiteral("pyw"), QStringLiteral("pyz"),
+                QStringLiteral("pl"), QStringLiteral("rb"), QStringLiteral("msh"), QStringLiteral("msh1"),
+                QStringLiteral("msh2"), QStringLiteral("mshxml"), QStringLiteral("gadget"),
+                QStringLiteral("inf"), QStringLiteral("hlp"), QStringLiteral("xll"), QStringLiteral("xbap"),
+                QStringLiteral("docm"), QStringLiteral("dotm"), QStringLiteral("xlsm"), QStringLiteral("xltm"),
+                QStringLiteral("xlam"), QStringLiteral("pptm"), QStringLiteral("potm"), QStringLiteral("ppsm"),
+                QStringLiteral("ade"), QStringLiteral("adp"), QStringLiteral("mdb"), QStringLiteral("mde"),
+                QStringLiteral("shb"), QStringLiteral("shs")
             };
-            if (blockedSuffixes.contains(info.suffix().toLower()))
+            const QString suffix = info.suffix().toLower();
+            if (blockedSuffixes.contains(suffix))
+                return false;
+            const QString canonical = info.canonicalFilePath();
+            if (!canonical.isEmpty() && blockedSuffixes.contains(QFileInfo(canonical).suffix().toLower()))
                 return false;
         }
         urlOut = QUrl::fromLocalFile(expanded);
@@ -516,7 +664,11 @@ void AutomationRun::step()
         return;
     }
     if (t == "loop") {
-        stack_.append(Block{node.value("steps").toArray(), 0, a.toInt()});
+        bool ok = false;
+        const int times = a.toInt(&ok);
+        const auto steps = node.value("steps").toArray();
+        if (ok && times > 0 && !steps.isEmpty())
+            stack_.append(Block{steps, 0, times});
         later();
         return;
     }

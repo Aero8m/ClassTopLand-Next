@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <optional>
 
@@ -122,7 +123,8 @@ private:
     int activeWindowCount(const QDateTime& nowUtc, const QString& excludeId = {}) const;
     int indexOf(const QString& id) const;
     static QByteArray encodeManifest(const QList<Entry>& entries);
-    void pruneHistory(QList<Entry>& entries, const QDateTime& nowUtc) const;
+    void pruneHistory(QList<Entry>& entries, const QDateTime& nowUtc,
+                      QStringList* removedSnapshots = nullptr) const;
 
     QString directory_;
     QList<Entry> entries_;

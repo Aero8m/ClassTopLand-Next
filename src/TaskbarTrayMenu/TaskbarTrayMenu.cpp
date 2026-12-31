@@ -1650,6 +1650,7 @@ void TaskbarTrayMenu::resetLockInputs()
 void TaskbarTrayMenu::clearLock()
 {
     if (!locked_) return;
+    const bool wasVisible = isVisible() && !hiding_;
     locked_ = false;
     resetLockInputs();
     if (lockWidget_) lockWidget_->hide();
@@ -1659,6 +1660,22 @@ void TaskbarTrayMenu::clearLock()
     if (bodyScroll_) bodyScroll_->show();
     if (normalFooter_) normalFooter_->show();
     rebuildTabOrder();
+    if (wasVisible) {
+        QScreen* screen = nullptr;
+        if (lastTrayGeometry_.isValid())
+            screen = QGuiApplication::screenAt(lastTrayGeometry_.center());
+        else if (LinuxWindowHelper::isCursorPositionReliable())
+            screen = QGuiApplication::screenAt(QCursor::pos());
+        if (!screen) screen = QGuiApplication::primaryScreen();
+        if (screen) {
+            const QRect available = screen->availableGeometry();
+            const QSize targetSize = panelSize(available);
+            setFixedSize(targetSize);
+            if (!LinuxWindowHelper::isLayerShellWindow(this))
+                move(positionForAnchor(lastTrayGeometry_, targetSize, available, &animationOffset_));
+        }
+        update();
+    }
 }
 
 void TaskbarTrayMenu::showLockedMenu(const QRect& trayGeometry)
@@ -1782,7 +1799,10 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
 {
     lastTrayGeometry_ = trayGeometry;
     ++presentationRevision_;
-    if (locked_) clearLock();
+    if (locked_) {
+        showLockedMenu(trayGeometry);
+        return;
+    }
     if (isVisible() && !hiding_) {
         raise();
         activateWindow();

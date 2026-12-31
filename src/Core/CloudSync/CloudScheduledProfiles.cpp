@@ -323,6 +323,12 @@ QJsonObject CloudScheduledProfiles::activeTelemetry() const
             {QStringLiteral("sha256"), active->sha256}};
 }
 
+void CloudScheduledProfiles::cancelSync()
+{
+    ++syncEpoch_;
+    syncInFlight_ = false;
+}
+
 void CloudScheduledProfiles::clearAll()
 {
     ++syncEpoch_;
@@ -333,6 +339,8 @@ void CloudScheduledProfiles::clearAll()
     reportedActivated_.clear();
     reportedReverted_.clear();
     failedActivation_.clear();
+    failedDownloads_.clear();
+    downloadFailures_.clear();
     clockSkewSeconds_.reset();
     QDir(cacheDir()).removeRecursively();
     QFile::remove(manifestPath());
@@ -341,7 +349,7 @@ void CloudScheduledProfiles::clearAll()
 
 void CloudScheduledProfiles::sync(CloudApi* api, const QString& origin, const QByteArray& bearer,
                                   const QString& serverManifestVersion, const QDateTime& serverTimeUtc,
-                                  std::function<void()> onUnauthorized)
+                                  std::function<void()> onUnauthorized, bool allowFollowUp)
 {
     if (serverTimeUtc.isValid()) {
         clockSkewSeconds_ = static_cast<int>(
@@ -360,7 +368,8 @@ void CloudScheduledProfiles::sync(CloudApi* api, const QString& origin, const QB
     QPointer<CloudScheduledProfiles> guard(this);
     QPointer<CloudApi> apiGuard(api);
     api->postJson(Cloud::apiUrl(origin, QStringLiteral("/device/scheduled-profiles/sync")), bearer, body,
-                  [guard, apiGuard, origin, bearer, epoch, onUnauthorized = std::move(onUnauthorized)](
+                  [guard, apiGuard, origin, bearer, epoch, allowFollowUp,
+                   onUnauthorized = std::move(onUnauthorized)](
                       const CloudApi::Reply& reply) mutable {
                       if (!guard || guard->syncEpoch_ != epoch || !apiGuard) return;
                       if (reply.status == 401) {
@@ -412,6 +421,15 @@ void CloudScheduledProfiles::sync(CloudApi* api, const QString& origin, const QB
                               oldMap.insert(old.id, old);
                           }
                       }
+                      const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+                      for (auto it = guard->failedDownloads_.begin(); it != guard->failedDownloads_.end();) {
+                          if (!remoteIds.contains(it.key())) {
+                              guard->downloadFailures_.remove(it.key());
+                              it = guard->failedDownloads_.erase(it);
+                          } else {
+                              ++it;
+                          }
+                      }
                       QList<Entry> merged;
                       QList<Entry> toDownload;
                       for (auto item : remoteEntries) {
@@ -423,10 +441,21 @@ void CloudScheduledProfiles::sync(CloudApi* api, const QString& origin, const QB
                                               QFileInfo::exists(path);
                           if (hasOld) {
                               item.cached = true;
+                              guard->failedDownloads_.remove(item.id);
+                              guard->downloadFailures_.remove(item.id);
                               merged.append(item);
                           } else {
                               item.cached = false;
                               merged.append(item);
+                              const auto failIt = guard->failedDownloads_.constFind(item.id);
+                              if (failIt != guard->failedDownloads_.cend() &&
+                                  failIt->first == item.sha256 && failIt->second > nowUtc) {
+                                  continue;
+                              }
+                              if (failIt != guard->failedDownloads_.cend() && failIt->first != item.sha256) {
+                                  guard->failedDownloads_.remove(item.id);
+                                  guard->downloadFailures_.remove(item.id);
+                              }
                               toDownload.append(item);
                           }
                       }
@@ -441,39 +470,47 @@ void CloudScheduledProfiles::sync(CloudApi* api, const QString& origin, const QB
                       if (toDownload.isEmpty()) {
                           guard->syncInFlight_ = false;
                           emit guard->changed();
-                          guard->flushEventsIfNeeded(apiGuard, origin, bearer, std::move(onUnauthorized));
                       } else {
-                          guard->downloadNext(apiGuard, origin, bearer, 0, std::move(toDownload),
-                                              std::move(onUnauthorized));
+                          guard->downloadNext(apiGuard, origin, bearer, 0, std::move(toDownload), 0,
+                                              allowFollowUp, std::move(onUnauthorized));
                       }
                   });
 }
 
 void CloudScheduledProfiles::downloadNext(CloudApi* api, const QString& origin, const QByteArray& bearer,
-                                          int index, QList<Entry> pendingDownloads,
-                                          std::function<void()> onUnauthorized)
+                                          int index, QList<Entry> pendingDownloads, int newlyCached,
+                                          bool allowFollowUp, std::function<void()> onUnauthorized)
 {
     if (index >= pendingDownloads.size()) {
         syncInFlight_ = false;
         QString err;
         saveManifest(&err);
         emit changed();
-        flushEventsIfNeeded(api, origin, bearer, std::move(onUnauthorized));
+        if (allowFollowUp && newlyCached > 0)
+            flushEventsIfNeeded(api, origin, bearer, std::move(onUnauthorized));
         return;
     }
     const Entry entry = pendingDownloads.at(index);
+    const auto recordFailure = [this, &entry](const QString& reason) {
+        const int count = downloadFailures_.value(entry.id, 0) + 1;
+        downloadFailures_.insert(entry.id, count);
+        const int delaySecs = qMin(600, 30 * (1 << qMin(count - 1, 5)));
+        failedDownloads_.insert(entry.id, {entry.sha256, QDateTime::currentDateTimeUtc().addSecs(delaySecs)});
+        queueEvent(entry.id, QStringLiteral("failed"), reason);
+    };
     QUrl url;
     QString urlErr;
     if (!Cloud::resolveApiPath(origin, entry.downloadPath, url, &urlErr)) {
-        queueEvent(entry.id, QStringLiteral("failed"), urlErr);
-        downloadNext(api, origin, bearer, index + 1, std::move(pendingDownloads), std::move(onUnauthorized));
+        recordFailure(urlErr);
+        downloadNext(api, origin, bearer, index + 1, std::move(pendingDownloads), newlyCached,
+                     allowFollowUp, std::move(onUnauthorized));
         return;
     }
     const quint64 epoch = syncEpoch_;
     QPointer<CloudScheduledProfiles> guard(this);
     QPointer<CloudApi> apiGuard(api);
     api->get(url, bearer,
-             [guard, apiGuard, origin, bearer, epoch, index, entry,
+             [guard, apiGuard, origin, bearer, epoch, index, entry, newlyCached, allowFollowUp,
               pendingDownloads = std::move(pendingDownloads),
               onUnauthorized = std::move(onUnauthorized)](const CloudApi::Reply& reply) mutable {
                  if (!guard || guard->syncEpoch_ != epoch || !apiGuard) return;
@@ -482,29 +519,38 @@ void CloudScheduledProfiles::downloadNext(CloudApi* api, const QString& origin, 
                      if (onUnauthorized) onUnauthorized();
                      return;
                  }
+                 const auto failEntry = [&guard, &entry](const QString& reason) {
+                     const int count = guard->downloadFailures_.value(entry.id, 0) + 1;
+                     guard->downloadFailures_.insert(entry.id, count);
+                     const int delaySecs = qMin(600, 30 * (1 << qMin(count - 1, 5)));
+                     guard->failedDownloads_.insert(
+                         entry.id, {entry.sha256, QDateTime::currentDateTimeUtc().addSecs(delaySecs)});
+                     guard->queueEvent(entry.id, QStringLiteral("failed"), reason);
+                 };
                  if (!reply.ok()) {
                      qCWarning(lcScheduled) << "Download failed for scheduled profile" << entry.id << reply.status;
-                     guard->queueEvent(entry.id, QStringLiteral("failed"),
-                                       QStringLiteral("download_failed"));
+                     failEntry(QStringLiteral("download_failed"));
                  } else {
                      Profile decoded;
                      QString err;
                      if (!ScheduledProfiles::decodeSnapshot(reply.body, entry.formatVersion, entry.sha256,
                                                             /*allowFileAudio=*/false, decoded, &err)) {
-                         guard->queueEvent(entry.id, QStringLiteral("failed"), err);
+                         failEntry(err);
                      } else if (!ScheduledProfiles::atomicWriteFile(guard->cachePath(entry.id), reply.body, &err)) {
-                         guard->queueEvent(entry.id, QStringLiteral("failed"),
-                                           QStringLiteral("save_failed: ") + err);
+                         failEntry(QStringLiteral("save_failed: ") + err);
                      } else {
+                         guard->failedDownloads_.remove(entry.id);
+                         guard->downloadFailures_.remove(entry.id);
                          for (auto& current : guard->entries_) {
                              if (current.id == entry.id) current.cached = true;
                          }
                          guard->failedActivation_.remove(entry.id);
                          guard->queueEvent(entry.id, QStringLiteral("cached"));
+                         ++newlyCached;
                      }
                  }
                  guard->downloadNext(apiGuard, origin, bearer, index + 1, std::move(pendingDownloads),
-                                     std::move(onUnauthorized));
+                                     newlyCached, allowFollowUp, std::move(onUnauthorized));
              });
 }
 
@@ -512,5 +558,5 @@ void CloudScheduledProfiles::flushEventsIfNeeded(CloudApi* api, const QString& o
                                                  std::function<void()> onUnauthorized)
 {
     if (!pendingEvents_.isEmpty() && !syncInFlight_)
-        sync(api, origin, bearer, manifestVersion_, {}, std::move(onUnauthorized));
+        sync(api, origin, bearer, manifestVersion_, {}, std::move(onUnauthorized), /*allowFollowUp=*/false);
 }

@@ -181,9 +181,11 @@ bool AppComposer::initInstances()
         showScheduleError(title + QStringLiteral(": ") + message);
     });
     connect(plugins_.get(), &PluginManager::restartRequested, this, [this] {
+        QScopedValueRollback<bool> recovering(pendingPluginRecovery_, true);
         requestExit(TaskbarTrayMenu::RestartExitCode);
-        if (!exitAccepted_) {
-            auto candidate = ConfigManager::instance().config(); candidate.pluginConfig.recoveryNextStart = false;
+        if (!exitAccepted_ && !pluginExitGuardPending_) {
+            auto candidate = ConfigManager::instance().config();
+            candidate.pluginConfig.recoveryNextStart = false;
             ConfigManager::instance().commit(candidate);
         }
     });
@@ -502,7 +504,18 @@ void AppComposer::showOnboarding()
     if (!initialized_ || exitAccepted_ || restartPreparing_ || restartAccepted_) return;
     if (!onboarding_) {
         onboarding_ = std::make_unique<OnboardingController>(
-            [this] { openTrayMenu(trayIcon_ ? trayIcon_->geometry() : QRect()); return trayMenu_.get(); },
+            [this]() -> TaskbarTrayMenu* {
+                const QRect anchor = trayIcon_ ? trayIcon_->geometry() : QRect();
+                if (ConfigManager::instance().config().passwordProtectionConfig.enabled &&
+                    (!trayMenu_ || !trayMenu_->isVisible() || trayMenu_->isHiding() || trayMenu_->isLocked())) {
+                    ensureTrayMenu();
+                    trayMenu_->showLockedMenu(anchor);
+                } else {
+                    if (trayMenu_ && trayMenu_->isLocked()) trayMenu_->clearLock();
+                    openTrayMenu(anchor);
+                }
+                return trayMenu_.get();
+            },
             [this] { showProfileEditorWindow(); return profileEditorWindow_.get(); },
             [this]() -> SettingsWindow* {
                 if (settingsWindow_ && (settingsWindow_->hasUnsavedInput() || settingsWindow_->hasPendingOperations()))
@@ -635,6 +648,15 @@ void AppComposer::showTrayMenu()
         ensureTrayMenu();
         trayMenu_->showLockedMenu(anchor);
         return;
+    }
+    if (trayMenu_ && trayMenu_->isLocked()) {
+        const bool wasVisible = trayMenu_->isVisible() && !trayMenu_->isHiding();
+        trayMenu_->clearLock();
+        if (wasVisible) {
+            refreshScheduleMenu();
+            if (!pendingScheduleError_.isEmpty())
+                trayMenu_->showScheduleError(std::exchange(pendingScheduleError_, {}));
+        }
     }
     openTrayMenu(anchor);
 }
@@ -908,8 +930,9 @@ void AppComposer::showProfileEditorWindow()
 void AppComposer::refreshScheduleMenu()
 {
     if (!trayMenu_ || !courseBar) return;
-    const auto& profile = std::as_const(ProfileManager::instance()).profile();
-    const auto temporary = ProfileManager::instance().temporaryProfile();
+    const auto& manager = ProfileManager::instance();
+    const auto& profile = manager.baselineProfile();
+    const auto temporary = manager.temporaryProfile();
     QList<TaskbarTrayMenu::ScheduleChoice> choices;
     const int weekday = QDate::currentDate().dayOfWeek();
     for (const auto& week : profile.schedules) {
@@ -1109,25 +1132,35 @@ bool AppComposer::prepareToExit(int exitCode)
         pluginExitGuardPending_ = true;
         const auto profileRequest = pendingProfileId_;
         const auto uiAccessRequest = pendingUiAccess_;
+        const bool recoveryRequest = pendingPluginRecovery_;
         const auto restore = pendingRestore_;
-        pluginUi_->prepareAll([this, exitCode, profileRequest, uiAccessRequest, restore](bool allowed) {
+        pluginUi_->prepareAll([this, exitCode, profileRequest, uiAccessRequest, recoveryRequest, restore](bool allowed) {
+            auto clearRecoveryFlag = [] {
+                auto candidate = ConfigManager::instance().config();
+                if (!candidate.pluginConfig.recoveryNextStart) return;
+                candidate.pluginConfig.recoveryNextStart = false;
+                ConfigManager::instance().commit(candidate);
+            };
             if (!allowed || !initialized_ || shutdown_) {
                 pluginExitGuardPending_ = false;
+                if (recoveryRequest && initialized_ && !shutdown_) clearRecoveryFlag();
                 if (TaskbarTrayMenu::isUpdateExitCode(exitCode) && update_)
                     update_->installationDeferred(tr("已取消退出。安装包已准备好，可以重试。"), "plugin_exit_cancelled");
                 if (uiAccessRequest && settingsWindow_) settingsWindow_->setUiAccessSwitching(false);
                 return;
             }
             if (plugins_) plugins_->setWritesBlocked(true);
-            QTimer::singleShot(0, this, [this, exitCode, profileRequest, uiAccessRequest, restore] {
+            QTimer::singleShot(0, this, [this, exitCode, profileRequest, uiAccessRequest, recoveryRequest, restore, clearRecoveryFlag] {
                 if (!initialized_ || shutdown_ || exitAccepted_) return;
                 // Keep other exit requests blocked until the original request is restored.
                 pluginExitGuardPending_ = false;
                 pluginExitGuardReady_ = true;
                 QScopedValueRollback<QString> selection(pendingProfileId_, profileRequest);
                 QScopedValueRollback<std::optional<bool>> request(pendingUiAccess_, uiAccessRequest);
+                QScopedValueRollback<bool> recovering(pendingPluginRecovery_, recoveryRequest);
                 QScopedValueRollback<std::function<QString()>> restoring(pendingRestore_, restore);
                 requestExit(exitCode);
+                if (recoveryRequest && !exitAccepted_ && !pluginExitGuardPending_) clearRecoveryFlag();
                 if (uiAccessRequest && !restartAccepted_ && settingsWindow_) settingsWindow_->setUiAccessSwitching(false);
             });
         });
@@ -1256,6 +1289,10 @@ void AppComposer::selectWeekSchedule(const QString& id)
 {
     if (!initialized_ || !trayMenu_ || !courseBar) return;
     auto& manager = ProfileManager::instance();
+    if (manager.isTemporaryActive()) {
+        trayMenu_->showScheduleError(tr("当前正在使用临时档案，结束后可切换日常周课表"));
+        return;
+    }
     if (manager.baselineProfile().activeWeekScheduleId == id) return;
     QString error;
     if (!manager.selectWeekSchedule(id, &error)) {

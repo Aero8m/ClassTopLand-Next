@@ -196,6 +196,7 @@ void DesktopCountdown::refresh()
     const qint64 remaining = config_.targetDateTime.isValid()
         ? clock_().msecsTo(config_.targetDateTime) : 0;
     expired_ = remaining <= 0;
+    bool stabilizeNumberWidth = false;
     QString englishUnit;
     if (expired_) {
         prefix_->clear(); unit_->clear(); tail_->clear();
@@ -226,19 +227,20 @@ void DesktopCountdown::refresh()
             tail = fraction;
         } else {
             value = duration; unit_->setText(tr("毫秒")); englishUnit = QStringLiteral("MILLISECONDS");
+            stabilizeNumberWidth = true;
         }
         number_->setText(QString::number(value));
         tail_->setText(tail);
         english_->setText(QStringLiteral("There are %1 %2\nleft until %3")
             .arg(value).arg(englishUnit, config_.englishTag).toUpper());
     }
-    updateGeometryAndFonts();
+    updateGeometryAndFonts(stabilizeNumberWidth);
     const int interval = expired_ || !config_.showMilliseconds ? 1000 : 50;
     if (timer_->interval() != interval) timer_->setInterval(interval);
     if (isVisible() && config_.enable && !timer_->isActive()) timer_->start();
 }
 
-void DesktopCountdown::updateGeometryAndFonts()
+void DesktopCountdown::updateGeometryAndFonts(bool stabilizeNumberWidth)
 {
     auto* screen = targetScreen();
     if (!screen) return;
@@ -253,9 +255,11 @@ void DesktopCountdown::updateGeometryAndFonts()
         return text;
     };
     const auto actualNumber = number_->text();
-    const auto numberPattern = digitPattern(actualNumber);
+    // Measure the actual digits except in sub-second ms mode (20 Hz), where '8'
+    // placeholders avoid layout churn and horizontal unit jitter.
+    const auto measuredNumber = stabilizeNumberWidth ? digitPattern(actualNumber) : actualNumber;
     const auto tailPattern = digitPattern(tail_->text());
-    const QStringList key{title, prefix_->text(), numberPattern, unit_->text(), tailPattern,
+    const QStringList key{title, prefix_->text(), measuredNumber, unit_->text(), tailPattern,
         config_.englishTag, QString::number(expired_),
         QString::number(available.width()), QString::number(available.height()),
         QString::number(config_.scalePercent), QString::number(logicalDpiX()),
@@ -265,7 +269,7 @@ void DesktopCountdown::updateGeometryAndFonts()
         layoutKey_ = key;
         const auto actualTail = tail_->text();
         displayedEnglish_.clear();
-        number_->setText(numberPattern);
+        if (stabilizeNumberWidth) number_->setText(measuredNumber);
         tail_->setText(tailPattern);
         const auto& families = fontFamilies();
         qreal scale = qBound(0.05, config_.scalePercent / 100.0, 2.0);
@@ -331,7 +335,7 @@ void DesktopCountdown::updateGeometryAndFonts()
         contentBounds_.translate(-bounds.topLeft());
         resize(bounds.size().boundedTo(available.size()));
         if (!config_.useLegacyPlacement) trimTransparentRight(this);
-        number_->setText(actualNumber);
+        if (stabilizeNumberWidth) number_->setText(actualNumber);
         tail_->setText(actualTail);
         title_->setToolTip(title);
     }

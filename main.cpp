@@ -40,17 +40,25 @@
 namespace {
 Q_LOGGING_CATEGORY(lcStartup, "ctx.startup")
 
+QString readStartupLogo()
+{
+    QFile logo(QStringLiteral(":/res/logo.txt"));
+    if (!logo.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
+    return QString::fromUtf8(logo.readAll()) +
+           QStringLiteral("----------------------------------------------------------------------------------------\n"
+                          "                                Powered By Aero8m\n");
+}
+
 void printStartupLogo()
 {
-    if (!Logger::consoleIsInteractive()) return;
-
-    QFile logo(QStringLiteral(":/res/logo.txt"));
-    if (!logo.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+    const QString banner = readStartupLogo();
+    if (banner.isEmpty()) return;
 
     auto& logger = Logger::instance();
-    logger.print(Logger::Level::Debug, QString::fromUtf8(logo.readAll()));
-    logger.print(Logger::Level::Debug, "----------------------------------------------------------------------------------------\n"
-                                      "                                Powered By Aero8m\n");
+    logger.setStartupBanner(banner);
+    if (!Logger::consoleIsInteractive()) return;
+
+    logger.print(Logger::Level::Debug, banner);
     logger.flush();
 }
 

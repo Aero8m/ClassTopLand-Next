@@ -92,14 +92,21 @@ void UpdatePlatform::cleanCompleted()
     QDir temp = QDir::temp();
     const auto jobs = temp.entryInfoList({QStringLiteral("ClassTopLand-Next-update-*")}, QDir::Dirs | QDir::NoSymLinks);
     for (const auto& job : jobs) {
+        if (job.isSymLink() || job.isJunction()) continue;
         const QDir directory(job.absoluteFilePath());
         const auto marker = directory.filePath(QString::fromWCharArray(UpdateWindows::Completed));
-        if (!QFileInfo(marker).isFile()) continue;
+        const QFileInfo markerInfo(marker);
+        if (!markerInfo.isFile() || markerInfo.isSymLink()) continue;
         const auto helper = directory.filePath(QString::fromWCharArray(UpdateWindows::LauncherName));
-        if (QFile::exists(helper) && !QFile::remove(helper)) continue;
+        const QFileInfo helperInfo(helper);
+        if (helperInfo.isSymLink()) continue;
+        if (helperInfo.exists() && !QFile::remove(helper)) continue;
         for (const auto& name : directory.entryList({QStringLiteral("ClassTopLand-Next-setup_build_*-amd64.exe")},
-                                                    QDir::Files | QDir::NoSymLinks))
-            QFile::remove(directory.filePath(name));
+                                                    QDir::Files | QDir::NoSymLinks)) {
+            const QString pkgPath = directory.filePath(name);
+            if (!QFileInfo(pkgPath).isSymLink())
+                QFile::remove(pkgPath);
+        }
         QFile::remove(marker);
         temp.rmdir(job.fileName());
     }

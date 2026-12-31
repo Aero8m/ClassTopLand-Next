@@ -77,7 +77,6 @@ PasswordPromptDialog::PasswordPromptDialog(const QString& title,
     connect(this, &ElaDialog::closeButtonClicked, this, &QDialog::reject);
     connect(cancelButton_, &ElaPushButton::clicked, this, &QDialog::reject);
     connect(confirmButton_, &ElaPushButton::clicked, this, &PasswordPromptDialog::handleSubmit);
-    connect(passwordEdit_, &QLineEdit::returnPressed, this, &PasswordPromptDialog::handleSubmit);
     connect(passwordEdit_, &QLineEdit::textEdited, this, [this] {
         if (errorLabel_->isVisible()) {
             errorLabel_->clear();

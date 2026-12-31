@@ -108,7 +108,7 @@ cmake --build build --parallel
 
 提交问题时，请尽可能附上系统版本、使用的提交或发布版本、复现步骤与预期结果；界面问题可附截图，构建问题可附构建日志。
 
-如需排查运行问题，请先从托盘退出已运行的实例，然后在 PowerShell 中进入程序所在目录执行以下命令，复现问题后再从托盘退出以结束捕获：
+如需排查运行问题，可在「设置 → 调试」中直接查看、筛选并导出本次运行的日志。若遇到启动阶段即退出的问题，请先从托盘退出已运行的实例，然后在 PowerShell 中进入程序所在目录执行以下命令，复现问题后再从托盘退出以结束捕获：
 
 ```powershell
 Start-Process -FilePath .\ClassTopLand-Next.exe -RedirectStandardOutput .\classtopland-console.txt -Wait

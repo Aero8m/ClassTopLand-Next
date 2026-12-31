@@ -197,7 +197,15 @@ void SchedulesTab::editWeek(bool create)
 void SchedulesTab::removeWeek()
 {
     const int index = weeks_->currentIndex();
-    if (index < 0 || !AppUi::confirm(this, tr("删除课表"), tr("确定删除“%1”及其全部课程？").arg(weeks_->currentText()))) return;
+    if (index < 0 || index >= session_->draft().schedules.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = session_->draft().schedules[index].id;
+    if (!AppUi::confirm(this, tr("删除课表"), tr("确定删除“%1”及其全部课程？").arg(weeks_->currentText()))) return;
+    if (session_->resetRevision() != revision || index < 0 ||
+        index >= session_->draft().schedules.size() || session_->draft().schedules[index].id != weekId) {
+        AppUi::error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
     session_->edit().schedules.removeAt(index); session_->notifyChanged();
 }
 void SchedulesTab::editDay()
@@ -232,8 +240,18 @@ void SchedulesTab::editDay()
 void SchedulesTab::removeDay()
 {
     const int week = weeks_->currentIndex(), day = dayIndex();
-    if (day < 0 || !AppUi::confirm(this, tr("移除星期"), tr("确定移除%1及其全部课程？").arg(weekdays_->currentText()))) return;
-    session_->edit().schedules[week].daySchedules.removeAt(day); session_->notifyChanged();
+    if (week < 0 || week >= session_->draft().schedules.size() ||
+        day < 0 || day >= session_->draft().schedules[week].daySchedules.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = session_->draft().schedules[week].id;
+    if (!AppUi::confirm(this, tr("移除星期"), tr("确定移除%1及其全部课程？").arg(weekdays_->currentText()))) return;
+    auto& schedules = session_->edit().schedules;
+    if (session_->resetRevision() != revision || week < 0 || week >= schedules.size() ||
+        schedules[week].id != weekId || day < 0 || day >= schedules[week].daySchedules.size()) {
+        AppUi::error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
+    schedules[week].daySchedules.removeAt(day); session_->notifyChanged();
 }
 void SchedulesTab::editCourse(int index)
 {
@@ -250,6 +268,8 @@ void SchedulesTab::editCourse(int index)
     auto* dialog = new FormDialog(this, index < 0 ? tr("新增课程") : tr("编辑课程"));
     auto* subject = new ElaComboBox; subject->setEditable(false);
     for (const auto& item : session_->draft().subjects) subject->addItem(item.name);
+    if (!value.subject.isEmpty() && subject->findText(value.subject) < 0)
+        subject->addItem(value.subject);
     subject->setCurrentText(value.subject); dialog->field(tr("科目"), subject);
     auto* from = new TimePicker(value.startTime); auto* to = new TimePicker(value.endTime);
     dialog->field(tr("开始时间"), from); dialog->field(tr("结束时间"), to);
@@ -279,21 +299,44 @@ void SchedulesTab::editCourse(int index)
 void SchedulesTab::removeCourse()
 {
     const int week = weeks_->currentIndex(), day = dayIndex(), index = AppUi::selected(table_);
-    if (day < 0 || index < 0 || !AppUi::confirm(this, tr("删除课程"), tr("确定删除所选课程？"))) return;
-    session_->edit().schedules[week].daySchedules[day].classes.removeAt(index); session_->notifyChanged();
+    if (week < 0 || week >= session_->draft().schedules.size() ||
+        day < 0 || day >= session_->draft().schedules[week].daySchedules.size() ||
+        index < 0 || index >= session_->draft().schedules[week].daySchedules[day].classes.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = session_->draft().schedules[week].id;
+    if (!AppUi::confirm(this, tr("删除课程"), tr("确定删除所选课程？"))) return;
+    auto& schedules = session_->edit().schedules;
+    if (session_->resetRevision() != revision || week < 0 || week >= schedules.size() ||
+        schedules[week].id != weekId || day < 0 || day >= schedules[week].daySchedules.size() ||
+        index < 0 || index >= schedules[week].daySchedules[day].classes.size()) {
+        AppUi::error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
+    schedules[week].daySchedules[day].classes.removeAt(index); session_->notifyChanged();
 }
 void SchedulesTab::applyLine()
 {
     using namespace AppUi;
     const int week = weeks_->currentIndex(), day = dayIndex(), line = lines_->currentIndex();
-    if (week < 0 || line < 0) return;
-    const int oldCount = day < 0 ? 0 : session_->draft().schedules[week].daySchedules[day].classes.size();
+    if (week < 0 || week >= session_->draft().schedules.size() ||
+        line < 0 || line >= session_->draft().timeLines.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const QString weekId = session_->draft().schedules[week].id;
+    const int weekday = weekdays_->currentIndex() + 1;
+    const int oldCount = (day < 0 || day >= session_->draft().schedules[week].daySchedules.size())
+        ? 0 : session_->draft().schedules[week].daySchedules[day].classes.size();
     const int newCount = session_->draft().timeLines[line].timePoints.size();
     const auto message = tr("将“%1”应用到%2：\n课程 %3 → %4，保留 %5 个科目，新增 %6 节，删除 %7 节。").arg(lines_->currentText(), weekdays_->currentText())
         .arg(oldCount).arg(newCount).arg(qMin(oldCount, newCount)).arg(qMax(0, newCount - oldCount)).arg(qMax(0, oldCount - newCount));
     if (!confirm(this, tr("应用时间线"), message)) return;
+    if (session_->resetRevision() != revision || week < 0 || week >= session_->draft().schedules.size() ||
+        session_->draft().schedules[week].id != weekId ||
+        line < 0 || line >= session_->draft().timeLines.size()) {
+        error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
     QString failure;
-    if (!session_->applyTimeLine(week, weekdays_->currentIndex() + 1, line, &failure)) error(this, failure);
+    if (!session_->applyTimeLine(week, weekday, line, &failure)) error(this, failure);
 }
 void SchedulesTab::focusItem(int index, int weekday, int row)
 {

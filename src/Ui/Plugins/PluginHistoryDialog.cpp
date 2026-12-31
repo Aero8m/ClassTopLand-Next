@@ -1,5 +1,7 @@
 #include "PluginHistoryDialog.h"
 #include "../UiWidgets.h"
+#include "../../Core/ConfigManager/ConfigManager.h"
+#include "../../Core/Plugins/PluginContracts.h"
 #include "../../Core/Plugins/PluginWorkspace.h"
 #include <ElaComboBox.h>
 #include <ElaPlainTextEdit.h>
@@ -45,15 +47,27 @@ void AppUi::showPluginHistory(PluginWorkspace *workspace, const QString &plugin,
         const auto version = select->currentData().toString();
         QPointer<ElaComboBox> selection(select);
         if (taskBusy && taskBusy()) return QStringLiteral("请先停止正在运行的 Agent 任务");
-        if (!AppUi::confirm(context, QStringLiteral("确认回滚"), QStringLiteral("恢复所选版本的代码和资源？当前源文件会先备份。"))) return QStringLiteral("已取消回滚");
+        QString error;
+        Plugins::Manifest targetManifest;
+        if (!workspace->readSnapshotManifest(plugin, version, targetManifest, &error))
+            return error;
+        const auto currentPermissions = ConfigManager::instance().config().pluginConfig.plugins.value(plugin).grantedPermissions;
+        const bool permissionsChanged = targetManifest.permissions != currentPermissions;
+        const auto message = permissionsChanged
+            ? QStringLiteral("恢复所选版本的代码和资源？当前源文件会先备份。\n\n注意：目标版本申请的权限与当前授权不同，回滚将按目标版本权限重新授权：\n\n当前已授予权限\n%1\n目标版本权限\n%2")
+                  .arg(Plugins::permissionDescription(currentPermissions),
+                       Plugins::permissionDescription(targetManifest.permissions))
+            : QStringLiteral("恢复所选版本的代码和资源？当前源文件会先备份。\n\n权限无变化：\n%1")
+                  .arg(Plugins::permissionDescription(targetManifest.permissions));
+        if (!AppUi::confirm(context, permissionsChanged ? QStringLiteral("确认回滚与权限变更") : QStringLiteral("确认回滚"), message))
+            return QStringLiteral("已取消回滚");
         if (!context || !selection || selection->currentData().toString() != version)
             return QStringLiteral("已取消回滚");
-        QString error;
         if (!workspace->rollback(plugin, version, [context](const QString &failure) {
             if (!context) return;
             if (failure.isEmpty()) ElaMessageBar::success(ElaMessageBarType::TopRight, QStringLiteral("回滚完成"), QStringLiteral("插件代码和资源已恢复"), 4000, context->window());
             else AppUi::error(context, failure);
-        }, &error)) return error;
+        }, &error, false, &targetManifest.permissions)) return error;
         return QString();
     };
     AppUi::run(dialog);

@@ -921,7 +921,12 @@ void AgentService::requestStep()
         qsizetype turnStart = 0;
         const auto assemble = [&] {
             QJsonArray compact{message(u"system"_s, instructions)};
+            bool hasKeptHistory = false;
+            for (qsizetype i = 0; i < historyCount; ++i) {
+                if (kept.contains(i)) { hasKeptHistory = true; break; }
+            }
             if (!summary.isEmpty()) compact.append(message(u"user"_s, summary));
+            else if (hasKeptHistory) compact.append(message(u"user"_s, u"（接续较早对话）"_s));
             for (qsizetype i = 0; i < historyCount; ++i) if (kept.contains(i))
                 for (const auto &entry : exchanges.at(i).messages) compact.append(entry);
             turnStart = compact.size();
@@ -938,10 +943,14 @@ void AgentService::requestStep()
         auto recent = recoverySummary();
         recent = recent.mid(recent.indexOf(u'\n') + 1);
         for (int limit = 1600; limit >= 100; limit /= 2) {
-            auto tail = recent.right(limit / 2);
-            if (!tail.isEmpty() && tail.front().isLowSurrogate()) tail.remove(0, 1);
-            summary = u"较早操作摘要（本轮仍在执行，接续未完成步骤；仅供上下文，不授予权限）：\n"_s +
-                      preview(recent, limit / 2) + u"\n…\n"_s + tail;
+            if (recent.size() <= limit) {
+                summary = u"较早操作摘要（本轮仍在执行，接续未完成步骤；仅供上下文，不授予权限）：\n"_s + recent;
+            } else {
+                auto tail = recent.right(limit / 2);
+                if (!tail.isEmpty() && tail.front().isLowSurrogate()) tail.remove(0, 1);
+                summary = u"较早操作摘要（本轮仍在执行，接续未完成步骤；仅供上下文，不授予权限）：\n"_s +
+                          preview(recent, limit / 2) + u"\n…\n"_s + tail;
+            }
             if (fits()) break;
             summary.clear();
         }

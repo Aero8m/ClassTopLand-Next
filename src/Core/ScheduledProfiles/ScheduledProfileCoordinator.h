@@ -81,6 +81,7 @@ private:
     QString activeId_;
     QString activeTitle_;
     QString activeSha256_;
+    QDateTime activeEndsAtUtc_;
     ScheduledProfiles::RulesMode activeRulesMode_ = ScheduledProfiles::RulesMode::Clear;
     QByteArray activeBaselineRulesSig_;
     QString activeOverriddenLocalId_;

@@ -89,7 +89,7 @@ void CloudRemoteReminder::stop(bool clearPending)
 void CloudRemoteReminder::reportResult(const QString& deliveryId, const QString& status, const QString& reason)
 {
     if (!active_ || !validId(deliveryId)) return;
-    pendingReceipts_.append(ReceiptItem{deliveryId, status, reason.left(1000)});
+    pendingReceipts_.append(ReceiptItem{nextReceiptSeq_++, deliveryId, status, reason.left(1000)});
     while (pendingReceipts_.size() > kMaxPendingReceipts)
         pendingReceipts_.removeFirst();
     if (!polling_) {
@@ -149,7 +149,13 @@ void CloudRemoteReminder::flushNextReceipt(std::function<void()> done)
                           done();
                           return;
                       }
-                      pendingReceipts_.removeFirst();
+                      const quint64 seq = item.seq;
+                      for (int i = 0; i < pendingReceipts_.size(); ++i) {
+                          if (pendingReceipts_.at(i).seq == seq) {
+                              pendingReceipts_.removeAt(i);
+                              break;
+                          }
+                      }
                       flushNextReceipt(std::move(done));
                   });
 }

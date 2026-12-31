@@ -1,6 +1,6 @@
 
 (function(host,apiVersion) {
-    let callbacks=Object.create(null),subscriptions=Object.create(null),serial=0,pages=Object.create(null),components=Object.create(null),views=Object.create(null),actions=Object.create(null),activeActions=Object.create(null),guard='',currentView='';
+    let callbacks=Object.create(null),subscriptions=Object.create(null),serial=0,pages=Object.create(null),components=Object.create(null),views=Object.create(null),actions=Object.create(null),activeActions=Object.create(null),guard='',currentView='',ctx=null;
     function scoped(token,fn,args,view) {let previous=guard,previousView=currentView;guard=token;currentView=view||'';try{return fn.apply(undefined,args);}finally{guard=previous;currentView=previousView;}}
     function request(method,args,callback,retain) {
         args=args||{};if(guard)args._guard=guard;
@@ -47,7 +47,7 @@
         openPage:function(id,cb){return request('ui.openPage',{id:id},cb);},
         catalog:function(cb){return request('ui.catalog',{},cb);}
     };
-    let ctx={
+    ctx={
         apiVersion:apiVersion,
         courses:{getSnapshot:function(cb){return request('courses.getSnapshot',{},cb);}},
         profiles:{getCurrent:function(cb){return request('profiles.getCurrent',{},cb);},applyChanges:function(args,cb){return request('profiles.applyChanges',args,cb);}},

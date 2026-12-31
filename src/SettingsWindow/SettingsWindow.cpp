@@ -17,6 +17,7 @@
 #include "tabs/ProfileSettingsTab.h"
 #include "tabs/ScheduledProfilesSettingsTab.h"
 #include "tabs/DataMigrationSettingsTab.h"
+#include "tabs/DebugSettingsTab.h"
 #include "tabs/UpdateSettingsTab.h"
 #include "tabs/WindowInterceptionSettingsTab.h"
 #include "tabs/PasswordProtectionSettingsTab.h"
@@ -163,6 +164,9 @@ void SettingsWindow::initUI(AutomationService* automation)
             return new UpdateSettingsTab(update_, host);
         });
     }
+    pages_->add(QStringLiteral("debug"), tr("调试"), ElaIconType::Bug, [](QWidget* host) {
+        return new DebugSettingsTab(host);
+    });
 
     // Keep the initial sidebar compact enough to show every group and top-level item at default size.
 
