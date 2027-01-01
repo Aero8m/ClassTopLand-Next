@@ -213,24 +213,34 @@ void OnboardingOverlay::reposition(QWidget* target, QScreen* fallback)
     if (!display) return;
     const auto bounds = display->geometry();
     if (LinuxWindowHelper::isLayerShellWindow(this)) {
-        if (screen() != display) {
+        if (requestedScreen_ != display) {
             focus_.stop();
             setSpotlight({});
             destination_ = {};
+            requestedScreen_ = display;
+            requestedBounds_ = bounds;
         }
         LinuxWindowHelper::updateLayerPlacement(
             this, Qt::TopEdge | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge, {}, display);
-    } else if (geometry() != bounds) {
+    } else if (requestedScreen_ != display || requestedBounds_ != bounds) {
         focus_.stop();
         setSpotlight({});
         destination_ = {};
+        requestedScreen_ = display;
+        requestedBounds_ = bounds;
         setScreen(display);
         setGeometry(bounds);
     }
-    const QRect area = display->availableGeometry().translated(-bounds.topLeft()).adjusted(12, 12, -12, -12);
+    const auto toOverlay = [&](const QRect& globalRect) {
+        return LinuxWindowHelper::canPositionGlobally()
+                   ? QRect(mapFromGlobal(globalRect.topLeft()), globalRect.size())
+                   : globalRect.translated(-bounds.topLeft());
+    };
+    const QRect localBounds = rect();
+    const QRect area = (toOverlay(display->availableGeometry()) & localBounds).adjusted(12, 12, -12, -12);
     QRect hole;
     if (global.intersects(bounds)) {
-        hole = global.translated(-bounds.topLeft()).adjusted(-6, -6, 6, 6) & rect().adjusted(2, 2, -2, -2);
+        hole = toOverlay(global).adjusted(-6, -6, 6, 6) & localBounds.adjusted(2, 2, -2, -2);
     }
     int width = qMin(468, area.width());
     // Leave space alongside a tall panel on compact displays.
@@ -299,6 +309,8 @@ void OnboardingOverlay::dismiss()
 {
     for (auto* animation : {&focus_, &fade_, &floatIn_, &reveal_}) animation->stop();
     hide();
+    requestedScreen_.clear();
+    requestedBounds_ = {};
     destination_ = {};
     setSpotlight({});
 }

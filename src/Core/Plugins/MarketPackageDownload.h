@@ -31,6 +31,18 @@ struct MarketPackageDownload
         return true;
     }
 
+    bool reset()
+    {
+        if (!file->seek(0) || !file->resize(0)) {
+            failed = true;
+            return false;
+        }
+        hash.reset();
+        received = 0;
+        failed = false;
+        return true;
+    }
+
     bool verify(const QByteArray& sha256)
     {
         return !failed && received == expectedSize && hash.result().toHex() == sha256 && file->flush();

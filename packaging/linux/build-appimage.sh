@@ -329,12 +329,86 @@ for lib in "${FORBIDDEN_LIBS[@]}"; do
   fi
 done
 
+# Stage libOpenGL.so.0 as an opt-in fallback for distros without libopengl0 (e.g. Deepin 20).
+# It is a pure GLVND frontend wrapper and is only loaded by AppRun when the host lacks it.
+FALLBACK_LIB_DIR="${APPDIR}/usr/lib-fallback"
+OPENGL_SRC=""
+for ldcfg in "$(command -v ldconfig 2>/dev/null || true)" /sbin/ldconfig; do
+  if [[ -n "$ldcfg" && -x "$ldcfg" ]]; then
+    OPENGL_SRC="$("$ldcfg" -p 2>/dev/null | awk '/libOpenGL\.so\.0 \(libc6,x86-64\)/ {print $NF; exit}' || true)"
+    [[ -n "$OPENGL_SRC" && -f "$OPENGL_SRC" ]] && break
+  fi
+done
+if [[ -z "$OPENGL_SRC" || ! -f "$OPENGL_SRC" ]]; then
+  for candidate in \
+    /usr/lib64/libOpenGL.so.0 \
+    /usr/lib/x86_64-linux-gnu/libOpenGL.so.0 \
+    /lib64/libOpenGL.so.0 \
+    /lib/x86_64-linux-gnu/libOpenGL.so.0 \
+    /usr/lib/libOpenGL.so.0; do
+    if [[ -f "$candidate" ]]; then
+      OPENGL_SRC="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$OPENGL_SRC" || ! -f "$OPENGL_SRC" ]]; then
+  echo "ERROR: libOpenGL.so.0 not found on build host; install libglvnd-opengl (or libopengl0)" >&2
+  exit 1
+fi
+OPENGL_REAL="$(readlink -f "$OPENGL_SRC")"
+mapfile -t OPENGL_NEEDED < <(LC_ALL=C readelf -d "$OPENGL_REAL" | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p')
+for dep in "${OPENGL_NEEDED[@]}"; do
+  case "$dep" in
+    libGLdispatch.so.0|libc.so.6|libdl.so.2|libpthread.so.0|libm.so.6) ;;
+    *)
+      echo "ERROR: Refusing to stage fallback libOpenGL.so.0 with unexpected dependency: ${dep}" >&2
+      exit 1
+      ;;
+  esac
+done
+mkdir -p "$FALLBACK_LIB_DIR"
+cp -L "$OPENGL_REAL" "${FALLBACK_LIB_DIR}/libOpenGL.so.0"
+chmod 0755 "${FALLBACK_LIB_DIR}/libOpenGL.so.0"
+
+# Replace AppRun with a wrapper that appends usr/lib-fallback only when the host lacks libOpenGL.so.0.
+rm -f "${APPDIR}/AppRun"
+cat > "${APPDIR}/AppRun" <<'EOF'
+#!/bin/sh
+set -e
+APPDIR="$(dirname "$(readlink -f "$0")")"
+has_host_opengl() {
+  for ldcfg in "$(command -v ldconfig 2>/dev/null || true)" /sbin/ldconfig; do
+    if [ -n "$ldcfg" ] && [ -x "$ldcfg" ]; then
+      if "$ldcfg" -p 2>/dev/null | grep -q 'libOpenGL\.so\.0.*x86-64'; then
+        return 0
+      fi
+    fi
+  done
+  for p in \
+    /usr/lib/x86_64-linux-gnu/libOpenGL.so.0 \
+    /lib/x86_64-linux-gnu/libOpenGL.so.0 \
+    /usr/lib64/libOpenGL.so.0 \
+    /lib64/libOpenGL.so.0 \
+    /usr/lib/libOpenGL.so.0; do
+    [ -e "$p" ] && return 0
+  done
+  return 1
+}
+if [ -f "${APPDIR}/usr/lib-fallback/libOpenGL.so.0" ] && ! has_host_opengl; then
+  export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}${APPDIR}/usr/lib-fallback"
+fi
+exec "${APPDIR}/usr/bin/ClassTopLand-Next" "$@"
+EOF
+chmod 0755 "${APPDIR}/AppRun"
+
 # Verify required files and critical Qt plugins.
 REQUIRED_IN_APPDIR=(
   "AppRun"
   "usr/bin/ClassTopLand-Next"
   "usr/bin/qt.conf"
   "usr/lib/libElaWidgetTools.so"
+  "usr/lib-fallback/libOpenGL.so.0"
   "usr/share/licenses/ClassTopLand-Next/LICENSE.libcurl.txt"
   "usr/share/applications/classtopland-next.desktop"
   "usr/share/icons/hicolor/256x256/apps/classtopland-next.png"
@@ -512,6 +586,9 @@ mkdir -p "$EXTRACT_TEST_DIR"
   cd "$EXTRACT_TEST_DIR"
   "$APPIMAGE_PATH" --appimage-extract >/dev/null
   test -x squashfs-root/AppRun
+  grep -q 'usr/lib-fallback' squashfs-root/AppRun
+  test -f squashfs-root/usr/lib-fallback/libOpenGL.so.0
+  test ! -e squashfs-root/usr/lib/libOpenGL.so.0
   test -x squashfs-root/usr/bin/ClassTopLand-Next
   test -f squashfs-root/usr/share/applications/classtopland-next.desktop
 )
@@ -523,6 +600,7 @@ tar -C "$STAGE_ROOT" -czf "$TARBALL_PATH" "$PKG_BASENAME"
 
 # Smoke-test tarball contents.
 tar -tzf "$TARBALL_PATH" | grep -Fx "${PKG_BASENAME}/AppRun" >/dev/null
+tar -tzf "$TARBALL_PATH" | grep -Fx "${PKG_BASENAME}/usr/lib-fallback/libOpenGL.so.0" >/dev/null
 
 rm -rf "$STAGE_ROOT"
 ls -lh "$APPIMAGE_PATH" "$TARBALL_PATH"

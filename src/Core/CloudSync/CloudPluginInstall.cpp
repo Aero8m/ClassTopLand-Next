@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QTimer>
@@ -21,6 +22,34 @@
 #endif
 
 namespace {
+Q_LOGGING_CATEGORY(lcCloudInstall, "ctx.cloud.install")
+
+constexpr int MaxDownloadRedirects = 5;
+
+bool isRedirectStatus(int status)
+{
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+bool isSafeRedirectTarget(const QUrl& current, const QUrl& rawRedirect, QUrl* resolved)
+{
+    if (rawRedirect.isEmpty()) return false;
+    const QUrl target = current.resolved(rawRedirect);
+    if (!target.isValid()) return false;
+    const QString scheme = target.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return false;
+    if (current.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
+        scheme == QLatin1String("http"))
+        return false;
+    if (resolved) *resolved = target;
+    return true;
+}
+
+QString sanitizeInstallUrl(const QUrl& url)
+{
+    return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+}
+
 bool hexId(const QString& value)
 {
     static const QRegularExpression pattern(QStringLiteral("\\A[a-f0-9]{32}\\z"));
@@ -148,59 +177,120 @@ void CloudSyncService::executePluginInstall(quint64 token, const QString& id, co
         return result(QStringLiteral("failed"), tr("无法创建插件包临时文件。"));
     if (!pluginDownload_) pluginDownload_ = std::make_unique<CurlTransfer>();
     const auto pending = std::make_shared<bool>(true);
-    if (!pluginDownload_->start(Cloud::apiUrl(state_.origin, path), {}, false, 20000,
-        [this, token, allowed, transfer](int status, const QByteArray&, QByteArrayView bytes) {
-            return token == cycleToken_ && allowed() && status == 200 && transfer->write(bytes);
-        },
-        [self, token, id, grant, allowed, result, transfer, pending, plugin, version, sha, size](const CurlTransfer::Result& reply) {
-            *pending = false;
-            if (!self || token != self->cycleToken_) return;
-            if (!allowed())
-                return result(QStringLiteral("failed"), tr("静默安装授权已停止。"));
-            if (reply.stalled || reply.status != 200 || !transfer->verify(sha.toLatin1()))
-                return result(QStringLiteral("failed"), tr("插件包下载失败或完整性校验未通过。"));
-            transfer->file->close();
-            const auto authorize = QStringLiteral("/device/operations/%1/authorize-plugin-install").arg(id);
-            self->api_->postJson(Cloud::apiUrl(self->state_.origin, authorize), self->bearer(), {{QStringLiteral("grant"), grant}},
-                [self, token, id, allowed, result, transfer, plugin, version, sha, size](const CloudApi::Reply& reply) {
-                    if (!self || token != self->cycleToken_) return;
-                    if (reply.status == 401) return self->handleUnauthorized();
-                    if (!allowed())
-                        return result(QStringLiteral("failed"), tr("静默安装授权已停止。"));
-                    if (!reply.ok())
-                        return result(QStringLiteral("failed"), reply.message.isEmpty()
-                            ? tr("无法确认安装任务仍有效。") : reply.message);
-                    auto* workspace = self->plugins_->workspace();
-                    if (!self->plugins_->acceptingWork() || workspace->busy() || workspace->agentBusy())
-                        return result(QStringLiteral("blocked"), tr("设备正在处理另一项插件操作。"));
-                    const QString packagePath = transfer->file->fileName();
-                    PackageReadLock readLock;
-                    if (!readLock.acquire(packagePath) || !verifyPackageFile(packagePath, size, sha.toLatin1()))
-                        return result(QStringLiteral("failed"), tr("插件包在授权期间发生变化或校验未通过。"));
-                    QString error;
-                    const auto reviewed = workspace->prepareInstall(packagePath, false, &error);
-                    if (!reviewed.package.directory)
-                        return result(QStringLiteral("failed"), error);
-                    const auto& manifest = reviewed.package.manifest;
-                    if (manifest.id != plugin || manifest.version != version)
-                        return result(QStringLiteral("failed"), tr("插件清单与市场发布不一致。"));
-                    if (reviewed.replacing) {
-                        if (workspace->installedFingerprint(plugin) == manifest.fingerprint)
-                            return result(QStringLiteral("applied"), tr("相同插件包已安装。"));
-                        return result(QStringLiteral("conflict"), tr("设备已有不同的插件包，请在本机处理替换。"));
+    struct InstallAttempt {
+        std::function<void(const QUrl&, int)> run;
+    };
+    const auto attempt = std::make_shared<InstallAttempt>();
+    const std::weak_ptr<InstallAttempt> weakAttempt = attempt;
+    attempt->run = [self, weakAttempt, token, id, grant, allowed, result, transfer, pending,
+                    plugin, version, sha, size](const QUrl& currentUrl, int redirects) {
+        const auto selfAttempt = weakAttempt.lock();
+        if (!selfAttempt || !self) return;
+        if (!self->pluginDownload_->start(currentUrl, {}, false, 20000,
+            [self, token, allowed, transfer](int status, const QByteArray&, QByteArrayView bytes) {
+                return self && token == self->cycleToken_ && allowed() && status == 200 && transfer->write(bytes);
+            },
+            [self, selfAttempt, token, id, grant, allowed, result, transfer, pending,
+             plugin, version, sha, size, currentUrl, redirects](const CurlTransfer::Result& reply) {
+                if (!self || token != self->cycleToken_) {
+                    selfAttempt->run = {};
+                    *pending = false;
+                    return;
+                }
+                if (!allowed()) {
+                    selfAttempt->run = {};
+                    *pending = false;
+                    return result(QStringLiteral("failed"), tr("静默安装授权已停止。"));
+                }
+                if (!reply.stalled && isRedirectStatus(reply.status)) {
+                    QUrl target;
+                    if (redirects >= MaxDownloadRedirects || !isSafeRedirectTarget(currentUrl, reply.redirect, &target)) {
+                        qCWarning(lcCloudInstall) << "Rejected plugin install redirect from"
+                                                  << sanitizeInstallUrl(currentUrl)
+                                                  << "status=" << reply.status
+                                                  << "redirects=" << redirects;
+                        selfAttempt->run = {};
+                        *pending = false;
+                        return result(QStringLiteral("failed"), tr("插件包下载重定向无效或次数过多。"));
                     }
-                    const bool hasPreference = ConfigManager::instance().config().pluginConfig.plugins.contains(plugin);
-                    auto next = self->state_;
-                    next.pluginInstallJournal = {{QStringLiteral("id"), id}, {QStringLiteral("plugin"), plugin},
-                        {QStringLiteral("fingerprint"), QString::fromLatin1(manifest.fingerprint)}};
-                    if (!self->persist(next, &error)) return self->finishCycle(token, error, self->backoffMs_);
-                    if (!workspace->install(reviewed, false, [result](const QString& failure) {
-                            result(failure.isEmpty() ? QStringLiteral("applied") : QStringLiteral("failed"), failure);
-                        }, &error, hasPreference))
-                        result(QStringLiteral("failed"), error);
-                });
-        }))
-        return result(QStringLiteral("failed"), tr("无法开始下载插件包。"));
+                    if (!transfer->reset()) {
+                        qCWarning(lcCloudInstall) << "Failed to reset temporary file before redirect";
+                        selfAttempt->run = {};
+                        *pending = false;
+                        return result(QStringLiteral("failed"), tr("无法重置插件包临时文件。"));
+                    }
+                    qCInfo(lcCloudInstall) << "Following plugin install redirect" << (redirects + 1)
+                                           << "from" << sanitizeInstallUrl(currentUrl)
+                                           << "to" << sanitizeInstallUrl(target);
+                    selfAttempt->run(target, redirects + 1);
+                    return;
+                }
+                selfAttempt->run = {};
+                *pending = false;
+                if (reply.stalled || reply.code != CURLE_OK || reply.status != 200 || !transfer->verify(sha.toLatin1())) {
+                    qCWarning(lcCloudInstall) << "Plugin install download failed:" << plugin << version
+                                              << "url=" << sanitizeInstallUrl(currentUrl)
+                                              << "stalled=" << reply.stalled
+                                              << "status=" << reply.status
+                                              << "code=" << int(reply.code)
+                                              << "error=" << reply.error;
+                    if (reply.stalled)
+                        return result(QStringLiteral("failed"), tr("插件包下载超时。"));
+                    if (reply.status != 0 && reply.status != 200)
+                        return result(QStringLiteral("failed"), tr("插件包下载请求失败（HTTP %1）。").arg(reply.status));
+                    if (reply.code != CURLE_OK)
+                        return result(QStringLiteral("failed"), tr("插件包下载失败（错误码 %1）。").arg(int(reply.code)));
+                    return result(QStringLiteral("failed"), tr("插件包下载失败或完整性校验未通过。"));
+                }
+                transfer->file->close();
+                const auto authorize = QStringLiteral("/device/operations/%1/authorize-plugin-install").arg(id);
+                self->api_->postJson(Cloud::apiUrl(self->state_.origin, authorize), self->bearer(), {{QStringLiteral("grant"), grant}},
+                    [self, token, id, allowed, result, transfer, plugin, version, sha, size](const CloudApi::Reply& authReply) {
+                        if (!self || token != self->cycleToken_) return;
+                        if (authReply.status == 401) return self->handleUnauthorized();
+                        if (!allowed())
+                            return result(QStringLiteral("failed"), tr("静默安装授权已停止。"));
+                        if (!authReply.ok())
+                            return result(QStringLiteral("failed"), authReply.message.isEmpty()
+                                ? tr("无法确认安装任务仍有效。") : authReply.message);
+                        auto* workspace = self->plugins_->workspace();
+                        if (!self->plugins_->acceptingWork() || workspace->busy() || workspace->agentBusy())
+                            return result(QStringLiteral("blocked"), tr("设备正在处理另一项插件操作。"));
+                        const QString packagePath = transfer->file->fileName();
+                        PackageReadLock readLock;
+                        if (!readLock.acquire(packagePath) || !verifyPackageFile(packagePath, size, sha.toLatin1()))
+                            return result(QStringLiteral("failed"), tr("插件包在授权期间发生变化或校验未通过。"));
+                        QString error;
+                        const auto reviewed = workspace->prepareInstall(packagePath, false, &error);
+                        if (!reviewed.package.directory)
+                            return result(QStringLiteral("failed"), error);
+                        const auto& manifest = reviewed.package.manifest;
+                        if (manifest.id != plugin || manifest.version != version)
+                            return result(QStringLiteral("failed"), tr("插件清单与市场发布不一致。"));
+                        if (reviewed.replacing) {
+                            if (workspace->installedFingerprint(plugin) == manifest.fingerprint)
+                                return result(QStringLiteral("applied"), tr("相同插件包已安装。"));
+                            return result(QStringLiteral("conflict"), tr("设备已有不同的插件包，请在本机处理替换。"));
+                        }
+                        const bool hasPreference = ConfigManager::instance().config().pluginConfig.plugins.contains(plugin);
+                        auto next = self->state_;
+                        next.pluginInstallJournal = {{QStringLiteral("id"), id}, {QStringLiteral("plugin"), plugin},
+                            {QStringLiteral("fingerprint"), QString::fromLatin1(manifest.fingerprint)}};
+                        if (!self->persist(next, &error)) return self->finishCycle(token, error, self->backoffMs_);
+                        if (!workspace->install(reviewed, false, [result](const QString& failure) {
+                                result(failure.isEmpty() ? QStringLiteral("applied") : QStringLiteral("failed"), failure);
+                            }, &error, hasPreference))
+                            result(QStringLiteral("failed"), error);
+                    });
+            })) {
+            qCWarning(lcCloudInstall) << "Failed to start libcurl download for" << plugin << version
+                                      << "url=" << sanitizeInstallUrl(currentUrl);
+            selfAttempt->run = {};
+            *pending = false;
+            return result(QStringLiteral("failed"), tr("无法开始下载插件包。"));
+        }
+    };
+    attempt->run(Cloud::apiUrl(state_.origin, path), 0);
 
     QTimer::singleShot(120000, this, [self, token, pending, result] {
         if (!self || token != self->cycleToken_ || !*pending) return;

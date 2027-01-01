@@ -87,6 +87,7 @@ jobs:
             libxkbcommon-x11-devel \
             mesa-libGL-devel \
             mesa-libEGL-devel \
+            libglvnd-opengl \
             fontconfig-devel \
             freetype-devel \
             dbus-devel \
@@ -245,8 +246,14 @@ jobs:
             -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
             -DOPENSSL_USE_STATIC_LIBS=OFF \
             -DCURL_CA_FALLBACK=ON \
+            -DCURL_CA_BUNDLE=none \
+            -DCURL_CA_PATH=none \
             -DCTX_UPDATE_BUILD_NUMBER="${{ steps.version.outputs.update_sequence }}"
           cmake --build build --parallel 4
+          if find build/third_party/curl -name 'libcurl*.a' -print0 | xargs -0 -r strings | grep -Fq '/etc/pki/tls/certs/ca-bundle.crt'; then
+            echo "ERROR: Hardcoded build-host CA bundle path found in libcurl" >&2
+            exit 1
+          fi
 
       - name: Run core tests
         shell: bash

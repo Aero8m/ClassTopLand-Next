@@ -26,6 +26,7 @@
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLoggingCategory>
 #include <QPainter>
 #include <QPointer>
 #include <QRegularExpression>
@@ -38,6 +39,63 @@
 
 namespace
 {
+Q_LOGGING_CATEGORY(lcPluginMarket, "ctx.plugin.market")
+
+constexpr int MaxDownloadRedirects = 5;
+
+bool isRedirectStatus(int status)
+{
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+bool isSafeRedirectTarget(const QUrl &current, const QUrl &rawRedirect, QUrl *resolved)
+{
+    if (rawRedirect.isEmpty()) return false;
+    const QUrl target = current.resolved(rawRedirect);
+    if (!target.isValid()) return false;
+    const QString scheme = target.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return false;
+    if (current.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
+        scheme == QLatin1String("http"))
+        return false;
+    if (resolved) *resolved = target;
+    return true;
+}
+
+QString sanitizeMarketUrl(const QUrl &url)
+{
+    return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+}
+
+QString describeMarketDownloadFailure(const CurlTransfer::Result &result)
+{
+    if (result.stalled) return QStringLiteral("插件包下载超时，请稍后重试");
+    switch (result.code)
+    {
+    case CURLE_OPERATION_TIMEDOUT:
+        return QStringLiteral("插件包下载超时，请稍后重试");
+    case CURLE_SSL_CACERT_BADFILE:
+    case CURLE_PEER_FAILED_VERIFICATION:
+    case CURLE_SSL_CONNECT_ERROR:
+    case CURLE_SSL_CERTPROBLEM:
+    case CURLE_SSL_INVALIDCERTSTATUS:
+        return QStringLiteral("TLS 证书校验失败（错误码 %1），请检查系统 CA 证书").arg(int(result.code));
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_RESOLVE_PROXY:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_RECV_ERROR:
+    case CURLE_SEND_ERROR:
+        return QStringLiteral("网络连接失败（错误码 %1），请检查网络或代理设置").arg(int(result.code));
+    default:
+        break;
+    }
+    if (result.status == 404) return QStringLiteral("该插件版本当前不可下载（HTTP 404）");
+    if (result.status != 0 && result.status != 200)
+        return QStringLiteral("插件包下载请求失败（HTTP %1）").arg(result.status);
+    if (result.code != CURLE_OK)
+        return QStringLiteral("插件包下载失败（错误码 %1）").arg(int(result.code));
+    return QStringLiteral("插件包完整性校验未通过");
+}
 const auto catalogPath = QStringLiteral("/plugin-market/catalog");
 constexpr int pageSize = 20;
 constexpr int cardWidth = 270;
@@ -679,79 +737,132 @@ void PluginMarketPage::download()
         QStringLiteral("正在下载 %1 %2（0% · 0.0 / %3 KiB）…").arg(name, version).arg(totalKiB, 0, 'f', 1),
         true);
     downloadDeadline_->start(120000);
-    const bool started = downloadTransfer_->start(
-        Cloud::apiUrl(origin_, path),
-        {},
-        false,
-        20000,
-        [this, transfer, progressPending, generation, name, version, totalKiB](
-            int status, const QByteArray &, QByteArrayView bytes) -> bool {
-            if (status != 200 || !transfer->write(bytes)) return false;
-            if (!*progressPending)
-            {
-                *progressPending = true;
-                QTimer::singleShot(0, this, [this, transfer, progressPending, generation, name, version, totalKiB] {
-                    *progressPending = false;
-                    if (!downloadActive_ || generation != downloadGeneration_) return;
-                    const int percent = int(transfer->received * 100 / transfer->expectedSize);
-                    progress_->setValue(percent);
-                    setTransferStatus(
-                        QStringLiteral("正在下载 %1 %2（%3% · %4 / %5 KiB）…")
-                            .arg(name, version)
-                            .arg(percent)
-                            .arg(transfer->received / 1024.0, 0, 'f', 1)
-                            .arg(totalKiB, 0, 'f', 1),
-                        true);
-                });
-            }
-            return true;
-        },
-        [this, transfer, sha, version, packageVersion, id = pluginId_, name, generation](
-            const CurlTransfer::Result &result) {
-            if (generation != downloadGeneration_) return;
+    struct MarketAttempt
+    {
+        std::function<void(const QUrl &, int)> run;
+    };
+    const auto attempt = std::make_shared<MarketAttempt>();
+    const std::weak_ptr<MarketAttempt> weakAttempt = attempt;
+    attempt->run = [this, weakAttempt, transfer, progressPending, generation, name, version,
+                    packageVersion, sha, id = pluginId_, totalKiB](const QUrl &currentUrl, int redirects) {
+        const auto selfAttempt = weakAttempt.lock();
+        if (!selfAttempt) return;
+        const bool started = downloadTransfer_->start(
+            currentUrl,
+            {},
+            false,
+            20000,
+            [this, transfer, progressPending, generation, name, version, totalKiB](
+                int status, const QByteArray &, QByteArrayView bytes) -> bool {
+                if (status != 200 || !transfer->write(bytes)) return false;
+                if (!*progressPending)
+                {
+                    *progressPending = true;
+                    QTimer::singleShot(0, this, [this, transfer, progressPending, generation, name, version, totalKiB] {
+                        *progressPending = false;
+                        if (!downloadActive_ || generation != downloadGeneration_) return;
+                        const int percent = int(transfer->received * 100 / transfer->expectedSize);
+                        progress_->setValue(percent);
+                        setTransferStatus(
+                            QStringLiteral("正在下载 %1 %2（%3% · %4 / %5 KiB）…")
+                                .arg(name, version)
+                                .arg(percent)
+                                .arg(transfer->received / 1024.0, 0, 'f', 1)
+                                .arg(totalKiB, 0, 'f', 1),
+                            true);
+                    });
+                }
+                return true;
+            },
+            [this, selfAttempt, transfer, sha, version, packageVersion, id, name, generation, currentUrl, redirects](
+                const CurlTransfer::Result &result) {
+                if (generation != downloadGeneration_)
+                {
+                    selfAttempt->run = {};
+                    return;
+                }
+                if (!result.stalled && isRedirectStatus(result.status))
+                {
+                    QUrl target;
+                    if (redirects >= MaxDownloadRedirects || !isSafeRedirectTarget(currentUrl, result.redirect, &target))
+                    {
+                        qCWarning(lcPluginMarket) << "Rejected plugin download redirect from"
+                                                  << sanitizeMarketUrl(currentUrl)
+                                                  << "status=" << result.status
+                                                  << "redirects=" << redirects;
+                        selfAttempt->run = {};
+                        downloadDeadline_->stop();
+                        downloadActive_ = false;
+                        setTransferStatus(QStringLiteral("插件包下载重定向无效或次数过多"));
+                        updateDownloadButton();
+                        return;
+                    }
+                    if (!transfer->reset())
+                    {
+                        qCWarning(lcPluginMarket) << "Failed to reset temporary file before redirect";
+                        selfAttempt->run = {};
+                        downloadDeadline_->stop();
+                        downloadActive_ = false;
+                        setTransferStatus(QStringLiteral("无法重置插件包临时文件"));
+                        updateDownloadButton();
+                        return;
+                    }
+                    qCInfo(lcPluginMarket) << "Following plugin download redirect" << (redirects + 1)
+                                           << "from" << sanitizeMarketUrl(currentUrl)
+                                           << "to" << sanitizeMarketUrl(target);
+                    selfAttempt->run(target, redirects + 1);
+                    return;
+                }
+                selfAttempt->run = {};
+                downloadDeadline_->stop();
+                downloadActive_ = false;
+                const bool complete = !result.stalled && result.code == CURLE_OK && result.status == 200 &&
+                                      transfer->verify(sha.toLatin1());
+                if (!complete)
+                {
+                    qCWarning(lcPluginMarket) << "Plugin download failed:" << id << version
+                                              << "url=" << sanitizeMarketUrl(currentUrl)
+                                              << "stalled=" << result.stalled
+                                              << "status=" << result.status
+                                              << "code=" << int(result.code)
+                                              << "error=" << result.error;
+                    setTransferStatus(describeMarketDownloadFailure(result));
+                    updateDownloadButton();
+                    return;
+                }
+                progress_->setValue(100);
+                transfer->file->close();
+                installPending_ = true;
+                setTransferStatus(QStringLiteral("正在处理 %1 %2 的安装请求…").arg(name, version));
+                const auto error = install_(transfer->file, id, packageVersion,
+                    [page = QPointer<PluginMarketPage>(this), name, version](
+                        const QJsonObject &installResult, const QString &failure) {
+                        if (!page) return;
+                        page->installPending_ = false;
+                        if (!page->marketOpen_) page->setTransferStatus({});
+                        else if (!failure.isEmpty()) page->setTransferStatus(failure);
+                        else if (installResult.value(QStringLiteral("status")).toString() == QStringLiteral("installed"))
+                            page->setTransferStatus(QStringLiteral("已安装 %1 %2").arg(name, version));
+                        else page->setTransferStatus(QStringLiteral("已取消安装 %1 %2").arg(name, version));
+                        page->updateDownloadButton();
+                    });
+                if (!error.isEmpty())
+                {
+                    installPending_ = false;
+                    setTransferStatus(error);
+                    updateDownloadButton();
+                }
+            });
+        if (!started)
+        {
+            qCWarning(lcPluginMarket) << "Failed to start libcurl download for" << id << version
+                                      << "url=" << sanitizeMarketUrl(currentUrl);
+            selfAttempt->run = {};
             downloadDeadline_->stop();
             downloadActive_ = false;
-            const bool complete = !result.stalled && result.status == 200 && transfer->verify(sha.toLatin1());
-            if (!complete)
-            {
-                QString reason;
-                if (result.status == 404)
-                    reason = QStringLiteral("该插件版本当前不可下载");
-                else if (result.stalled)
-                    reason = QStringLiteral("插件包下载超时，请稍后重试");
-                else
-                    reason = QStringLiteral("插件包下载失败或完整性校验未通过");
-                setTransferStatus(reason);
-                updateDownloadButton();
-                return;
-            }
-            progress_->setValue(100);
-            transfer->file->close();
-            installPending_ = true;
-            setTransferStatus(QStringLiteral("正在处理 %1 %2 的安装请求…").arg(name, version));
-            const auto error = install_(transfer->file, id, packageVersion,
-                [page = QPointer<PluginMarketPage>(this), name, version](const QJsonObject &result, const QString &failure) {
-                    if (!page) return;
-                    page->installPending_ = false;
-                    if (!page->marketOpen_) page->setTransferStatus({});
-                    else if (!failure.isEmpty()) page->setTransferStatus(failure);
-                    else if (result.value(QStringLiteral("status")).toString() == QStringLiteral("installed"))
-                        page->setTransferStatus(QStringLiteral("已安装 %1 %2").arg(name, version));
-                    else page->setTransferStatus(QStringLiteral("已取消安装 %1 %2").arg(name, version));
-                    page->updateDownloadButton();
-                });
-            if (!error.isEmpty())
-            {
-                installPending_ = false;
-                setTransferStatus(error);
-                updateDownloadButton();
-            }
-        });
-    if (!started)
-    {
-        downloadDeadline_->stop();
-        downloadActive_ = false;
-        setTransferStatus(QStringLiteral("无法启动 libcurl 下载插件包"));
-        updateDownloadButton();
-    }
+            setTransferStatus(QStringLiteral("无法启动 libcurl 下载插件包"));
+            updateDownloadButton();
+        }
+    };
+    attempt->run(Cloud::apiUrl(origin_, path), 0);
 }

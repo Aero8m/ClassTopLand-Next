@@ -380,10 +380,14 @@ void refreshX11Hints(QWidget* widget)
     const ::Atom sticky = XInternAtom(display, "_NET_WM_STATE_STICKY", False);
     const ::Atom above = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
     const ::Atom below = XInternAtom(display, "_NET_WM_STATE_BELOW", False);
+    const ::Atom fullscreen = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False);
 
     const bool putBelow = (role == Role::DesktopCountdown);
+    const bool putFullscreen = (role == Role::OnboardingOverlay);
     QVector<::Atom> states;
     states << skipTaskbar << skipPager << sticky << (putBelow ? below : above);
+    if (putFullscreen && fullscreen)
+        states << fullscreen;
     XChangeProperty(display, win, stateAtom, XA_ATOM, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char*>(states.constData()), states.size());
 
@@ -392,6 +396,8 @@ void refreshX11Hints(QWidget* widget)
     sendStateClientMessage(display, win, stateAtom, sticky, true);
     sendStateClientMessage(display, win, stateAtom, putBelow ? above : below, false);
     sendStateClientMessage(display, win, stateAtom, putBelow ? below : above, true);
+    if (putFullscreen && fullscreen)
+        sendStateClientMessage(display, win, stateAtom, fullscreen, true);
     setAllDesktops(display, win);
     XFlush(display);
 #else

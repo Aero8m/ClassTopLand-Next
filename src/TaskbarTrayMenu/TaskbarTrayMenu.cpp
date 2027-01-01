@@ -321,6 +321,11 @@ QPoint boundedPosition(QPoint position, const QRect& available, const QSize& siz
     return position;
 }
 
+QPoint slideEndpoint(const QPoint& position, const QPoint& offset, const QRect& screenBounds, const QSize& size)
+{
+    return boundedPosition(position + offset, screenBounds, size);
+}
+
 QPixmap loadPluginPixmap(const QJsonObject& item, qreal dpr, int logicalSize)
 {
     if (!item.contains("image")) return {};
@@ -1732,8 +1737,7 @@ void TaskbarTrayMenu::showLockedMenu(const QRect& trayGeometry)
     } else {
         const QPoint position = positionForAnchor(trayGeometry, targetSize, available, &animationOffset_);
         if (!isVisible()) {
-            QPoint start = boundedPosition(position + animationOffset_, available, size());
-            if (start == position) start = boundedPosition(position - animationOffset_, available, size());
+            const QPoint start = slideEndpoint(position, animationOffset_, screen->geometry(), size());
             animationOffset_ = start - position;
             move(start);
             if (!LinuxWindowHelper::isWayland()) setWindowOpacity(0.0);
@@ -1841,9 +1845,7 @@ void TaskbarTrayMenu::showMenu(const QRect& trayGeometry)
     }
     const QPoint position = positionForAnchor(trayGeometry, size(), available, &animationOffset_);
     if (!isVisible()) {
-        QPoint start = boundedPosition(position + animationOffset_, available, size());
-        // A boundary must not collapse the slide into a zero-distance animation.
-        if (start == position) start = boundedPosition(position - animationOffset_, available, size());
+        const QPoint start = slideEndpoint(position, animationOffset_, screen->geometry(), size());
         animationOffset_ = start - position;
         move(start);
         if (!LinuxWindowHelper::isWayland()) setWindowOpacity(0.0);
@@ -1970,8 +1972,7 @@ void TaskbarTrayMenu::hideMenu()
         layerSlideAnimation_->start();
         return;
     }
-    const QRect available = currentScreen->availableGeometry();
-    const QPoint position = boundedPosition(pos() + animationOffset_, available, size());
+    const QPoint position = slideEndpoint(pos(), animationOffset_, currentScreen->geometry(), size());
     startTransition(position, 0.0, CloseDuration);
 }
 

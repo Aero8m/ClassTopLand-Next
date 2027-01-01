@@ -62,8 +62,15 @@ TimeLinesTab::TimeLinesTab(ProfileEditSession* session, QWidget* parent) : ElaSc
     auto* selector = section(layout, tr("时间线"));
     lines_ = new ElaComboBox; lines_->setAccessibleName(tr("时间线"));
     lines_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+    lines_->setMinimumWidth(220);
+    lines_->setMaximumWidth(360);
+    lines_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     lines_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    selector->addWidget(lines_);
+    auto* lineRow = new QHBoxLayout;
+    lineRow->setSpacing(Metrics::ActionSpacing);
+    lineRow->addWidget(lines_, 1);
+    lineRow->addStretch(1);
+    selector->addLayout(lineRow);
     auto* actions = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
     actions->setIsAnimation(false);
     auto* create = compactButton(tr("新增时间线"), nullptr, true);

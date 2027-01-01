@@ -1,7 +1,9 @@
 #pragma once
 
 #include <ElaScrollPageArea.h>
+#include <QPointer>
 #include <QPropertyAnimation>
+#include <QRect>
 
 class OnboardingCard;
 
@@ -33,6 +35,8 @@ private:
     QRectF spotlight() const { return spotlight_; }
     void setSpotlight(const QRectF& rect);
     OnboardingCard* card_;
+    QPointer<QScreen> requestedScreen_;
+    QRect requestedBounds_;
     QRectF spotlight_;
     QRectF destination_;
     QPropertyAnimation focus_;

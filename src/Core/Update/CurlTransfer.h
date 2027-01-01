@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QElapsedTimer>
+#include <QString>
 #include <QTimer>
 #include <QUrl>
 #include <curl/curl.h>
@@ -14,6 +15,7 @@ public:
         int status = 0;
         CURLcode code = CURLE_OK;
         QUrl redirect;
+        QString error;
         bool stalled = false;
     };
     using Body = std::function<bool(int, const QByteArray&, QByteArrayView)>;
@@ -40,7 +42,10 @@ private:
     QElapsedTimer idle_;
     int idleTimeoutMs_ = 0;
     long status_ = 0;
+    size_t redirectBodyBytes_ = 0;
     QByteArray contentRange_;
+    QString sanitizedUrl_;
+    char errorBuffer_[CURL_ERROR_SIZE]{};
     Body body_;
     Completion completion_;
 };
