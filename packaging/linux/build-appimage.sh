@@ -282,7 +282,7 @@ ensure_linked_lib_bundled() {
 ensure_linked_lib_bundled 'libssl\.so\..+'
 ensure_linked_lib_bundled 'libcrypto\.so\..+'
 
-PKG_BASENAME="ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64"
+PKG_BASENAME="ClassTopLand-Next-build_${BUILD_NUMBER}-x86_64"
 APPIMAGE_PATH="${OUTPUT_DIR}/${PKG_BASENAME}.AppImage"
 TARBALL_PATH="${OUTPUT_DIR}/${PKG_BASENAME}.tar.gz"
 rm -f "$APPIMAGE_PATH" "$TARBALL_PATH"

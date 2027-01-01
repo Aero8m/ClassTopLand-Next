@@ -223,8 +223,8 @@ jobs:
           test -f "$installer"
           linux_assets=()
           if [[ "$LINUX_BUILD_RESULT" == "success" ]]; then
-            linux_appimage="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.AppImage"
-            linux_tarball="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.tar.gz"
+            linux_appimage="out/linuxPackages/ClassTopLand-Next-build_${BUILD_NUMBER}-x86_64.AppImage"
+            linux_tarball="out/linuxPackages/ClassTopLand-Next-build_${BUILD_NUMBER}-x86_64.tar.gz"
             test -f "$linux_appimage"
             test -f "$linux_tarball"
             linux_assets=("$linux_appimage" "$linux_tarball")

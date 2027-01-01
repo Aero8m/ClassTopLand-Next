@@ -281,7 +281,7 @@ jobs:
             --max-glibc 2.28 \
             --max-glibcxx 3.4.25 \
             --max-cxxabi 1.3.11
-          tarball="out/linuxPackages/ClassTopLand-Next-alpha-build_${{ steps.version.outputs.build_number }}-x86_64.tar.gz"
+          tarball="out/linuxPackages/ClassTopLand-Next-build_${{ steps.version.outputs.build_number }}-x86_64.tar.gz"
           tar -tzf "$tarball" | grep -E '/usr/lib/libssl\.so\.3$' >/dev/null
           tar -tzf "$tarball" | grep -E '/usr/lib/libcrypto\.so\.3$' >/dev/null
 
@@ -290,8 +290,8 @@ jobs:
         with:
           name: ClassTopLand-Next-linux-x64-${{ steps.version.outputs.build_number }}
           path: |
-            out/linuxPackages/ClassTopLand-Next-alpha-build_${{ steps.version.outputs.build_number }}-x86_64.AppImage
-            out/linuxPackages/ClassTopLand-Next-alpha-build_${{ steps.version.outputs.build_number }}-x86_64.tar.gz
+            out/linuxPackages/ClassTopLand-Next-build_${{ steps.version.outputs.build_number }}-x86_64.AppImage
+            out/linuxPackages/ClassTopLand-Next-build_${{ steps.version.outputs.build_number }}-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -331,8 +331,8 @@ jobs:
             echo "Release $BUILD_NUMBER does not exist or is not published yet. Publish the Windows release first to avoid creating a Latest release without the Windows installer." >&2
             exit 1
           fi
-          appimage="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.AppImage"
-          tarball="out/linuxPackages/ClassTopLand-Next-alpha-build_${BUILD_NUMBER}-x86_64.tar.gz"
+          appimage="out/linuxPackages/ClassTopLand-Next-build_${BUILD_NUMBER}-x86_64.AppImage"
+          tarball="out/linuxPackages/ClassTopLand-Next-build_${BUILD_NUMBER}-x86_64.tar.gz"
           test -f "$appimage"
           test -f "$tarball"
           gh release upload "$BUILD_NUMBER" "$appimage" "$tarball" --clobber
