@@ -21,6 +21,9 @@
 #include "tabs/UpdateSettingsTab.h"
 #include "tabs/WindowInterceptionSettingsTab.h"
 #include "tabs/PasswordProtectionSettingsTab.h"
+#ifdef Q_OS_LINUX
+#include "tabs/LinuxSettingsTab.h"
+#endif
 
 #include <QScreen>
 #include <QShowEvent>
@@ -164,6 +167,11 @@ void SettingsWindow::initUI(AutomationService* automation)
             return new UpdateSettingsTab(update_, host);
         });
     }
+#ifdef Q_OS_LINUX
+    pages_->add(QStringLiteral("linux"), tr("Linux 集成"), ElaIconType::Terminal, [this](QWidget* host) {
+        return linuxTab_ = new LinuxSettingsTab(host);
+    });
+#endif
     pages_->add(QStringLiteral("debug"), tr("调试"), ElaIconType::Bug, [](QWidget* host) {
         return new DebugSettingsTab(host);
     });
@@ -318,7 +326,11 @@ bool SettingsWindow::hasPendingOperations() const
     if ((migrationTab_ && migrationTab_->busy()) || (profileTab_ && profileTab_->busy()) ||
         (courseBarTab_ && courseBarTab_->hasPendingOperations()) ||
         (cloudTab_ && cloudTab_->hasPendingOperations()) ||
-        (agentTab_ && agentTab_->hasPendingOperations()))
+        (agentTab_ && agentTab_->hasPendingOperations())
+#ifdef Q_OS_LINUX
+        || (linuxTab_ && linuxTab_->hasPendingOperations())
+#endif
+        )
         return true;
     const auto dialogs = findChildren<QDialog*>();
     return std::any_of(dialogs.cbegin(), dialogs.cend(), [](const QDialog* dialog) {

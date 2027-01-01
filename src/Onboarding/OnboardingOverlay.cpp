@@ -8,6 +8,7 @@
 #include <ElaTheme.h>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QEvent>
 #include <QGraphicsOpacityEffect>
 #include <QPainter>
 #include <QPainterPath>
@@ -103,10 +104,43 @@ public:
         for (auto* button : {skip_, back_, next_})
             AppUi::sizeCompactButton(button);
         AppUi::primary(next_);
+        sizeDirty_ = true;
+        update();
+    }
+
+    void fitToWidth(int width, bool force = false)
+    {
+        const bool widthChanged = this->width() != width || minimumWidth() != width || maximumWidth() != width;
+        if (!force && !sizeDirty_ && !widthChanged) return;
+        sizeDirty_ = false;
+        ensurePolished();
+        if (minimumWidth() != width || maximumWidth() != width) setFixedWidth(width);
+        auto* cardLayout = layout();
+        cardLayout->invalidate();
+        const int heightForWidth = cardLayout->totalHeightForWidth(width);
+        const int minHeight = cardLayout->totalMinimumSize().height();
+        const int height = qMax(minHeight, heightForWidth < 0 ? cardLayout->totalSizeHint().height() : heightForWidth);
+        if (this->width() != width || this->height() != height) resize(width, height);
+        cardLayout->setGeometry(contentsRect());
+        cardLayout->activate();
         update();
     }
 
 protected:
+    void changeEvent(QEvent* event) override
+    {
+        ElaScrollPageArea::changeEvent(event);
+        switch (event->type()) {
+        case QEvent::FontChange:
+        case QEvent::StyleChange:
+        case QEvent::LocaleChange:
+            sizeDirty_ = true;
+            break;
+        default:
+            break;
+        }
+    }
+
     void paintEvent(QPaintEvent*) override
     {
         const auto theme = eTheme->getThemeMode();
@@ -129,6 +163,7 @@ protected:
 
 private:
     int step_ = 1;
+    bool sizeDirty_ = true;
     ElaText *section_, *progress_, *title_, *body_;
     ElaPushButton *skipPage_, *skip_, *back_, *next_;
 };
@@ -212,8 +247,10 @@ void OnboardingOverlay::reposition(QWidget* target, QScreen* fallback)
     if (!display) display = QGuiApplication::primaryScreen();
     if (!display) return;
     const auto bounds = display->geometry();
+    bool screenChanged = false;
     if (LinuxWindowHelper::isLayerShellWindow(this)) {
         if (requestedScreen_ != display) {
+            screenChanged = true;
             focus_.stop();
             setSpotlight({});
             destination_ = {};
@@ -223,6 +260,7 @@ void OnboardingOverlay::reposition(QWidget* target, QScreen* fallback)
         LinuxWindowHelper::updateLayerPlacement(
             this, Qt::TopEdge | Qt::BottomEdge | Qt::LeftEdge | Qt::RightEdge, {}, display);
     } else if (requestedScreen_ != display || requestedBounds_ != bounds) {
+        screenChanged = true;
         focus_.stop();
         setSpotlight({});
         destination_ = {};
@@ -248,9 +286,7 @@ void OnboardingOverlay::reposition(QWidget* target, QScreen* fallback)
         const int side = qMax(hole.left() - area.left(), area.right() - hole.right()) - Margin;
         if (side >= 340) width = qMin(width, side);
     }
-    if (card_->width() != width || card_->minimumWidth() != width) card_->setFixedWidth(width);
-    card_->layout()->activate();
-    card_->adjustSize();
+    card_->fitToWidth(width, screenChanged);
     const auto position = cardPosition(area, card_->size(), hole);
     if (floatIn_.state() != QAbstractAnimation::Running) card_->move(position);
     if (destination_ == QRectF(hole)) return;

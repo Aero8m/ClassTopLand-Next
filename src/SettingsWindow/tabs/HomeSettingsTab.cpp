@@ -557,6 +557,14 @@ void HomeSettingsTab::buildCatalog()
             return versionLabel();
         }});
     }
+#ifdef Q_OS_LINUX
+    catalog_.append({QStringLiteral("linux"), tr("Linux 集成"), ElaIconType::Terminal,
+                     {tr("Desktop Entry"), tr("应用菜单"), tr("桌面快捷方式"), tr("开机自启动"),
+                      tr("启动项"), tr("ctxpkg"), tr("Wayland"), tr("X11")},
+                     [] {
+        return HomeSettingsTab::tr("管理应用菜单项、开机自启动与桌面集成");
+    }});
+#endif
     catalog_.append({QStringLiteral("debug"), tr("调试"), ElaIconType::Bug,
                      {tr("运行日志"), tr("查看日志"), tr("导出日志"), tr("排查问题")},
                      [] {

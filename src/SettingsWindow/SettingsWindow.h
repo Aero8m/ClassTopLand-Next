@@ -30,6 +30,9 @@ class WindowInterceptionService;
 class WindowInterceptionSettingsTab;
 class AgentService;
 class AgentSettingsTab;
+#ifdef Q_OS_LINUX
+class LinuxSettingsTab;
+#endif
 
 class SettingsWindow : public ElaWindow
 {
@@ -103,6 +106,9 @@ private:
     CloudSettingsTab* cloudTab_ = nullptr;
     WindowInterceptionSettingsTab* interceptionTab_ = nullptr;
     AgentSettingsTab* agentTab_ = nullptr;
+#ifdef Q_OS_LINUX
+    LinuxSettingsTab* linuxTab_ = nullptr;
+#endif
 };
 
 

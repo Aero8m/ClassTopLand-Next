@@ -457,6 +457,11 @@ target_link_libraries(ClassTopLand-Next
 )
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(ClassTopLand-Next PRIVATE
+            src/Utils/LinuxDesktop/LinuxDesktopIntegration.cpp
+            src/Utils/LinuxDesktop/LinuxDesktopIntegration.h
+            src/SettingsWindow/tabs/LinuxSettingsTab.cpp
+            src/SettingsWindow/tabs/LinuxSettingsTab.h)
     find_package(X11 QUIET)
     if (X11_FOUND)
         target_compile_definitions(ClassTopLand-Next PRIVATE CTX_HAVE_X11)

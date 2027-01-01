@@ -26,6 +26,7 @@
 #include "src/Utils/SingleInstance/PluginPackageChannel.h"
 #include "src/Utils/UiAccess/UiAccess.h"
 #ifdef Q_OS_LINUX
+#include <QThread>
 #include "src/Utils/LinuxWindow/LinuxStyleTweaks.h"
 #endif
 #ifdef Q_OS_WIN
@@ -63,11 +64,15 @@ void printStartupLogo()
 }
 
 std::optional<int> acquireInstance(SingleInstance& instance, const QString &dataDirectory, const QString &package,
-                                   int& argc, char* argv[])
+                                   int& argc, char* argv[], bool quietIfAlreadyRunning = false)
 {
     QString error;
     const auto result = instance.acquire(&error);
     if (result == SingleInstance::Result::Acquired) return std::nullopt;
+    if (result == SingleInstance::Result::AlreadyRunning && package.isEmpty() && quietIfAlreadyRunning) {
+        qCInfo(lcStartup) << "Delayed autostart skipped because another instance is already running";
+        return 0;
+    }
 
     // Only rejected cold launches need a temporary QApplication for the dialog.
     std::unique_ptr<QApplication> dialogApplication;
@@ -225,6 +230,25 @@ int main(int argc, char* argv[])
         return startup.exitCode;
     }
     auto runtimeArguments = startup.arguments;
+    int autostartDelaySeconds = 0;
+#ifdef Q_OS_LINUX
+    const auto delayFlag = QStringLiteral("--autostart-delay");
+    const auto delayIndex = runtimeArguments.indexOf(delayFlag);
+    if (delayIndex >= 0) {
+        bool ok = false;
+        const QString rawDelay = runtimeArguments.value(delayIndex + 1);
+        const int parsedDelay = rawDelay.toInt(&ok);
+        if (runtimeArguments.count(delayFlag) != 1 || delayIndex + 1 >= runtimeArguments.size()
+            || !ok || parsedDelay < 0 || parsedDelay > 120) {
+            qCWarning(lcStartup) << "Invalid --autostart-delay argument:" << rawDelay;
+            return 1;
+        }
+        autostartDelaySeconds = parsedDelay;
+        // Strip before any later restart so restarts never sleep again.
+        runtimeArguments.removeAt(delayIndex + 1);
+        runtimeArguments.removeAt(delayIndex);
+    }
+#endif
     QString package;
     const auto installFlag = QStringLiteral("--install-plugin");
     const auto installIndex = runtimeArguments.indexOf(installFlag);
@@ -240,11 +264,18 @@ int main(int argc, char* argv[])
         runtimeArguments.removeAt(installIndex + 1);
         runtimeArguments.removeAt(installIndex);
     }
+#ifdef Q_OS_LINUX
+    if (autostartDelaySeconds > 0 && package.isEmpty()) {
+        qCInfo(lcStartup) << "Delaying startup by" << autostartDelaySeconds << "seconds (--autostart-delay)";
+        QThread::sleep(static_cast<unsigned long>(autostartDelaySeconds));
+    }
+#endif
     SingleInstance instance(startup.dataDirectory);
     // A prepared successor must acknowledge initialization and wait for its
     // predecessor to exit before acquiring the predecessor's data lock.
     if (!startup.handshake)
-        if (const auto result = acquireInstance(instance, startup.dataDirectory, package, argc, argv)) return *result;
+        if (const auto result = acquireInstance(instance, startup.dataDirectory, package, argc, argv,
+                                                autostartDelaySeconds > 0)) return *result;
     QString startupError;
     std::optional<bool> startupUiAccessOverride;
     const QString configPath = QDir(startup.dataDirectory).filePath(QStringLiteral("MainConfig.json"));
