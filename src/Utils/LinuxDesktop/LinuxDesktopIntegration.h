@@ -61,6 +61,7 @@ struct EntryState
     bool hasSystemEntry = false;
     QString systemEntryPath;
     bool hasExecutableBit = false;
+    bool iconNeedsUpdate = false;
 };
 
 struct AutostartState : EntryState
@@ -136,12 +137,13 @@ QStringList tokenizeExecLine(const QString& unescapedExecLine);
 // Shell-safe launch command for manual WM configs (e.g. Hyprland/Sway/i3).
 QString buildShellCommandLine(const QString& execPath, const QStringList& args = {});
 
-QString buildAppDesktopContent(const ExecutableInfo& executable);
-QString buildDesktopShortcutContent(const ExecutableInfo& executable);
-QString buildAutostartContent(const ExecutableInfo& executable, int delaySeconds, bool disablePlugins);
+QString buildAppDesktopContent(const ExecutableInfo& executable, const QString& iconPath = {});
+QString buildDesktopShortcutContent(const ExecutableInfo& executable, const QString& iconPath = {});
+QString buildAutostartContent(const ExecutableInfo& executable, int delaySeconds, bool disablePlugins,
+                              const QString& iconPath = {});
 QString buildAutostartDisableOverrideContent();
 QString buildCtxpkgMimeXml();
-QString buildCtxpkgHandlerDesktopContent(const ExecutableInfo& executable);
+QString buildCtxpkgHandlerDesktopContent(const ExecutableInfo& executable, const QString& iconPath = {});
 
 IntegrationSnapshot inspect(const XdgPaths& paths = XdgPaths::defaultPaths(),
                             const ExecutableInfo& executable = resolveExecutableInfo());
@@ -151,20 +153,21 @@ bool removeIconIfUnused(const XdgPaths& paths, bool* removed = nullptr, QString*
 
 bool installAppDesktop(const XdgPaths& paths, const ExecutableInfo& executable,
                        bool* iconInstalled = nullptr, QString* error = nullptr);
-bool removeAppDesktop(const XdgPaths& paths, QString* error = nullptr);
+bool removeAppDesktop(const XdgPaths& paths, bool* iconRemoved = nullptr, QString* error = nullptr);
 
 bool installDesktopShortcut(const XdgPaths& paths, const ExecutableInfo& executable,
                             bool* iconInstalled = nullptr, QString* error = nullptr);
-bool removeDesktopShortcut(const XdgPaths& paths, QString* error = nullptr);
+bool removeDesktopShortcut(const XdgPaths& paths, bool* iconRemoved = nullptr, QString* error = nullptr);
 
 bool installAutostart(const XdgPaths& paths, const ExecutableInfo& executable,
                       int delaySeconds, bool disablePlugins,
                       bool* iconInstalled = nullptr, QString* error = nullptr);
-bool disableAutostart(const XdgPaths& paths, bool* wroteOverride = nullptr, QString* error = nullptr);
+bool disableAutostart(const XdgPaths& paths, bool* wroteOverride = nullptr,
+                      bool* iconRemoved = nullptr, QString* error = nullptr);
 
 bool installCtxpkgAssociation(const XdgPaths& paths, const ExecutableInfo& executable,
                               bool* iconInstalled = nullptr, QString* error = nullptr);
-bool removeCtxpkgAssociation(const XdgPaths& paths, QString* error = nullptr);
+bool removeCtxpkgAssociation(const XdgPaths& paths, bool* iconRemoved = nullptr, QString* error = nullptr);
 
 QVector<ExternalCommand> commandsForIconRefresh(const XdgPaths& paths);
 QVector<ExternalCommand> commandsForAppDesktopRefresh(const XdgPaths& paths, bool refreshIcon);

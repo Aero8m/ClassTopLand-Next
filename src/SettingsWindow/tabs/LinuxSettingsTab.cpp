@@ -66,6 +66,8 @@ QString formatEntryStatus(const Ldi::EntryState& state, bool checkExecutableBit 
         text = LinuxSettingsTab::tr("已创建并匹配当前程序（%1）").arg(state.path);
         if (checkExecutableBit && !state.hasExecutableBit)
             text += LinuxSettingsTab::tr(" · 缺少可执行权限，建议点击「更新」");
+        if (state.iconNeedsUpdate)
+            text += LinuxSettingsTab::tr(" · 图标配置待更新（建议点击「更新」改用绝对路径）");
         break;
     case Ldi::EntryStatus::DisabledByFile:
         text = LinuxSettingsTab::tr("已被外部禁用（Hidden=true）：%1").arg(state.path);
@@ -103,6 +105,8 @@ QString formatAutostartStatus(const Ldi::AutostartState& state)
             text += LinuxSettingsTab::tr(" · 禁用插件");
         if (state.usesLegacyGnomeDelay)
             text += LinuxSettingsTab::tr(" · 检测到旧 X-GNOME-Autostart-Delay，建议点击「更新启动项」迁移");
+        if (state.iconNeedsUpdate)
+            text += LinuxSettingsTab::tr(" · 图标配置待更新，建议点击「更新启动项」");
         break;
     case Ldi::EntryStatus::DisabledByFile:
         if (state.hiddenFlag && state.hasSystemEntry) {
@@ -334,11 +338,11 @@ LinuxSettingsTab::LinuxSettingsTab(QWidget* parent)
             && snapshot_.appDesktop.status != Ldi::EntryStatus::SymlinkOrError;
         const QString content = exists
             ? readTextFileOrEmpty(snapshot_.paths.appDesktopPath())
-            : Ldi::buildAppDesktopContent(snapshot_.executable);
+            : Ldi::buildAppDesktopContent(snapshot_.executable, snapshot_.paths.iconPath());
         showPreviewDialog(
             exists ? tr("应用菜单项（当前文件）") : tr("应用菜单项（待生成预览）"),
             snapshot_.paths.appDesktopPath(),
-            content.isEmpty() ? Ldi::buildAppDesktopContent(snapshot_.executable) : content);
+            content.isEmpty() ? Ldi::buildAppDesktopContent(snapshot_.executable, snapshot_.paths.iconPath()) : content);
     });
 
     connect(desktopShortcutActionBtn_, &ElaPushButton::clicked, this, &LinuxSettingsTab::handleInstallDesktopShortcut);
@@ -348,11 +352,11 @@ LinuxSettingsTab::LinuxSettingsTab(QWidget* parent)
             && snapshot_.desktopShortcut.status != Ldi::EntryStatus::SymlinkOrError;
         const QString content = exists
             ? readTextFileOrEmpty(snapshot_.paths.desktopShortcutPath())
-            : Ldi::buildDesktopShortcutContent(snapshot_.executable);
+            : Ldi::buildDesktopShortcutContent(snapshot_.executable, snapshot_.paths.iconPath());
         showPreviewDialog(
             exists ? tr("桌面快捷方式（当前文件）") : tr("桌面快捷方式（待生成预览）"),
             snapshot_.paths.desktopShortcutPath(),
-            content.isEmpty() ? Ldi::buildDesktopShortcutContent(snapshot_.executable) : content);
+            content.isEmpty() ? Ldi::buildDesktopShortcutContent(snapshot_.executable, snapshot_.paths.iconPath()) : content);
     });
 
     connect(rebuildIconBtn_, &ElaPushButton::clicked, this, &LinuxSettingsTab::handleRebuildIcon);
@@ -378,7 +382,8 @@ LinuxSettingsTab::LinuxSettingsTab(QWidget* parent)
         const QString content = Ldi::buildAutostartContent(
             snapshot_.executable,
             autostartDelaySpin_->value(),
-            autostartDisablePluginsCheck_->isChecked());
+            autostartDisablePluginsCheck_->isChecked(),
+            snapshot_.paths.iconPath());
         showPreviewDialog(tr("开机自启动项（将写入内容预览）"), snapshot_.paths.autostartPath(), content);
     });
 
@@ -389,7 +394,7 @@ LinuxSettingsTab::LinuxSettingsTab(QWidget* parent)
             .arg(snapshot_.paths.mimePackagePath(),
                  Ldi::buildCtxpkgMimeXml(),
                  snapshot_.paths.ctxpkgHandlerDesktopPath(),
-                 Ldi::buildCtxpkgHandlerDesktopContent(snapshot_.executable));
+                 Ldi::buildCtxpkgHandlerDesktopContent(snapshot_.executable, snapshot_.paths.iconPath()));
         showPreviewDialog(tr(".ctxpkg 插件包关联（待生成预览）"),
                           tr("包含 MIME 定义与隐藏式处理器 .desktop"),
                           combined);
@@ -469,7 +474,8 @@ void LinuxSettingsTab::refreshState(bool syncAutostartInputs)
     appDesktopDesc_->setText(formatEntryStatus(snapshot_.appDesktop));
     const bool appExists = snapshot_.appDesktop.status != Ldi::EntryStatus::Missing;
     const bool appNeedsUpdate = snapshot_.appDesktop.status == Ldi::EntryStatus::OutdatedPath
-        || snapshot_.appDesktop.status == Ldi::EntryStatus::DisabledByFile;
+        || snapshot_.appDesktop.status == Ldi::EntryStatus::DisabledByFile
+        || snapshot_.appDesktop.iconNeedsUpdate;
     setActionButtonStyle(appDesktopActionBtn_,
                          appExists ? tr("更新") : tr("创建"),
                          !appExists || appNeedsUpdate);
@@ -479,6 +485,7 @@ void LinuxSettingsTab::refreshState(bool syncAutostartInputs)
     const bool shortcutExists = snapshot_.desktopShortcut.status != Ldi::EntryStatus::Missing;
     const bool shortcutNeedsUpdate = snapshot_.desktopShortcut.status == Ldi::EntryStatus::OutdatedPath
         || snapshot_.desktopShortcut.status == Ldi::EntryStatus::DisabledByFile
+        || snapshot_.desktopShortcut.iconNeedsUpdate
         || (snapshot_.desktopShortcut.status == Ldi::EntryStatus::Active
             && !snapshot_.desktopShortcut.hasExecutableBit);
     setActionButtonStyle(desktopShortcutActionBtn_,
@@ -515,7 +522,8 @@ void LinuxSettingsTab::refreshState(bool syncAutostartInputs)
                              .arg(formatEntryStatus(snapshot_.ctxpkgAssociation),
                                   formatMissingToolsHint(snapshot_.tools)));
     const bool ctxpkgExists = snapshot_.ctxpkgAssociation.status != Ldi::EntryStatus::Missing;
-    const bool ctxpkgNeedsUpdate = snapshot_.ctxpkgAssociation.status == Ldi::EntryStatus::OutdatedPath;
+    const bool ctxpkgNeedsUpdate = snapshot_.ctxpkgAssociation.status == Ldi::EntryStatus::OutdatedPath
+        || snapshot_.ctxpkgAssociation.iconNeedsUpdate;
     setActionButtonStyle(ctxpkgActionBtn_,
                          ctxpkgExists ? tr("更新") : tr("注册"),
                          ctxpkgNeedsUpdate);
@@ -548,6 +556,7 @@ bool LinuxSettingsTab::autostartNeedsUpdate() const
     if (snapshot_.autostart.status != Ldi::EntryStatus::Active)
         return false;
     return snapshot_.autostart.usesLegacyGnomeDelay
+        || snapshot_.autostart.iconNeedsUpdate
         || autostartDelaySpin_->value() != snapshot_.autostart.delaySeconds
         || autostartDisablePluginsCheck_->isChecked() != snapshot_.autostart.disablePlugins;
 }
@@ -621,12 +630,13 @@ void LinuxSettingsTab::handleRemoveAppDesktop()
     if (!AppUi::confirm(this, tr("移除应用菜单项"),
                         tr("确定移除用户级应用菜单项吗？\n%1").arg(snapshot_.paths.appDesktopPath())))
         return;
+    bool iconRemoved = false;
     QString error;
-    if (!Ldi::removeAppDesktop(snapshot_.paths, &error)) {
+    if (!Ldi::removeAppDesktop(snapshot_.paths, &iconRemoved, &error)) {
         AppUi::error(this, tr("移除应用菜单项失败：%1").arg(error));
         return;
     }
-    enqueueCommands(Ldi::commandsForAppDesktopRefresh(snapshot_.paths, false),
+    enqueueCommands(Ldi::commandsForAppDesktopRefresh(snapshot_.paths, iconRemoved),
                     tr("已移除"),
                     tr("已移除用户级应用菜单项。"));
 }
@@ -651,14 +661,21 @@ void LinuxSettingsTab::handleRemoveDesktopShortcut()
     if (!AppUi::confirm(this, tr("移除桌面快捷方式"),
                         tr("确定移除桌面快捷方式吗？\n%1").arg(snapshot_.paths.desktopShortcutPath())))
         return;
+    bool iconRemoved = false;
     QString error;
-    if (!Ldi::removeDesktopShortcut(snapshot_.paths, &error)) {
+    if (!Ldi::removeDesktopShortcut(snapshot_.paths, &iconRemoved, &error)) {
         AppUi::error(this, tr("移除桌面快捷方式失败：%1").arg(error));
         return;
     }
-    refreshState(false);
-    ElaMessageBar::success(ElaMessageBarType::TopRight, tr("已移除"),
-                           tr("已移除桌面快捷方式。"), 3500, window());
+    if (iconRemoved) {
+        enqueueCommands(Ldi::commandsForIconRefresh(snapshot_.paths),
+                        tr("已移除"),
+                        tr("已移除桌面快捷方式。"));
+    } else {
+        refreshState(false);
+        ElaMessageBar::success(ElaMessageBarType::TopRight, tr("已移除"),
+                               tr("已移除桌面快捷方式。"), 3500, window());
+    }
 }
 
 void LinuxSettingsTab::handleRebuildIcon()
@@ -702,13 +719,22 @@ void LinuxSettingsTab::handleAutostartToggle(bool enabled)
     }
 
     bool wroteOverride = false;
+    bool iconRemoved = false;
     QString error;
-    if (!Ldi::disableAutostart(snapshot_.paths, &wroteOverride, &error)) {
+    if (!Ldi::disableAutostart(snapshot_.paths, &wroteOverride, &iconRemoved, &error)) {
         refreshState(false);
         AppUi::error(this, tr("关闭开机自启动失败：%1").arg(error));
         return;
     }
     autostartInputsDirty_ = false;
+    if (iconRemoved) {
+        enqueueCommands(Ldi::commandsForIconRefresh(snapshot_.paths),
+                        tr("已关闭自启动"),
+                        wroteOverride
+                            ? tr("已写入 Hidden=true 覆盖系统级自启动条目。")
+                            : tr("已移除用户自启动文件。"));
+        return;
+    }
     refreshState(true);
     ElaMessageBar::information(
         ElaMessageBarType::TopRight,
@@ -779,12 +805,13 @@ void LinuxSettingsTab::handleRemoveCtxpkg()
     if (!AppUi::confirm(this, tr("移除 .ctxpkg 文件关联"),
                         tr("确定移除用户级 .ctxpkg MIME 类型和处理器条目吗？")))
         return;
+    bool iconRemoved = false;
     QString error;
-    if (!Ldi::removeCtxpkgAssociation(snapshot_.paths, &error)) {
+    if (!Ldi::removeCtxpkgAssociation(snapshot_.paths, &iconRemoved, &error)) {
         AppUi::error(this, tr("移除 .ctxpkg 文件关联失败：%1").arg(error));
         return;
     }
-    enqueueCommands(Ldi::commandsForCtxpkgRefresh(snapshot_.paths, false, false),
+    enqueueCommands(Ldi::commandsForCtxpkgRefresh(snapshot_.paths, false, iconRemoved),
                     tr("已移除"),
                     tr("已移除用户级 .ctxpkg 文件关联。"));
 }

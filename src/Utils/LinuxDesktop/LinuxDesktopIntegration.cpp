@@ -226,7 +226,7 @@ bool ensureIconInstalled(const XdgPaths& paths, bool* iconInstalled, QString* er
     return true;
 }
 
-bool desktopFileReferencesIcon(const QString& path)
+bool desktopFileReferencesIcon(const QString& path, const QString& iconPath)
 {
     const QFileInfo info(path);
     if (info.isSymLink() || !info.exists() || !info.isFile())
@@ -236,7 +236,34 @@ bool desktopFileReferencesIcon(const QString& path)
         return false;
     if (parseDesktopBool(entries->value(QStringLiteral("Hidden"))))
         return false;
-    return unescapeDesktopString(entries->value(QStringLiteral("Icon"))) == QLatin1String(kIconName);
+    const QString iconValue = unescapeDesktopString(entries->value(QStringLiteral("Icon")));
+    return iconValue == QLatin1String(kIconName) || (!iconPath.isEmpty() && iconValue == iconPath);
+}
+
+QString resolveIconFieldValue(const QString& iconPath)
+{
+    return iconPath.isEmpty() ? QString::fromLatin1(kIconName) : escapeDesktopString(iconPath);
+}
+
+bool iconValueNeedsUpdate(const QString& unescapedIconValue, const QString& expectedIconPath)
+{
+    if (expectedIconPath.isEmpty())
+        return false;
+    if (unescapedIconValue != expectedIconPath)
+        return true;
+    const QFileInfo iconInfo(expectedIconPath);
+    return iconInfo.isSymLink() || !iconInfo.exists() || !iconInfo.isFile();
+}
+
+void appendKdeCacheRefreshIfAvailable(QVector<ExternalCommand>& commands)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("kbuildsycoca6")).isEmpty())
+        return;
+    commands.append({
+        QStringLiteral("kbuildsycoca6"),
+        {},
+        QStringLiteral("刷新 KDE 应用服务缓存")
+    });
 }
 
 QString commonDesktopHeader(const QString& name, const QString& genericName, const QString& comment)
@@ -586,7 +613,7 @@ QString buildShellCommandLine(const QString& execPath, const QStringList& args)
     return parts.join(QLatin1Char(' '));
 }
 
-QString buildAppDesktopContent(const ExecutableInfo& executable)
+QString buildAppDesktopContent(const ExecutableInfo& executable, const QString& iconPath)
 {
     const QString execLine = buildExecLine(executable.path);
     QString out = commonDesktopHeader(
@@ -595,7 +622,7 @@ QString buildAppDesktopContent(const ExecutableInfo& executable)
         QStringLiteral("基于 Qt 6 和 ElaWidgetTools-Plus 的桌面课程显示组件"));
     out += QStringLiteral("TryExec=%1\n").arg(escapeDesktopString(executable.path));
     out += QStringLiteral("Exec=%1\n").arg(escapeDesktopString(execLine));
-    out += QStringLiteral("Icon=%1\n").arg(QString::fromLatin1(kIconName));
+    out += QStringLiteral("Icon=%1\n").arg(resolveIconFieldValue(iconPath));
     out += QStringLiteral("Terminal=false\n");
     out += QStringLiteral("Categories=Utility;\n");
     out += QStringLiteral("StartupNotify=false\n");
@@ -603,12 +630,13 @@ QString buildAppDesktopContent(const ExecutableInfo& executable)
     return out;
 }
 
-QString buildDesktopShortcutContent(const ExecutableInfo& executable)
+QString buildDesktopShortcutContent(const ExecutableInfo& executable, const QString& iconPath)
 {
-    return buildAppDesktopContent(executable);
+    return buildAppDesktopContent(executable, iconPath);
 }
 
-QString buildAutostartContent(const ExecutableInfo& executable, int delaySeconds, bool disablePlugins)
+QString buildAutostartContent(const ExecutableInfo& executable, int delaySeconds, bool disablePlugins,
+                              const QString& iconPath)
 {
     const int clampedDelay = std::clamp(delaySeconds, 0, MaxAutostartDelaySeconds);
     QStringList args;
@@ -626,7 +654,7 @@ QString buildAutostartContent(const ExecutableInfo& executable, int delaySeconds
         QStringLiteral("基于 Qt 6 和 ElaWidgetTools-Plus 的桌面课程显示组件"));
     out += QStringLiteral("TryExec=%1\n").arg(escapeDesktopString(executable.path));
     out += QStringLiteral("Exec=%1\n").arg(escapeDesktopString(execLine));
-    out += QStringLiteral("Icon=%1\n").arg(QString::fromLatin1(kIconName));
+    out += QStringLiteral("Icon=%1\n").arg(resolveIconFieldValue(iconPath));
     out += QStringLiteral("Terminal=false\n");
     out += QStringLiteral("Hidden=false\n");
     out += QStringLiteral("X-GNOME-Autostart-enabled=true\n");
@@ -661,7 +689,7 @@ QString buildCtxpkgMimeXml()
         .arg(QString::fromLatin1(kCtxpkgMimeType), QString::fromLatin1(kIconName));
 }
 
-QString buildCtxpkgHandlerDesktopContent(const ExecutableInfo& executable)
+QString buildCtxpkgHandlerDesktopContent(const ExecutableInfo& executable, const QString& iconPath)
 {
     const QString execLine = buildExecLine(
         executable.path, {QString::fromLatin1(kInstallPluginFlag)}, QStringLiteral("%f"));
@@ -672,7 +700,7 @@ QString buildCtxpkgHandlerDesktopContent(const ExecutableInfo& executable)
     out += QStringLiteral("Name[zh_CN]=ClassTopLand Next 插件安装器\n");
     out += QStringLiteral("TryExec=%1\n").arg(escapeDesktopString(executable.path));
     out += QStringLiteral("Exec=%1\n").arg(escapeDesktopString(execLine));
-    out += QStringLiteral("Icon=%1\n").arg(QString::fromLatin1(kIconName));
+    out += QStringLiteral("Icon=%1\n").arg(resolveIconFieldValue(iconPath));
     out += QStringLiteral("Terminal=false\n");
     out += QStringLiteral("NoDisplay=true\n");
     out += QStringLiteral("MimeType=%1;\n").arg(QString::fromLatin1(kCtxpkgMimeType));
@@ -681,7 +709,7 @@ QString buildCtxpkgHandlerDesktopContent(const ExecutableInfo& executable)
 }
 
 static EntryState inspectDesktopEntry(const QString& path, const QStringList& systemDirs,
-                                      const ExecutableInfo& executable)
+                                      const ExecutableInfo& executable, const QString& expectedIconPath)
 {
     EntryState state;
     state.path = path;
@@ -718,9 +746,11 @@ static EntryState inspectDesktopEntry(const QString& path, const QStringList& sy
     }
     const QString unescapedExec = unescapeDesktopString(entries->value(QStringLiteral("Exec")));
     const QString tryExec = unescapeDesktopString(entries->value(QStringLiteral("TryExec")));
+    const QString iconValue = unescapeDesktopString(entries->value(QStringLiteral("Icon")));
     const QStringList tokens = tokenizeExecLine(unescapedExec);
     state.execLine = unescapedExec;
     state.execTarget = tokens.isEmpty() ? QString() : tokens.first();
+    state.iconNeedsUpdate = iconValueNeedsUpdate(iconValue, expectedIconPath);
     state.status = pathsMatchExecutable(state.execTarget, tryExec, executable)
         ? EntryStatus::Active
         : EntryStatus::OutdatedPath;
@@ -765,10 +795,12 @@ static AutostartState inspectAutostart(const XdgPaths& paths, const ExecutableIn
 
     const QString unescapedExec = unescapeDesktopString(entries->value(QStringLiteral("Exec")));
     const QString tryExec = unescapeDesktopString(entries->value(QStringLiteral("TryExec")));
+    const QString iconValue = unescapeDesktopString(entries->value(QStringLiteral("Icon")));
     const QStringList tokens = tokenizeExecLine(unescapedExec);
     state.execLine = unescapedExec;
     state.execTarget = tokens.isEmpty() ? QString() : tokens.first();
     state.disablePlugins = tokens.contains(QString::fromLatin1(kDisablePluginsFlag));
+    state.iconNeedsUpdate = iconValueNeedsUpdate(iconValue, paths.iconPath());
 
     bool foundDelayFlag = false;
     for (qsizetype i = 1; i + 1 < tokens.size(); ++i) {
@@ -848,9 +880,11 @@ static EntryState inspectCtxpkgAssociation(const XdgPaths& paths, const Executab
     }
     const QString unescapedExec = unescapeDesktopString(entries->value(QStringLiteral("Exec")));
     const QString tryExec = unescapeDesktopString(entries->value(QStringLiteral("TryExec")));
+    const QString iconValue = unescapeDesktopString(entries->value(QStringLiteral("Icon")));
     const QStringList tokens = tokenizeExecLine(unescapedExec);
     state.execLine = unescapedExec;
     state.execTarget = tokens.isEmpty() ? QString() : tokens.first();
+    state.iconNeedsUpdate = iconValueNeedsUpdate(iconValue, paths.iconPath());
 
     const bool hasInstallFlag = tokens.contains(QString::fromLatin1(kInstallPluginFlag));
     const bool hasFileCode = tokens.contains(QStringLiteral("%f")) || tokens.contains(QStringLiteral("%F"));
@@ -866,8 +900,9 @@ IntegrationSnapshot inspect(const XdgPaths& paths, const ExecutableInfo& executa
     IntegrationSnapshot snapshot;
     snapshot.paths = paths;
     snapshot.executable = executable;
-    snapshot.appDesktop = inspectDesktopEntry(paths.appDesktopPath(), paths.systemApplicationDirs, executable);
-    snapshot.desktopShortcut = inspectDesktopEntry(paths.desktopShortcutPath(), {}, executable);
+    const QString expectedIconPath = paths.iconPath();
+    snapshot.appDesktop = inspectDesktopEntry(paths.appDesktopPath(), paths.systemApplicationDirs, executable, expectedIconPath);
+    snapshot.desktopShortcut = inspectDesktopEntry(paths.desktopShortcutPath(), {}, executable, expectedIconPath);
     snapshot.autostart = inspectAutostart(paths, executable);
     snapshot.ctxpkgAssociation = inspectCtxpkgAssociation(paths, executable);
 
@@ -897,13 +932,14 @@ bool installIcon(const XdgPaths& paths, QString* error)
 bool removeIconIfUnused(const XdgPaths& paths, bool* removed, QString* error)
 {
     if (removed) *removed = false;
-    const bool stillUsed = desktopFileReferencesIcon(paths.appDesktopPath())
-        || desktopFileReferencesIcon(paths.desktopShortcutPath())
-        || desktopFileReferencesIcon(paths.autostartPath())
-        || desktopFileReferencesIcon(paths.ctxpkgHandlerDesktopPath());
+    const QString iconPath = paths.iconPath();
+    const bool stillUsed = desktopFileReferencesIcon(paths.appDesktopPath(), iconPath)
+        || desktopFileReferencesIcon(paths.desktopShortcutPath(), iconPath)
+        || desktopFileReferencesIcon(paths.autostartPath(), iconPath)
+        || desktopFileReferencesIcon(paths.ctxpkgHandlerDesktopPath(), iconPath);
     if (stillUsed)
         return true;
-    return removeRegularFileIfPresent(paths.iconPath(), removed, error);
+    return removeRegularFileIfPresent(iconPath, removed, error);
 }
 
 bool installAppDesktop(const XdgPaths& paths, const ExecutableInfo& executable,
@@ -913,15 +949,17 @@ bool installAppDesktop(const XdgPaths& paths, const ExecutableInfo& executable,
         return fail(error, QStringLiteral("无法解析当前可执行文件路径"));
     if (!ensureIconInstalled(paths, iconInstalled, error))
         return false;
-    return writeUtf8Atomically(paths.appDesktopPath(), buildAppDesktopContent(executable),
+    return writeUtf8Atomically(paths.appDesktopPath(),
+                               buildAppDesktopContent(executable, paths.iconPath()),
                                kRegularFilePerms, error);
 }
 
-bool removeAppDesktop(const XdgPaths& paths, QString* error)
+bool removeAppDesktop(const XdgPaths& paths, bool* iconRemoved, QString* error)
 {
+    if (iconRemoved) *iconRemoved = false;
     if (!removeRegularFileIfPresent(paths.appDesktopPath(), nullptr, error))
         return false;
-    removeIconIfUnused(paths, nullptr, nullptr);
+    removeIconIfUnused(paths, iconRemoved, nullptr);
     return true;
 }
 
@@ -932,15 +970,17 @@ bool installDesktopShortcut(const XdgPaths& paths, const ExecutableInfo& executa
         return fail(error, QStringLiteral("无法解析当前可执行文件路径"));
     if (!ensureIconInstalled(paths, iconInstalled, error))
         return false;
-    return writeUtf8Atomically(paths.desktopShortcutPath(), buildDesktopShortcutContent(executable),
+    return writeUtf8Atomically(paths.desktopShortcutPath(),
+                               buildDesktopShortcutContent(executable, paths.iconPath()),
                                kExecutableFilePerms, error);
 }
 
-bool removeDesktopShortcut(const XdgPaths& paths, QString* error)
+bool removeDesktopShortcut(const XdgPaths& paths, bool* iconRemoved, QString* error)
 {
+    if (iconRemoved) *iconRemoved = false;
     if (!removeRegularFileIfPresent(paths.desktopShortcutPath(), nullptr, error))
         return false;
-    removeIconIfUnused(paths, nullptr, nullptr);
+    removeIconIfUnused(paths, iconRemoved, nullptr);
     return true;
 }
 
@@ -953,13 +993,14 @@ bool installAutostart(const XdgPaths& paths, const ExecutableInfo& executable,
     if (!ensureIconInstalled(paths, iconInstalled, error))
         return false;
     return writeUtf8Atomically(paths.autostartPath(),
-                               buildAutostartContent(executable, delaySeconds, disablePlugins),
+                               buildAutostartContent(executable, delaySeconds, disablePlugins, paths.iconPath()),
                                kRegularFilePerms, error);
 }
 
-bool disableAutostart(const XdgPaths& paths, bool* wroteOverride, QString* error)
+bool disableAutostart(const XdgPaths& paths, bool* wroteOverride, bool* iconRemoved, QString* error)
 {
     if (wroteOverride) *wroteOverride = false;
+    if (iconRemoved) *iconRemoved = false;
     const bool hasSystemAutostart =
         !findSystemEntry(paths.systemAutostartDirs, QString::fromLatin1(kDesktopFileName)).isEmpty();
     if (hasSystemAutostart) {
@@ -967,12 +1008,12 @@ bool disableAutostart(const XdgPaths& paths, bool* wroteOverride, QString* error
                                  kRegularFilePerms, error))
             return false;
         if (wroteOverride) *wroteOverride = true;
-        removeIconIfUnused(paths, nullptr, nullptr);
+        removeIconIfUnused(paths, iconRemoved, nullptr);
         return true;
     }
     if (!removeRegularFileIfPresent(paths.autostartPath(), nullptr, error))
         return false;
-    removeIconIfUnused(paths, nullptr, nullptr);
+    removeIconIfUnused(paths, iconRemoved, nullptr);
     return true;
 }
 
@@ -993,7 +1034,7 @@ bool installCtxpkgAssociation(const XdgPaths& paths, const ExecutableInfo& execu
         return false;
 
     if (!writeUtf8Atomically(paths.ctxpkgHandlerDesktopPath(),
-                             buildCtxpkgHandlerDesktopContent(executable),
+                             buildCtxpkgHandlerDesktopContent(executable, paths.iconPath()),
                              kRegularFilePerms, error)) {
         restoreBackup(xmlPath, xmlBackup);
         return false;
@@ -1001,8 +1042,9 @@ bool installCtxpkgAssociation(const XdgPaths& paths, const ExecutableInfo& execu
     return true;
 }
 
-bool removeCtxpkgAssociation(const XdgPaths& paths, QString* error)
+bool removeCtxpkgAssociation(const XdgPaths& paths, bool* iconRemoved, QString* error)
 {
+    if (iconRemoved) *iconRemoved = false;
     QString firstError;
     if (!removeRegularFileIfPresent(paths.ctxpkgHandlerDesktopPath(), nullptr, &firstError)) {
         if (error) *error = firstError;
@@ -1010,37 +1052,50 @@ bool removeCtxpkgAssociation(const XdgPaths& paths, QString* error)
     }
     if (!removeRegularFileIfPresent(paths.mimePackagePath(), nullptr, error))
         return false;
-    removeIconIfUnused(paths, nullptr, nullptr);
+    removeIconIfUnused(paths, iconRemoved, nullptr);
     return true;
 }
 
 QVector<ExternalCommand> commandsForIconRefresh(const XdgPaths& paths)
 {
-    return {{
+    QVector<ExternalCommand> commands = {{
         QStringLiteral("gtk-update-icon-cache"),
         {QStringLiteral("-f"), QStringLiteral("-t"), paths.iconsHicolorDir()},
         QStringLiteral("刷新用户图标缓存")
     }};
+    appendKdeCacheRefreshIfAvailable(commands);
+    return commands;
 }
 
 QVector<ExternalCommand> commandsForAppDesktopRefresh(const XdgPaths& paths, bool refreshIcon)
 {
     QVector<ExternalCommand> commands;
-    if (refreshIcon)
-        commands += commandsForIconRefresh(paths);
+    if (refreshIcon) {
+        commands.append({
+            QStringLiteral("gtk-update-icon-cache"),
+            {QStringLiteral("-f"), QStringLiteral("-t"), paths.iconsHicolorDir()},
+            QStringLiteral("刷新用户图标缓存")
+        });
+    }
     commands.append({
         QStringLiteral("update-desktop-database"),
         {paths.applicationsDir()},
         QStringLiteral("刷新应用菜单数据库")
     });
+    appendKdeCacheRefreshIfAvailable(commands);
     return commands;
 }
 
 QVector<ExternalCommand> commandsForDesktopShortcutTrust(const XdgPaths& paths, bool refreshIcon)
 {
     QVector<ExternalCommand> commands;
-    if (refreshIcon)
-        commands += commandsForIconRefresh(paths);
+    if (refreshIcon) {
+        commands.append({
+            QStringLiteral("gtk-update-icon-cache"),
+            {QStringLiteral("-f"), QStringLiteral("-t"), paths.iconsHicolorDir()},
+            QStringLiteral("刷新用户图标缓存")
+        });
+    }
     commands.append({
         QStringLiteral("gio"),
         {QStringLiteral("set"), paths.desktopShortcutPath(),
@@ -1053,8 +1108,13 @@ QVector<ExternalCommand> commandsForDesktopShortcutTrust(const XdgPaths& paths, 
 QVector<ExternalCommand> commandsForCtxpkgRefresh(const XdgPaths& paths, bool installing, bool refreshIcon)
 {
     QVector<ExternalCommand> commands;
-    if (refreshIcon)
-        commands += commandsForIconRefresh(paths);
+    if (refreshIcon) {
+        commands.append({
+            QStringLiteral("gtk-update-icon-cache"),
+            {QStringLiteral("-f"), QStringLiteral("-t"), paths.iconsHicolorDir()},
+            QStringLiteral("刷新用户图标缓存")
+        });
+    }
     commands.append({
         QStringLiteral("update-mime-database"),
         {paths.mimeDir()},
@@ -1073,6 +1133,7 @@ QVector<ExternalCommand> commandsForCtxpkgRefresh(const XdgPaths& paths, bool in
             QStringLiteral("设置 .ctxpkg 默认打开方式")
         });
     }
+    appendKdeCacheRefreshIfAvailable(commands);
     return commands;
 }
 
