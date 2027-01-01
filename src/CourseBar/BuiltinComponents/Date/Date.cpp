@@ -1,5 +1,6 @@
 #include "Date.h"
 #include "../../CourseBarLabel.h"
+#include <QDateTime>
 Date::Date(QWidget* parent) : ICourseBarComponent(parent)
 {
     // init ui
@@ -16,11 +17,11 @@ Date::Date(QWidget* parent) : ICourseBarComponent(parent)
 
     // init timer
     timer = new QTimer(this);
-    timer->setInterval(500);
+    timer->setSingleShot(true);
+    timer->setTimerType(Qt::CoarseTimer);
     connect(timer, &QTimer::timeout, this, &Date::refreshDate);
 
     refreshDate();
-    timer->start();
 }
 
 Date::~Date()
@@ -31,7 +32,8 @@ Date::~Date()
 void Date::refreshDate()
 {
     static QString weekdays = QStringLiteral("一二三四五六日");
-    QDate date = QDate::currentDate();
+    const QDateTime now = QDateTime::currentDateTime();
+    const QDate date = now.date();
     QString text = QStringLiteral("周%1 %2")
         .arg(weekdays.at(date.dayOfWeek() - 1))
         .arg(date.toString("MM/dd"));
@@ -39,6 +41,10 @@ void Date::refreshDate()
         dateLabel->setText(text);
         notifyPreferredSizeChanged();
     }
+    // Wake at the next local midnight, capped at 60s to pick up clock/time zone changes promptly.
+    const QDateTime nextMidnight = date.addDays(1).startOfDay();
+    const qint64 delayMs = qBound(qint64(50), now.msecsTo(nextMidnight) + 50, qint64(60000));
+    timer->start(static_cast<int>(delayMs));
 }
 
 QSize Date::sizeHint() const

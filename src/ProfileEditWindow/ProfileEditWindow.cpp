@@ -75,6 +75,9 @@ void ProfileEditWindow::updateState()
             ? tr("本地临时档案") : tr("集控临时档案");
         status += tr(" · 当前%1「%2」生效中，修改将在恢复后生效").arg(source, temporary->title);
     }
+    const auto affected = session_->mismatchedOverrides();
+    if (!affected.isEmpty())
+        status += tr(" · %1 条特殊安排因来源变化已失效，保存时将取消").arg(affected.size());
     state_->setText(status);
     setWindowTitle(dirty ? tr("档案编辑 *") : tr("档案编辑"));
     save_->setEnabled(dirty); discard_->setEnabled(dirty);
@@ -100,6 +103,14 @@ bool ProfileEditWindow::saveProfile()
         AppUi::error(this, failure.message);
         return false;
     }
+    const auto affected = session_->mismatchedOverrides();
+    if (!affected.isEmpty()) {
+        QStringList dates;
+        for (const auto& date : affected) dates.append(date.toString(Qt::ISODate));
+        const QString message = tr("来源日课程已变化，保存后将取消以下日期的调休、换课和代课：\n%1\n\n是否继续保存？")
+                                    .arg(dates.join(QStringLiteral("、")));
+        if (!AppUi::confirm(this, tr("确认取消失效特殊安排"), message)) return false;
+    }
     QString error;
     QList<QDate> canceled;
     if (!ProfileManager::instance().commit(session_->draft(), &error, &canceled)) {
@@ -108,7 +119,7 @@ bool ProfileEditWindow::saveProfile()
     session_->reset(ProfileManager::instance().baselineProfile());
     emit profileSaved();
     auto warnings = session_->warnings();
-    if (!canceled.isEmpty()) {
+    if (!canceled.isEmpty() && canceled != affected) {
         QStringList dates;
         for (const auto& date : canceled) dates.append(date.toString(Qt::ISODate));
         warnings.append(tr("来源日课程已变化，已取消以下日期的调休、换课和代课：%1").arg(dates.join(QStringLiteral("、"))));

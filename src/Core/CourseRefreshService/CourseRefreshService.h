@@ -65,13 +65,18 @@ public:
 
     using Clock = std::function<QDateTime()>;
 
+    static constexpr qint64 DefaultSoonReminderSeconds = 120;
+
     explicit CourseRefreshService(QObject* parent = nullptr);
     // An injectable clock allows deterministic verification of time boundaries.
     explicit CourseRefreshService(Clock clock, QObject* parent = nullptr);
 
     const TableSnapshot& table() const noexcept { return table_; }
     const State& state() const noexcept { return state_; }
-    bool isRunning() const noexcept { return timer_->isActive(); }
+    bool isRunning() const noexcept { return running_; }
+    qint64 soonReminderSeconds() const noexcept { return soonReminderSeconds_; }
+    // Seconds before class start to emit ClassStartingSoon; 0 disables it.
+    void setSoonReminderSeconds(qint64 seconds);
 
     // -1: follow the profile selection (empty ID means automatic matching).
     // An explicit index overrides the saved selection and bypasses week mode.
@@ -102,17 +107,21 @@ private:
     TableSnapshot resolveTable(const QDate& date) const;
     State calculateState(const QDateTime& now) const;
     QList<Event> detectEvents(const QDateTime& now);
+    void scheduleNextTick(const QDateTime& now);
     void reportError(const QString& message, const char* reason);
 
     QTimer* timer_;
     Clock clock_;
     int weekScheduleIndex_ = -1;
     QDate weekOneMonday_;
+    qint64 soonReminderSeconds_ = DefaultSoonReminderSeconds;
     int temporaryWeekday_ = 0;
     std::optional<DaySchedule> temporarySchedule_;
     QDate temporaryDate_;
     TableSnapshot table_;
     State state_;
+    bool running_ = false;
+    int refreshDepth_ = 0;
     bool tableDirty_ = true;
     bool hasState_ = false;
     quint64 revision_ = 0;

@@ -23,8 +23,11 @@ private:
     void switchLine();
     void syncSelection();
     void editLine(bool create);
+    void duplicateLine();
     void removeLine();
+    void buildFromSchedules();
     void addPoint(QTime start = {});
+    void duplicatePoint();
     void removePoint();
     bool pushChange(const QList<TimeLinePoint>& points, int selection, const QString& title, QString* error = nullptr);
     void applySnapshot(const QList<TimeLinePoint>& points, int selection);
@@ -42,9 +45,12 @@ private:
     ElaText* zoomText_;
     AppUi::TimePicker* start_;
     AppUi::TimePicker* end_;
+    ElaPushButton* duplicateLine_;
     ElaPushButton* rename_;
     ElaPushButton* removeLine_;
+    ElaPushButton* buildFromSchedule_;
     ElaPushButton* add_;
+    ElaPushButton* duplicatePoint_;
     ElaPushButton* remove_;
     ElaPushButton* zoomOut_;
     ElaPushButton* zoomIn_;

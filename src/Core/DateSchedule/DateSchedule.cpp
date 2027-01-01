@@ -73,6 +73,18 @@ bool sourceMatches(const Profile& profile, const DateScheduleOverride& record)
     return day && sameClasses(day->classes, record.sourceClasses);
 }
 
+QList<QDate> mismatchedOverrideDates(const Profile& profile, const QDate& fromDate)
+{
+    QList<QDate> dates;
+    for (const auto& record : profile.dateOverrides) {
+        if (!record.date.isValid()) continue;
+        if (fromDate.isValid() && record.date < fromDate) continue;
+        if (!sourceMatches(profile, record)) dates.append(record.date);
+    }
+    std::sort(dates.begin(), dates.end());
+    return dates;
+}
+
 Result resolve(const Profile& profile, const QDate& date, const QString& weekId,
                int weekday, int weekIndex, const QDate& weekOneMonday)
 {

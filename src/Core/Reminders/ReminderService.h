@@ -38,6 +38,8 @@ public slots:
 private:
     void reloadSettings();
     void tableChanged();
+    void ensureScheduleCache(const QDate& date, const QTimeZone& zone);
+    void scheduleNextTimer(const QDateTime& now, bool waitingForMidnightTable = false);
 signals:
     void notification(const ReminderNotification& notification);
     // "*" invalidates all reminder notifications, leaving other sources alone.
@@ -49,9 +51,17 @@ private:
     ReminderConfig config_;
     QList<ReminderRule> rules_;
     bool barEnabled_ = true;
+    bool running_ = false;
+    int refreshDepth_ = 0;
     QDateTime previous_;
     QHash<QDate, QSet<QString>> delivered_;
     QDate newestDate_;
     quint64 revision_ = 0;
     CourseRefreshService::TableSnapshot table_;
+    QList<ReminderNotification> cachedSchedule_;
+    QDate cachedDate_;
+    quint64 cachedTableRevision_ = 0;
+    quint64 cachedSettingsRevision_ = 0;
+    QTimeZone cachedZone_;
+    bool scheduleDirty_ = true;
 };

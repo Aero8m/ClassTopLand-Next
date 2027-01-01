@@ -146,6 +146,12 @@ bool AppComposer::initInstances()
     // init course bar
     audio_ = std::make_unique<AudioService>();
     plugins_ = std::make_unique<PluginManager>(dataDirectory_, pluginsDisabled_);
+    const auto syncSoonReminder = [courses = plugins_->courses()] {
+        courses->setSoonReminderSeconds(
+            qint64(ConfigManager::instance().config().reminderConfig.advanceMinutes) * 60);
+    };
+    syncSoonReminder();
+    connect(&ConfigManager::instance(), &ConfigManager::committed, plugins_->courses(), syncSoonReminder);
     plugins_->setAudioService(audio_.get());
     audio_->initializeCache(dataDirectory_, plugins_->courses());
     pluginUi_ = std::make_unique<PluginUiHost>(plugins_.get());

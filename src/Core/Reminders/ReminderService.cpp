@@ -3,6 +3,7 @@
 #include "../ProfileManager/ProfileManager.h"
 #include "../DateSchedule/DateSchedule.h"
 
+#include <QScopeGuard>
 #include <QTimeZone>
 #include <QMap>
 #include <algorithm>
@@ -10,6 +11,9 @@
 
 namespace {
 constexpr qint64 kMaximumEventGapMs = 5000;
+constexpr qint64 kMaxIdleIntervalMs = 2000;
+constexpr qint64 kTimerSlackMs = 5;
+constexpr qint64 kMidnightWaitMs = 50;
 
 bool continuous(const QDateTime& previous, const QDateTime& now)
 {
@@ -42,7 +46,7 @@ ReminderService::ReminderService(CourseRefreshService* courses, CourseRefreshSer
 {
     if (!clock_) clock_ = [] { return QDateTime::currentDateTime(); };
     qRegisterMetaType<ReminderNotification>();
-    timer_->setInterval(250);
+    timer_->setSingleShot(true);
     timer_->setTimerType(Qt::PreciseTimer);
     connect(timer_, &QTimer::timeout, this, &ReminderService::refresh);
     connect(courses_, &CourseRefreshService::tableChanged, this, &ReminderService::tableChanged);
@@ -53,13 +57,16 @@ ReminderService::ReminderService(CourseRefreshService* courses, CourseRefreshSer
 
 void ReminderService::start()
 {
-    if (timer_->isActive()) return;
-    previous_ = clock_();
-    timer_->start();
+    if (running_) return;
+    running_ = true;
+    const QDateTime now = clock_();
+    previous_ = now;
+    scheduleNextTimer(now);
 }
 
 void ReminderService::stop()
 {
+    running_ = false;
     timer_->stop();
     previous_ = {};
     emit invalidated({QStringLiteral("*")}, true);
@@ -74,12 +81,14 @@ void ReminderService::tableChanged()
         !std::equal(table_.subjects.cbegin(), table_.subjects.cend(), next.subjects.cbegin(), next.subjects.cend(),
             [](const Subject& a, const Subject& b) { return a.name == b.name; });
     table_ = next;
+    scheduleDirty_ = true;
     ++revision_;
     const auto now = clock_();
     // Preserve the unprocessed midnight boundary until both timers have advanced.
     if (previous_.date().addDays(1) != next.date || next.date != now.date() || !continuous(previous_, now))
         previous_ = now;
     if (changed) emit invalidated({QStringLiteral("*")}, true);
+    if (running_ && refreshDepth_ == 0) scheduleNextTimer(now);
 }
 
 void ReminderService::reloadSettings()
@@ -94,8 +103,10 @@ void ReminderService::reloadSettings()
     config_ = config.reminderConfig;
     rules_ = rules;
     barEnabled_ = config.courseBarConfig.enable;
+    scheduleDirty_ = true;
     const auto generation = ++revision_;
-    previous_ = clock_();
+    const auto now = clock_();
+    previous_ = now;
     if (globalChange)
         emit invalidated({QStringLiteral("*")}, true);
     for (auto it = before.cbegin(); it != before.cend(); ++it) {
@@ -105,6 +116,7 @@ void ReminderService::reloadSettings()
             emit invalidated({it.key()}, disabled);
         }
     }
+    if (running_ && refreshDepth_ == 0) scheduleNextTimer(now);
 }
 
 QList<ReminderNotification> ReminderService::schedule(const CourseRefreshService::TableSnapshot& table,
@@ -162,8 +174,78 @@ QList<ReminderNotification> ReminderService::schedule(const CourseRefreshService
     return result;
 }
 
+void ReminderService::ensureScheduleCache(const QDate& date, const QTimeZone& zone)
+{
+    const auto& currentTable = courses_->table();
+    if (!scheduleDirty_ && cachedDate_ == date && cachedTableRevision_ == currentTable.revision &&
+        cachedSettingsRevision_ == revision_ && cachedZone_ == zone)
+        return;
+    cachedSchedule_ = schedule(currentTable, config_, {}, zone);
+    cachedDate_ = date;
+    cachedTableRevision_ = currentTable.revision;
+    cachedSettingsRevision_ = revision_;
+    cachedZone_ = zone;
+    scheduleDirty_ = false;
+}
+
+void ReminderService::scheduleNextTimer(const QDateTime& now, bool waitingForMidnightTable)
+{
+    if (!running_) return;
+    if (waitingForMidnightTable) {
+        timer_->setTimerType(Qt::PreciseTimer);
+        timer_->start(static_cast<int>(kMidnightWaitMs));
+        return;
+    }
+    if (!now.isValid()) {
+        timer_->setTimerType(Qt::CoarseTimer);
+        timer_->start(static_cast<int>(kMaxIdleIntervalMs));
+        return;
+    }
+
+    qint64 delay = kMaxIdleIntervalMs;
+    bool precise = false;
+    auto consider = [&](qint64 ms) {
+        if (ms <= 0) return;
+        const qint64 target = ms + kTimerSlackMs;
+        if (target <= delay) {
+            delay = target;
+            precise = true;
+        }
+    };
+
+    const QDate date = now.date();
+    const QDateTime nextMidnight(date.addDays(1), QTime(0, 0), now.timeZone());
+    if (nextMidnight.isValid()) {
+        const qint64 toMidnight = now.msecsTo(nextMidnight);
+        if (toMidnight > 0 && toMidnight <= kMaximumEventGapMs)
+            consider(toMidnight);
+    }
+
+    if (barEnabled_ && config_.enable && courses_->table().date == date) {
+        ensureScheduleCache(date, now.timeZone());
+        const auto& alreadyDelivered = delivered_.value(date);
+        for (const auto& item : std::as_const(cachedSchedule_)) {
+            if (item.scheduledTime <= now) continue;
+            if (alreadyDelivered.contains(item.occurrence)) continue;
+            const qint64 toItem = now.msecsTo(item.scheduledTime);
+            if (toItem > 0 && toItem <= kMaximumEventGapMs) consider(toItem);
+            break;
+        }
+    }
+
+    timer_->setTimerType(precise ? Qt::PreciseTimer : Qt::CoarseTimer);
+    timer_->start(static_cast<int>(qBound<qint64>(1, delay, kMaxIdleIntervalMs)));
+}
+
 void ReminderService::refresh()
 {
+    ++refreshDepth_;
+    bool waitingForMidnightTable = false;
+    const auto guard = qScopeGuard([this, &waitingForMidnightTable] {
+        --refreshDepth_;
+        if (refreshDepth_ == 0 && running_) scheduleNextTimer(clock_(), waitingForMidnightTable);
+    });
+
     const QDateTime now = clock_();
     const auto previous = previous_;
     const auto date = now.date();
@@ -175,12 +257,16 @@ void ReminderService::refresh()
         delivered_.removeIf([date](auto it) { return it.key() != date && it.key() != date.addDays(-1); });
     }
     const bool inRange = continuous(previous, now);
-    if (inRange && previous.date().addDays(1) == date && courses_->table().date != date) return;
+    if (inRange && previous.date().addDays(1) == date && courses_->table().date != date) {
+        waitingForMidnightTable = true;
+        return;
+    }
     previous_ = now;
     if (!inRange || !barEnabled_ || courses_->table().date != date) return;
     const auto generation = revision_;
     const auto tableRevision = courses_->table().revision;
-    const auto pending = schedule(courses_->table(), config_, {}, now.timeZone());
+    ensureScheduleCache(date, now.timeZone());
+    const auto pending = cachedSchedule_;
     for (auto item : pending) {
         if (generation != revision_ || tableRevision != courses_->table().revision) break;
         if (previous < item.scheduledTime && item.scheduledTime <= now && !delivered_[date].contains(item.occurrence)) {

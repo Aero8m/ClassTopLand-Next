@@ -2,13 +2,17 @@
 #include "../ProfileEditSession.h"
 #include "../../Ui/UiWidgets.h"
 #include "../widgets/TimeLineCanvas.h"
+#include <ElaCheckBox.h>
 #include <ElaComboBox.h>
+#include <ElaFlowLayout.h>
 #include <ElaLineEdit.h>
+#include <ElaMessageBar.h>
 #include <ElaPushButton.h>
 #include <ElaScrollArea.h>
 #include <ElaScrollPageArea.h>
 #include <ElaText.h>
 #include <QBoxLayout>
+#include <QPointer>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QShortcut>
@@ -19,6 +23,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <functional>
+#include <memory>
 
 namespace {
 bool samePoints(const QList<TimeLinePoint>& a, const QList<TimeLinePoint>& b)
@@ -27,6 +32,17 @@ bool samePoints(const QList<TimeLinePoint>& a, const QList<TimeLinePoint>& b)
     for (int i = 0; i < a.size(); ++i)
         if (a[i].startTime != b[i].startTime || a[i].endTime != b[i].endTime) return false;
     return true;
+}
+QString formatPointTime(QTime time)
+{
+    if (!time.isValid()) return {};
+    return time.second() == 0 ? time.toString(QStringLiteral("HH:mm")) : time.toString(QStringLiteral("HH:mm:ss"));
+}
+QString weekModeSuffix(WeekScheduleMode mode)
+{
+    if (mode == WeekScheduleMode::Odd) return QStringLiteral("（单周）");
+    if (mode == WeekScheduleMode::Even) return QStringLiteral("（双周）");
+    return {};
 }
 class PointsCommand final : public QUndoCommand {
 public:
@@ -48,16 +64,26 @@ TimeLinesTab::TimeLinesTab(ProfileEditSession* session, QWidget* parent) : ElaSc
     lines_->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
     lines_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     selector->addWidget(lines_);
-    auto* actions = new QHBoxLayout;
-    actions->setSpacing(Metrics::ActionSpacing);
-    auto* create = button(tr("新增时间线"), nullptr, true);
-    rename_ = button(tr("重命名")); removeLine_ = button(tr("删除时间线"));
-    actions->addWidget(create); actions->addWidget(rename_); actions->addWidget(removeLine_); actions->addStretch(); selector->addLayout(actions);
-    auto* tools = new QHBoxLayout;
-    tools->setSpacing(Metrics::ActionSpacing);
-    add_ = button(tr("新增时段"), nullptr, true); remove_ = compactButton(tr("删除"));
-    auto* undo = compactButton(tr("撤销")); auto* redo = compactButton(tr("重做"));
-    tools->addWidget(add_); tools->addWidget(remove_); tools->addWidget(undo); tools->addWidget(redo); tools->addStretch(); layout->addLayout(tools);
+    auto* actions = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
+    actions->setIsAnimation(false);
+    auto* create = compactButton(tr("新增时间线"), nullptr, true);
+    duplicateLine_ = compactButton(tr("复制时间线"));
+    rename_ = compactButton(tr("重命名"));
+    removeLine_ = compactButton(tr("删除时间线"));
+    buildFromSchedule_ = compactButton(tr("从课表构建"));
+    for (auto* control : {create, duplicateLine_, rename_, removeLine_, buildFromSchedule_})
+        actions->addWidget(control);
+    selector->addLayout(actions);
+    auto* tools = new ElaFlowLayout(0, Metrics::ActionSpacing, Metrics::ActionSpacing);
+    tools->setIsAnimation(false);
+    add_ = compactButton(tr("新增时段"), nullptr, true);
+    duplicatePoint_ = compactButton(tr("复制时段"));
+    remove_ = compactButton(tr("删除"));
+    auto* undo = compactButton(tr("撤销"));
+    auto* redo = compactButton(tr("重做"));
+    for (auto* control : {add_, duplicatePoint_, remove_, undo, redo})
+        tools->addWidget(control);
+    layout->addLayout(tools);
     auto* content = new QWidget(this);
     columns_ = new QBoxLayout(QBoxLayout::LeftToRight, content);
     columns_->setContentsMargins(0, 0, 0, 0); columns_->setSpacing(Metrics::PageSpacing);
@@ -96,10 +122,13 @@ TimeLinesTab::TimeLinesTab(ProfileEditSession* session, QWidget* parent) : ElaSc
     panelLayout->addWidget(editor_); panelLayout->addStretch(); columns_->addWidget(panel);
     layout->addWidget(content); layout->addStretch();
     connect(create, &ElaPushButton::clicked, this, [this] { editLine(true); });
+    connect(duplicateLine_, &ElaPushButton::clicked, this, &TimeLinesTab::duplicateLine);
     connect(rename_, &ElaPushButton::clicked, this, [this] { editLine(false); });
     connect(removeLine_, &ElaPushButton::clicked, this, &TimeLinesTab::removeLine);
+    connect(buildFromSchedule_, &ElaPushButton::clicked, this, &TimeLinesTab::buildFromSchedules);
     connect(lines_, qOverload<int>(&ElaComboBox::currentIndexChanged), this, &TimeLinesTab::switchLine);
     connect(add_, &ElaPushButton::clicked, this, [this] { addPoint(); });
+    connect(duplicatePoint_, &ElaPushButton::clicked, this, &TimeLinesTab::duplicatePoint);
     connect(remove_, &ElaPushButton::clicked, this, &TimeLinesTab::removePoint);
     const auto doUndo = [this] { canvas_->cancelDrag(); undo_->undo(); };
     const auto doRedo = [this] { canvas_->cancelDrag(); undo_->redo(); };
@@ -142,7 +171,11 @@ void TimeLinesTab::refresh()
       if (lines_->count()) lines_->setCurrentIndex(qBound(0, previous, lines_->count() - 1)); }
     if (currentLine_ != lines_->currentIndex()) { switchLine(); return; }
     const bool enabled = currentLine_ >= 0;
+    const bool hasSchedules = !session_->draft().schedules.isEmpty();
+    duplicateLine_->setEnabled(enabled);
     rename_->setEnabled(enabled); removeLine_->setEnabled(enabled); add_->setEnabled(enabled); canvas_->setEnabled(enabled);
+    buildFromSchedule_->setEnabled(hasSchedules);
+    buildFromSchedule_->setToolTip(hasSchedules ? QString() : tr("请先在“课表管理”中添加周课表"));
     const auto points = enabled ? session_->draft().timeLines[currentLine_].timePoints : QList<TimeLinePoint>();
     if (!samePoints(points, displayed_)) {
         if (!applying_) undo_->clear();
@@ -161,6 +194,7 @@ void TimeLinesTab::syncSelection()
 {
     const int index = canvas_->selectedIndex();
     const bool selected = index >= 0 && index < displayed_.size();
+    duplicatePoint_->setEnabled(selected);
     remove_->setEnabled(selected); editor_->setEnabled(selected);
     if (selected) { start_->setTime(displayed_[index].startTime); end_->setTime(displayed_[index].endTime); }
 }
@@ -187,6 +221,252 @@ void TimeLinesTab::editLine(bool create)
         session_->notifyChanged(); return QString();
     };
     if (run(dialog) && create) lines_->setCurrentIndex(lines_->count() - 1);
+}
+void TimeLinesTab::duplicateLine()
+{
+    using namespace AppUi;
+    const int sourceIndex = currentLine_;
+    if (sourceIndex < 0 || sourceIndex >= session_->draft().timeLines.size()) return;
+    const quint64 revision = session_->resetRevision();
+    const auto& source = session_->draft().timeLines[sourceIndex];
+    const QString defaultName = ProfileEditSession::suggestUniqueTimeLineName(
+        session_->draft().timeLines, tr("%1 副本").arg(source.name.trimmed()));
+    auto* dialog = new FormDialog(this, tr("复制时间线"));
+    dialog->message(tr("将复制“%1”的全部 %2 个时段。").arg(source.name).arg(source.timePoints.size()));
+    auto* name = dialog->line(tr("新名称"), defaultName);
+    dialog->submit = [this, revision, sourceIndex, name] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
+        QString message;
+        session_->duplicateTimeLine(sourceIndex, name->text(), &message);
+        return message;
+    };
+    if (run(dialog)) lines_->setCurrentIndex(lines_->count() - 1);
+}
+void TimeLinesTab::buildFromSchedules()
+{
+    using namespace AppUi;
+    if (session_->draft().schedules.isEmpty()) return;
+    const quint64 revision = session_->resetRevision();
+    auto* dialog = new FormDialog(this, tr("从课表构建时间线"), tr("构建"));
+    auto* scope = new ElaComboBox(dialog);
+    scope->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+    scope->addItem(tr("全部周课表"), -1);
+    const auto& schedules = session_->draft().schedules;
+    for (int i = 0; i < schedules.size(); ++i) {
+        const QString label = schedules[i].name.trimmed().isEmpty()
+            ? tr("未命名课表 %1").arg(i + 1) : schedules[i].name.trimmed();
+        scope->addItem(label + weekModeSuffix(schedules[i].mode), i);
+    }
+    dialog->field(tr("扫描范围"), scope);
+
+    auto* mode = new ElaComboBox(dialog);
+    mode->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+    mode->addItem(tr("追加新时间线（跳过已有重复）"), 0);
+    mode->addItem(tr("替换现有全部时间线"), 1);
+    dialog->field(tr("应用方式"), mode);
+
+    auto* replaceWarning = warningText({}, dialog);
+    replaceWarning->hide();
+    dialog->widget(replaceWarning);
+
+    auto* skippedWarning = warningText({}, dialog);
+    skippedWarning->hide();
+    dialog->widget(skippedWarning);
+
+    auto* summary = caption({}, dialog);
+    dialog->widget(summary);
+
+    auto* previewContainer = new QWidget(dialog);
+    previewContainer->setMinimumWidth(0);
+    previewContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto* previewLayout = new QVBoxLayout(previewContainer);
+    previewLayout->setContentsMargins(0, 0, 0, 0);
+    previewLayout->setSpacing(Metrics::ActionSpacing);
+    dialog->widget(previewContainer);
+
+    struct PreviewRow
+    {
+        QPointer<ElaCheckBox> check;
+        QPointer<ElaLineEdit> name;
+        QPointer<ElaText> meta;
+        ProfileEditSession::BuiltTimeLineCandidate candidate;
+    };
+    auto rows = std::make_shared<QList<PreviewRow>>();
+
+    const auto metaText = [](const ProfileEditSession::BuiltTimeLineCandidate& candidate, bool replace) {
+        QString span;
+        if (!candidate.timePoints.isEmpty()) {
+            span = tr("%1 – %2").arg(formatPointTime(candidate.timePoints.first().startTime),
+                                     formatPointTime(candidate.timePoints.last().endTime));
+        }
+        QString status;
+        if (replace)
+            status = tr("替换后生成");
+        else if (candidate.existsInDraft)
+            status = tr("与“%1”相同（默认跳过）").arg(candidate.existingName);
+        else
+            status = tr("新建");
+        return span.isEmpty()
+            ? tr("%1 个时段 · %2").arg(candidate.timePoints.size()).arg(status)
+            : tr("%1 个时段 · %2 · %3").arg(candidate.timePoints.size()).arg(span, status);
+    };
+
+    const auto updateModePresentation = [this, revision, mode, replaceWarning, rows, metaText](bool resetChecks) {
+        if (session_->resetRevision() != revision) return;
+        const bool replace = mode->currentData().toInt() == 1;
+        const int existingCount = int(session_->draft().timeLines.size());
+        if (replace && existingCount > 0) {
+            replaceWarning->setText(tr("将删除现有的 %1 条时间线，并在点击“构建”后再次确认。").arg(existingCount));
+            replaceWarning->show();
+        } else {
+            replaceWarning->hide();
+        }
+        for (auto& row : *rows) {
+            if (resetChecks && row.check) {
+                const bool shouldCheck = replace || !row.candidate.existsInDraft;
+                row.check->setChecked(shouldCheck);
+            }
+            if (row.name && row.check) row.name->setEnabled(row.check->isChecked());
+            if (row.meta) row.meta->setText(metaText(row.candidate, replace));
+        }
+    };
+
+    const auto rebuildPreview = [this, revision, scope, mode, skippedWarning, summary, previewContainer, previewLayout,
+                                 rows, metaText, updateModePresentation] {
+        if (session_->resetRevision() != revision) return;
+        rows->clear();
+        while (auto* item = previewLayout->takeAt(0)) {
+            if (auto* w = item->widget()) {
+                w->hide();
+                w->deleteLater();
+            }
+            delete item;
+        }
+        const auto result = ProfileEditSession::previewTimeLinesFromSchedules(
+            session_->draft(), scope->currentData().toInt());
+        if (!result.skippedDays.isEmpty()) {
+            skippedWarning->setText(tr("已跳过 %1 个无效或时段重叠的日课表：\n%2")
+                .arg(result.skippedDays.size()).arg(result.skippedDays.join(QLatin1Char('\n'))));
+            skippedWarning->show();
+        } else {
+            skippedWarning->hide();
+        }
+
+        int duplicateCount = 0;
+        for (const auto& candidate : result.candidates)
+            if (candidate.existsInDraft) ++duplicateCount;
+
+        if (result.candidates.isEmpty()) {
+            summary->setText(result.emptyDayCount > 0
+                ? tr("共跳过 %1 个无课程日，未发现可用于构建的作息。").arg(result.emptyDayCount)
+                : tr("所选课表范围内没有可用于构建的有效课程时段。"));
+            updateModePresentation(false);
+            previewContainer->updateGeometry();
+            return;
+        }
+
+        QString summaryText = tr("共识别 %1 套作息").arg(result.candidates.size());
+        if (duplicateCount > 0) summaryText += tr("，其中 %1 套已存在于当前档案").arg(duplicateCount);
+        if (result.emptyDayCount > 0) summaryText += tr("（已跳过 %1 个空日）").arg(result.emptyDayCount);
+        summary->setText(summaryText);
+
+        const bool replace = mode->currentData().toInt() == 1;
+        for (const auto& candidate : result.candidates) {
+            auto* card = new ElaScrollPageArea(previewContainer);
+            configureCard(card);
+            auto* cardLayout = new QVBoxLayout(card);
+            cardLayout->setSizeConstraint(QLayout::SetMinimumSize);
+            cardLayout->setContentsMargins(12, 10, 12, 10);
+            cardLayout->setSpacing(6);
+
+            auto* topRow = new QHBoxLayout;
+            topRow->setSpacing(Metrics::ActionSpacing);
+            auto* check = new ElaCheckBox(card);
+            check->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            check->setAccessibleName(tr("选择 %1").arg(candidate.suggestedName));
+            const bool initialChecked = replace || !candidate.existsInDraft;
+            check->setChecked(initialChecked);
+
+            auto* nameEdit = new ElaLineEdit(card);
+            nameEdit->setFixedHeight(ElaWidgetToolsSize::DefaultControlHeight);
+            nameEdit->setText(candidate.suggestedName);
+            nameEdit->setPlaceholderText(tr("时间线名称"));
+            nameEdit->setAccessibleName(tr("%1 的名称").arg(candidate.suggestedName));
+            nameEdit->setEnabled(initialChecked);
+            topRow->addWidget(check, 0, Qt::AlignVCenter);
+            topRow->addWidget(nameEdit, 1, Qt::AlignVCenter);
+            cardLayout->addLayout(topRow);
+
+            auto* infoLayout = new QVBoxLayout;
+            infoLayout->setContentsMargins(0, 0, 0, 0);
+            infoLayout->setSpacing(2);
+            auto* meta = caption(metaText(candidate, replace), card);
+            infoLayout->addWidget(meta);
+            auto* source = caption(tr("来源：%1").arg(candidate.sources.join(QStringLiteral("；"))), card);
+            infoLayout->addWidget(source);
+            cardLayout->addLayout(infoLayout);
+
+            QObject::connect(check, &ElaCheckBox::toggled, nameEdit, &ElaLineEdit::setEnabled);
+            previewLayout->addWidget(card);
+            rows->append({check, nameEdit, meta, candidate});
+        }
+        updateModePresentation(false);
+        previewContainer->updateGeometry();
+    };
+
+    QObject::connect(scope, qOverload<int>(&ElaComboBox::currentIndexChanged), dialog, rebuildPreview);
+    QObject::connect(mode, qOverload<int>(&ElaComboBox::currentIndexChanged), dialog,
+                     [updateModePresentation] { updateModePresentation(true); });
+    rebuildPreview();
+
+    QList<TimeLine> pendingLines;
+    bool pendingReplace = false;
+    dialog->submit = [this, revision, mode, rows, &pendingLines, &pendingReplace] {
+        if (session_->resetRevision() != revision)
+            return tr("档案已被外部更新，请关闭并重新打开此窗口");
+        QList<TimeLine> selected;
+        for (const auto& row : *rows) {
+            if (!row.check || !row.check->isChecked()) continue;
+            const QString name = row.name ? row.name->text().trimmed() : QString();
+            if (name.isEmpty()) return tr("已勾选的时间线名称不能为空");
+            QString pointError;
+            if (!ProfileEditSession::validateTimePoints(row.candidate.timePoints, &pointError)) return pointError;
+            TimeLine line(name);
+            line.timePoints = row.candidate.timePoints;
+            selected.append(std::move(line));
+        }
+        if (selected.isEmpty()) return tr("请至少勾选一条要生成的时间线");
+        pendingLines = std::move(selected);
+        pendingReplace = mode->currentData().toInt() == 1;
+        return QString();
+    };
+
+    if (!run(dialog)) return;
+    if (pendingReplace && !session_->draft().timeLines.isEmpty()) {
+        const QString confirmMessage = tr("确定删除现有的 %1 条时间线，并替换为选中的 %2 条时间线？")
+            .arg(session_->draft().timeLines.size()).arg(pendingLines.size());
+        if (!confirm(this, tr("确认替换时间线"), confirmMessage)) return;
+    }
+    if (session_->resetRevision() != revision) {
+        error(this, tr("档案已被外部更新，请重试"));
+        return;
+    }
+    const int oldCount = int(session_->draft().timeLines.size());
+    if (pendingReplace) {
+        undo_->clear();
+        canvas_->cancelDrag();
+    }
+    QString failure;
+    if (!session_->applyBuiltTimeLines(pendingLines, pendingReplace, &failure)) {
+        error(this, failure);
+        return;
+    }
+    lines_->setCurrentIndex(pendingReplace ? 0 : oldCount);
+    const QString resultMessage = pendingReplace
+        ? tr("已替换为 %1 条时间线。").arg(pendingLines.size())
+        : tr("已新增 %1 条时间线。").arg(pendingLines.size());
+    ElaMessageBar::success(ElaMessageBarType::TopRight, tr("构建成功"), resultMessage, 3500, window());
 }
 void TimeLinesTab::removeLine()
 {
@@ -250,6 +530,23 @@ void TimeLinesTab::addPoint(QTime requested)
         QString message; pushChange(points, points.size() - 1, tr("新增时段"), &message); return message;
     };
     run(dialog);
+}
+void TimeLinesTab::duplicatePoint()
+{
+    const int line = currentLine_;
+    const int index = canvas_->selectedIndex();
+    if (line < 0 || index < 0 || index >= displayed_.size()) return;
+    canvas_->cancelDrag();
+    TimeLinePoint copy(QTime(8, 0), QTime(8, 45));
+    QString message;
+    if (!ProfileEditSession::suggestDuplicatedPoint(displayed_, index, &copy, &message)) {
+        AppUi::error(this, message);
+        return;
+    }
+    auto points = displayed_;
+    points.append(copy);
+    if (!pushChange(points, int(points.size()) - 1, tr("复制时段"), &message))
+        AppUi::error(this, message);
 }
 void TimeLinesTab::removePoint()
 {

@@ -21,6 +21,8 @@ bool validateOverrides(const QList<DateScheduleOverride>& records, QString* erro
 const DaySchedule* sourceDay(const Profile& profile, const QString& weekId, int weekday);
 const DateScheduleOverride* find(const Profile& profile, const QDate& date);
 bool sourceMatches(const Profile& profile, const DateScheduleOverride& record);
+// Sorted dates whose overrides no longer match their source day (optionally on/after fromDate).
+QList<QDate> mismatchedOverrideDates(const Profile& profile, const QDate& fromDate = {});
 // Explicit weekday/index are the legacy temporary-selection overrides.
 // The explicit reference date overrides the profile's semester start date.
 Result resolve(const Profile& profile, const QDate& date, const QString& weekId = {},

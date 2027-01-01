@@ -3,6 +3,7 @@
 #include "../ProfileManager/ProfileManager.h"
 #include "../DateSchedule/DateSchedule.h"
 
+#include <QScopeGuard>
 #include <QThread>
 #include <QTimeZone>
 
@@ -12,8 +13,10 @@
 namespace {
 Q_LOGGING_CATEGORY(lcCourseRefresh, "ctx.coursebar")
 
-constexpr int kRefreshIntervalMs = 250;
-constexpr qint64 kReminderSeconds = 120;
+// Keep idle wakes below kMaximumEventGapMs so clock jumps and sleep resume are noticed safely.
+constexpr qint64 kMaxIdleIntervalMs = 2000;
+constexpr qint64 kTimerSlackMs = 5;
+constexpr qint64 kMaxSoonReminderSeconds = 86399;
 // Resume and large clock corrections synchronize state without replaying events.
 constexpr qint64 kMaximumEventGapMs = 5000;
 
@@ -41,9 +44,21 @@ CourseRefreshService::CourseRefreshService(Clock clock, QObject* parent)
     qRegisterMetaType<TableSnapshot>();
     qRegisterMetaType<State>();
     qRegisterMetaType<Event>();
-    timer_->setInterval(kRefreshIntervalMs);
+    timer_->setSingleShot(true);
     timer_->setTimerType(Qt::PreciseTimer);
     connect(timer_, &QTimer::timeout, this, &CourseRefreshService::refresh);
+}
+
+void CourseRefreshService::setSoonReminderSeconds(qint64 seconds)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const qint64 clamped = qBound<qint64>(0, seconds, kMaxSoonReminderSeconds);
+    if (soonReminderSeconds_ == clamped) return;
+    soonReminderSeconds_ = clamped;
+    if (running_ && refreshDepth_ == 0) {
+        const QDateTime now = clock_();
+        if (now.isValid()) scheduleNextTick(now);
+    }
 }
 
 void CourseRefreshService::setWeekScheduleIndex(int index)
@@ -103,9 +118,9 @@ void CourseRefreshService::clearTemporarySelection()
 void CourseRefreshService::start()
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (timer_->isActive()) return;
+    if (running_) return;
+    running_ = true;
     previousTime_ = {};
-    timer_->start();
     // Read the manager and publish an initial snapshot after connecting UI.
     reloadTable();
 }
@@ -113,6 +128,7 @@ void CourseRefreshService::start()
 void CourseRefreshService::stop()
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    running_ = false;
     timer_->stop();
     previousTime_ = {};
 }
@@ -223,7 +239,11 @@ QList<CourseRefreshService::Event> CourseRefreshService::detectEvents(const QDat
         const Class& course = table_.classes[i];
         const QDateTime start(table_.date, course.startTime, now.timeZone());
         const QDateTime end(table_.date, course.endTime, now.timeZone());
-        if (now < start) append(i, EventType::ClassStartingSoon, start.addSecs(-kReminderSeconds));
+        if (soonReminderSeconds_ > 0 && now < start) {
+            const QDateTime boundary = start.addSecs(-soonReminderSeconds_);
+            if (boundary.date() == table_.date)
+                append(i, EventType::ClassStartingSoon, boundary);
+        }
         if (now < end) append(i, EventType::ClassStarted, start);
         append(i, EventType::ClassEnded, end);
     }
@@ -233,9 +253,81 @@ QList<CourseRefreshService::Event> CourseRefreshService::detectEvents(const QDat
     return events;
 }
 
+void CourseRefreshService::scheduleNextTick(const QDateTime& now)
+{
+    if (!running_) return;
+    if (!now.isValid()) {
+        timer_->setTimerType(Qt::CoarseTimer);
+        timer_->start(static_cast<int>(kMaxIdleIntervalMs));
+        return;
+    }
+
+    qint64 delay = kMaxIdleIntervalMs;
+    bool precise = false;
+    auto consider = [&](qint64 ms, bool needsPrecision) {
+        if (ms <= 0) return;
+        const qint64 target = ms + kTimerSlackMs;
+        if (target < delay) {
+            delay = target;
+            precise = needsPrecision;
+        } else if (target == delay && needsPrecision) {
+            precise = true;
+        }
+    };
+
+    const QDateTime nextMidnight(now.date().addDays(1), QTime(0, 0), now.timeZone());
+    if (nextMidnight.isValid()) {
+        const qint64 toMidnight = now.msecsTo(nextMidnight);
+        if (toMidnight > 0 && toMidnight <= kMaximumEventGapMs)
+            consider(toMidnight, true);
+    }
+
+    if (table_.valid && table_.date == now.date()) {
+        for (const Class& course : table_.classes) {
+            const QDateTime start(table_.date, course.startTime, now.timeZone());
+            const QDateTime end(table_.date, course.endTime, now.timeZone());
+            if (soonReminderSeconds_ > 0 && now < start) {
+                const QDateTime soon = start.addSecs(-soonReminderSeconds_);
+                if (soon.date() == table_.date) {
+                    const qint64 toSoon = now.msecsTo(soon);
+                    if (toSoon > 0 && toSoon <= kMaximumEventGapMs)
+                        consider(toSoon, true);
+                }
+            }
+            const qint64 toStart = now.msecsTo(start);
+            if (toStart > 0 && toStart <= kMaximumEventGapMs)
+                consider(toStart, true);
+            const qint64 toEnd = now.msecsTo(end);
+            if (toEnd > 0 && toEnd <= kMaximumEventGapMs)
+                consider(toEnd, true);
+        }
+    }
+
+    using Phase = CourseRefreshService::Phase;
+    if (state_.countdownTarget.isValid() &&
+        (state_.phase == Phase::BeforeFirstClass || state_.phase == Phase::InClass || state_.phase == Phase::Break)) {
+        const qint64 remainingMs = now.msecsTo(state_.countdownTarget);
+        if (remainingMs > 0) {
+            // remainingSeconds = ceil(remainingMs / 1000.0); the next visible tick happens at the next whole second.
+            const qint64 mod = remainingMs % 1000;
+            const qint64 toNextSecond = mod == 0 ? 1000 : mod;
+            consider(toNextSecond, true);
+        }
+    }
+
+    timer_->setTimerType(precise ? Qt::PreciseTimer : Qt::CoarseTimer);
+    timer_->start(static_cast<int>(qBound<qint64>(1, delay, kMaxIdleIntervalMs)));
+}
+
 void CourseRefreshService::refresh()
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    ++refreshDepth_;
+    const auto guard = qScopeGuard([this] {
+        --refreshDepth_;
+        if (refreshDepth_ == 0 && running_) scheduleNextTick(clock_());
+    });
+
     const QDateTime now = clock_();
     if (!now.isValid()) {
         previousTime_ = {};
